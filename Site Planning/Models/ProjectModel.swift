@@ -1,0 +1,171 @@
+import Foundation
+import CoreGraphics
+
+nonisolated enum CanvasMode: String, Codable, CaseIterable, Sendable {
+    case map
+    case floorPlan
+}
+
+/// A Codable map region (MKCoordinateRegion is not Codable).
+nonisolated struct MapRegion: Codable, Hashable, Sendable {
+    var centerLatitude: Double
+    var centerLongitude: Double
+    var latitudeDelta: Double
+    var longitudeDelta: Double
+}
+
+nonisolated struct GeoCoordinate: Codable, Hashable, Sendable {
+    var latitude: Double
+    var longitude: Double
+}
+
+/// The root document model for a camera layout project.
+nonisolated struct ProjectModel: Codable, Hashable, Sendable {
+    var name: String = "Untitled Layout"
+    var canvasMode: CanvasMode = .floorPlan
+    /// Real-world scale: how many canvas/image pixels correspond to one meter.
+    var pixelsPerMeter: Double = 50
+    var mapRegion: MapRegion?
+    /// Geographic anchor for the meter grid in map mode: (0, 0) m sits here, +x east, +y south.
+    var mapOrigin: GeoCoordinate?
+    var floorPlanImageData: Data?
+
+    var cameras: [CameraNode] = []
+    var recorders: [RecorderNode] = []
+    var cableRuns: [CableRun] = []
+    var walls: [WallSegment] = []
+
+    // MARK: Scale calibration
+
+    /// Sets `pixelsPerMeter` from a reference line the user drew over a known real-world distance.
+    mutating func calibrateScale(pixelDistance: Double, realDistanceMeters: Double) {
+        guard pixelDistance > 0, realDistanceMeters > 0 else { return }
+        pixelsPerMeter = pixelDistance / realDistanceMeters
+    }
+
+    /// Recalibrates the floor-plan scale and rescales every stored position so items stay
+    /// over the same floor-plan pixels (positions are meters, so they must change with the scale).
+    mutating func recalibrateKeepingPixelPositions(pixelDistance: Double, realDistanceMeters: Double) {
+        let oldScale = pixelsPerMeter
+        calibrateScale(pixelDistance: pixelDistance, realDistanceMeters: realDistanceMeters)
+        let factor = oldScale / pixelsPerMeter
+        guard factor != 1 else { return }
+
+        func scaled(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * factor, y: point.y * factor) }
+        for index in cameras.indices { cameras[index].position = scaled(cameras[index].position) }
+        for index in recorders.indices { recorders[index].position = scaled(recorders[index].position) }
+        for index in walls.indices {
+            walls[index].start = scaled(walls[index].start)
+            walls[index].end = scaled(walls[index].end)
+        }
+        for index in cableRuns.indices { cableRuns[index].waypoints = cableRuns[index].waypoints.map(scaled) }
+    }
+
+    func pixelsToMeters(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x / pixelsPerMeter, y: point.y / pixelsPerMeter)
+    }
+
+    func metersToPixels(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x * pixelsPerMeter, y: point.y * pixelsPerMeter)
+    }
+
+    // MARK: Lookups
+
+    func camera(id: UUID) -> CameraNode? { cameras.first { $0.id == id } }
+    func recorder(id: UUID) -> RecorderNode? { recorders.first { $0.id == id } }
+
+    func activeCameraCount(for recorder: RecorderNode) -> Int {
+        recorder.activeCameraCount(in: cameras)
+    }
+
+    func isOverCapacity(_ recorder: RecorderNode) -> Bool {
+        recorder.isOverCapacity(in: cameras)
+    }
+
+    var totalCableLengthMeters: Double {
+        cableRuns.reduce(0) { $0 + $1.totalLengthMeters }
+    }
+
+    func cableRuns(forCamera cameraID: UUID) -> [CableRun] {
+        cableRuns.filter { $0.cameraID == cameraID }
+    }
+
+    func cableRuns(forRecorder recorderID: UUID) -> [CableRun] {
+        cableRuns.filter { $0.recorderID == recorderID }
+    }
+
+    /// Total cable (with slack) between one recorder and one camera.
+    func cableLengthMeters(recorderID: UUID, cameraID: UUID) -> Double {
+        cableRuns.filter { $0.recorderID == recorderID && $0.cameraID == cameraID }
+            .reduce(0) { $0 + $1.totalLengthMeters }
+    }
+
+    // MARK: Cable maintenance
+
+    /// Keeps each cable's first/last waypoint attached to its recorder/camera after nodes move.
+    mutating func snapCableEndpoints() {
+        for index in cableRuns.indices {
+            let run = cableRuns[index]
+            guard let start = recorder(id: run.recorderID)?.position,
+                  let end = camera(id: run.cameraID)?.position else { continue }
+            var points = run.waypoints
+            if points.count < 2 {
+                points = [start, end]
+            } else {
+                points[0] = start
+                points[points.count - 1] = end
+            }
+            cableRuns[index].waypoints = points
+        }
+    }
+}
+
+extension ProjectModel {
+    /// Tolerant decoding: keys added in later versions fall back to their defaults.
+    nonisolated init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            name: try c.decode(.name, default: "Untitled Layout"),
+            canvasMode: try c.decode(.canvasMode, default: .floorPlan),
+            pixelsPerMeter: try c.decode(.pixelsPerMeter, default: 50),
+            mapRegion: try c.decodeIfPresent(MapRegion.self, forKey: .mapRegion),
+            mapOrigin: try c.decodeIfPresent(GeoCoordinate.self, forKey: .mapOrigin),
+            floorPlanImageData: try c.decodeIfPresent(Data.self, forKey: .floorPlanImageData),
+            cameras: try c.decode(.cameras, default: []),
+            recorders: try c.decode(.recorders, default: []),
+            cableRuns: try c.decode(.cableRuns, default: []),
+            walls: try c.decode(.walls, default: [])
+        )
+    }
+}
+
+/// On-disk `.camplan` format: a versioned JSON envelope around `ProjectModel`.
+/// The floor-plan image is embedded (base64), so a single file is fully portable.
+nonisolated enum CamPlanFile {
+    static let currentFormatVersion = 1
+
+    private struct Envelope: Codable {
+        var formatVersion: Int
+        var savedAt: Date
+        var project: ProjectModel
+    }
+
+    static func encode(_ project: ProjectModel) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(Envelope(formatVersion: currentFormatVersion, savedAt: .now, project: project))
+    }
+
+    static func decode(_ data: Data) throws -> ProjectModel {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let envelope = try decoder.decode(Envelope.self, from: data)
+        guard envelope.formatVersion <= currentFormatVersion else {
+            throw CocoaError(.fileReadUnsupportedScheme, userInfo: [
+                NSLocalizedDescriptionKey: "This project was saved by a newer version of the app.",
+            ])
+        }
+        return envelope.project
+    }
+}

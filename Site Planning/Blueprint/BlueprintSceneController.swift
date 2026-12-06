@@ -1,0 +1,700 @@
+import SwiftUI
+import AppKit
+import SceneKit
+import CoreImage
+import simd
+
+/// Image (floor plan or satellite snapshot) drawn under the blueprint grid.
+struct BlueprintUnderlay: Equatable {
+    var id = UUID()
+    var image: NSImage
+    /// Where the image sits on the plan, in meters.
+    var planRect: CGRect
+    /// Invert to light-on-dark (for paper floor plans) so they read as a blueprint.
+    var invertsForBlueprint = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.planRect == rhs.planRect }
+}
+
+enum BlueprintPalette {
+    static let background = NSColor(hex: 0x0E1722)
+    /// Slab under the grid; slightly lighter than the background so the site reads as a floor.
+    static let floor = NSColor(hex: 0x1E2E42)
+    static let gridMinor = NSColor(hex: 0x2E4462)
+    static let gridMajor = NSColor(hex: 0x47668F)
+    static let wallSide = NSColor(hex: 0x223042)
+    static let wallCap = NSColor(hex: 0xE6F2FF)
+    static let cyanTrim = NSColor(hex: 0x6FD8FF)
+    static let fovSector = NSColor(hex: 0x3898EC)
+    static let lensGlow = NSColor(hex: 0x5FE3FF)
+    static let cameraBody = NSColor(hex: 0xE9EFF6)
+    static let pole = NSColor(hex: 0x8FA3B8)
+    static let rack = NSColor(hex: 0x1A2533)
+    static let selection = NSColor(hex: 0xFFC94A)
+}
+
+/// Render categories. The camera-feed preview only renders `world`, so labels, rings and
+/// frustums never appear in the simulated footage.
+enum BlueprintCategory {
+    static let world = 1 << 0
+    static let overlay = 1 << 1
+}
+
+/// Owns the SceneKit scene for the 3D blueprint and the camera-feed preview, and rebuilds its
+/// content from the project model.
+final class BlueprintSceneController {
+    static let orbitFieldOfView: Double = 45
+
+    let scene = SCNScene()
+    let orbitCameraNode = SCNNode()
+    let feedCameraNode = SCNNode()
+
+    private let contentNode = SCNNode()
+    private(set) var orbit = OrbitCamera()
+    private var hasFramedContent = false
+    private var contentBounds = CGRect(x: -15, y: -15, width: 30, height: 30)
+    private var labelImageCache: [String: NSImage] = [:]
+    private var invertedUnderlay: (id: UUID, image: NSImage)?
+    /// Billboard labels, rescaled with zoom so they stay readable at any distance.
+    private var labelNodes: [SCNNode] = []
+    private static let labelReferenceDistance = 18.0
+
+    init() {
+        scene.background.contents = BlueprintPalette.background
+
+        let camera = SCNCamera()
+        camera.fieldOfView = Self.orbitFieldOfView
+        camera.projectionDirection = .vertical
+        camera.zNear = 0.1
+        camera.zFar = 3000
+        // HDR bloom gives emissive wall caps and lens glows their soft halo.
+        camera.wantsHDR = true
+        camera.wantsExposureAdaptation = false
+        camera.bloomIntensity = 0.9
+        camera.bloomThreshold = 0.75
+        camera.bloomBlurRadius = 8
+        orbitCameraNode.camera = camera
+        scene.rootNode.addChildNode(orbitCameraNode)
+
+        let feedCamera = SCNCamera()
+        feedCamera.projectionDirection = .vertical
+        feedCamera.zNear = 0.25  // Clips the camera's own housing out of its feed.
+        feedCamera.zFar = 2000
+        feedCamera.categoryBitMask = BlueprintCategory.world
+        feedCameraNode.camera = feedCamera
+        scene.rootNode.addChildNode(feedCameraNode)
+
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 380
+        ambient.light?.color = NSColor(hex: 0xA8C4E8)
+        scene.rootNode.addChildNode(ambient)
+
+        // Key + cool fill: wall faces turned toward the key read light slate, faces turned away
+        // stay darker — the two-tone extrusion look of the reference blueprint.
+        let key = SCNNode()
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 1100
+        key.light?.color = NSColor(hex: 0xDCE8F7)
+        key.eulerAngles = SCNVector3(-0.9, 0.7, 0)
+        scene.rootNode.addChildNode(key)
+
+        let fill = SCNNode()
+        fill.light = SCNLight()
+        fill.light?.type = .directional
+        fill.light?.intensity = 350
+        fill.light?.color = NSColor(hex: 0x7FA3D1)
+        fill.eulerAngles = SCNVector3(-0.6, -2.4, 0)
+        scene.rootNode.addChildNode(fill)
+
+        scene.rootNode.addChildNode(contentNode)
+        applyOrbit()
+    }
+
+    // MARK: Orbit camera
+
+    func orbit(deltaYawDegrees: Double, deltaPitchDegrees: Double) {
+        orbit.orbit(deltaYawDegrees: deltaYawDegrees, deltaPitchDegrees: deltaPitchDegrees)
+        applyOrbit()
+    }
+
+    func zoom(by factor: Double) {
+        orbit.zoom(by: factor)
+        applyOrbit()
+    }
+
+    func pan(screenDelta: CGSize, viewHeight: CGFloat) {
+        orbit.pan(screenDelta: screenDelta, viewHeight: viewHeight, verticalFOVDegrees: Self.orbitFieldOfView)
+        applyOrbit()
+    }
+
+    func resetView() {
+        orbit = OrbitCamera()
+        orbit.frame(contentBounds, verticalFOVDegrees: Self.orbitFieldOfView)
+        applyOrbit()
+    }
+
+    private func applyOrbit() {
+        orbitCameraNode.simdPosition = orbit.eye
+        orbitCameraNode.simdLook(at: orbit.target, up: BlueprintGeometry.worldUp, localFront: SIMD3(0, 0, -1))
+        if let camera = orbitCameraNode.camera, camera.usesOrthographicProjection {
+            // Match the perspective framing at the target so toggling modes doesn't jump.
+            camera.orthographicScale = orbit.distance * tan(Self.orbitFieldOfView / 2 * .pi / 180)
+        }
+        let labelScale = Float(max(1, orbit.distance / Self.labelReferenceDistance))
+        for label in labelNodes { label.simdScale = SIMD3(repeating: labelScale) }
+    }
+
+    // MARK: Camera feed
+
+    /// Places the feed camera exactly at a camera's lens with its yaw, pitch and FOV.
+    func configureFeed(for camera: CameraNode) {
+        let basis = BlueprintGeometry.cameraBasis(panDegrees: camera.panDegrees, tiltDegrees: camera.tiltDegrees)
+        let lens = BlueprintGeometry.lensPosition(of: camera)
+        feedCameraNode.simdPosition = lens
+        feedCameraNode.simdLook(at: lens + basis.forward, up: BlueprintGeometry.worldUp, localFront: SIMD3(0, 0, -1))
+        // Vertical FOV here plus a sensor-shaped viewport gives the exact horizontal FOV too.
+        feedCameraNode.camera?.fieldOfView = camera.fieldOfView.verticalDegrees
+    }
+
+    // MARK: Building
+
+    func update(project: ProjectModel, options: BlueprintOptions, underlay: BlueprintUnderlay?, selection: CanvasSelection?) {
+        contentBounds = BlueprintGeometry.planBounds(of: project, including: underlay?.planRect)
+        if !hasFramedContent {
+            orbit.frame(contentBounds, verticalFOVDegrees: Self.orbitFieldOfView)
+            hasFramedContent = true
+        }
+        orbitCameraNode.camera?.usesOrthographicProjection = options.isometric
+        applyOrbit()
+
+        if case .camera(let id) = selection, let camera = project.camera(id: id) {
+            configureFeed(for: camera)
+        }
+
+        contentNode.childNodes.forEach { $0.removeFromParentNode() }
+        labelNodes.removeAll()
+        if let underlay, options.underlayOpacity > 0 {
+            contentNode.addChildNode(underlayNode(underlay, opacity: options.underlayOpacity))
+        }
+        contentNode.addChildNode(floorNode(bounds: contentBounds))
+        contentNode.addChildNode(gridNode(bounds: contentBounds))
+        for wall in project.walls { contentNode.addChildNode(wallNode(wall)) }
+        for camera in project.cameras {
+            contentNode.addChildNode(coverageNode(for: camera, walls: project.walls, options: options))
+        }
+        if options.showWiring {
+            let ceiling = project.walls.map(\.heightMeters).max().map { max($0 - 0.2, 2.2) } ?? BlueprintGeometry.defaultCeilingHeight
+            for run in project.cableRuns {
+                let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters ?? ceiling
+                contentNode.addChildNode(cableNode(run, cameraHeight: cameraHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
+            }
+        }
+        for recorder in project.recorders {
+            contentNode.addChildNode(recorderNode(
+                recorder, activeCount: project.activeCameraCount(for: recorder),
+                selected: selection == .recorder(recorder.id), showLabel: options.showLabels
+            ))
+        }
+        for camera in project.cameras {
+            contentNode.addChildNode(cameraNode(camera, selected: selection == .camera(camera.id), showLabel: options.showLabels))
+        }
+        applyOrbit()  // Sizes the freshly built labels for the current zoom.
+    }
+
+    /// Resolves a hit-tested node to the plan item it belongs to.
+    static func selection(for node: SCNNode) -> CanvasSelection? {
+        var current: SCNNode? = node
+        while let candidate = current {
+            if let name = candidate.name, let separator = name.firstIndex(of: ":"),
+               let id = UUID(uuidString: String(name[name.index(after: separator)...])) {
+                switch name[..<separator] {
+                case "camera": return .camera(id)
+                case "recorder": return .recorder(id)
+                case "wall": return .wall(id)
+                case "cable": return .cable(id)
+                default: break
+                }
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    // MARK: Floor
+
+    private func underlayNode(_ underlay: BlueprintUnderlay, opacity: Double) -> SCNNode {
+        let plane = SCNPlane(width: underlay.planRect.width, height: underlay.planRect.height)
+        let material = constantMaterial(.white)
+        material.diffuse.contents = underlay.invertsForBlueprint ? invertedImage(for: underlay) : underlay.image
+        // Cool tint keeps the imagery in the blueprint palette.
+        material.multiply.contents = NSColor(hex: underlay.invertsForBlueprint ? 0x8FC3F0 : 0x9DB8DD)
+        material.transparency = CGFloat(opacity)
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.eulerAngles.x = -.pi / 2  // Lay flat; the image's top edge faces -z (plan "up").
+        node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: underlay.planRect.midX, y: underlay.planRect.midY), height: -0.01)
+        node.renderingOrder = -10
+        return node
+    }
+
+    /// White paper → dark, dark linework → light. Cached per underlay.
+    private func invertedImage(for underlay: BlueprintUnderlay) -> NSImage {
+        if let cached = invertedUnderlay, cached.id == underlay.id { return cached.image }
+        guard let tiff = underlay.image.tiffRepresentation, let input = CIImage(data: tiff),
+              let filter = CIFilter(name: "CIColorInvert") else { return underlay.image }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        guard let output = filter.outputImage,
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return underlay.image }
+        let image = NSImage(cgImage: cgImage, size: underlay.image.size)
+        invertedUnderlay = (underlay.id, image)
+        return image
+    }
+
+    /// The floor slab the grid sits on, sized to the grid.
+    private func floorNode(bounds: CGRect) -> SCNNode {
+        let minX = floor(bounds.minX), maxX = ceil(bounds.maxX)
+        let minY = floor(bounds.minY), maxY = ceil(bounds.maxY)
+        let plane = SCNPlane(width: maxX - minX, height: maxY - minY)
+        let material = constantMaterial(BlueprintPalette.floor)
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.eulerAngles.x = -.pi / 2
+        node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2), height: -0.02)
+        node.renderingOrder = -20
+        return node
+    }
+
+    /// 1 m grid with brighter 5 m major lines.
+    private func gridNode(bounds: CGRect) -> SCNNode {
+        let minX = Int(floor(bounds.minX)), maxX = Int(ceil(bounds.maxX))
+        let minY = Int(floor(bounds.minY)), maxY = Int(ceil(bounds.maxY))
+        var minor: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var major: [(SIMD3<Float>, SIMD3<Float>)] = []
+        for x in minX...maxX {
+            let segment = (SIMD3<Float>(Float(x), 0.002, Float(minY)), SIMD3<Float>(Float(x), 0.002, Float(maxY)))
+            if x % 5 == 0 { major.append(segment) } else { minor.append(segment) }
+        }
+        for y in minY...maxY {
+            let segment = (SIMD3<Float>(Float(minX), 0.002, Float(y)), SIMD3<Float>(Float(maxX), 0.002, Float(y)))
+            if y % 5 == 0 { major.append(segment) } else { minor.append(segment) }
+        }
+        let node = SCNNode()
+        node.addChildNode(lineNode(minor, color: BlueprintPalette.gridMinor))
+        node.addChildNode(lineNode(major, color: BlueprintPalette.gridMajor))
+        return node
+    }
+
+    // MARK: Walls
+
+    private func wallNode(_ wall: WallSegment) -> SCNNode {
+        let node = SCNNode()
+        node.name = "wall:\(wall.id.uuidString)"
+        let length = wall.lengthMeters
+        guard length > 0.01 else { return node }
+        let angle = Float(atan2(-Double(wall.end.y - wall.start.y), Double(wall.end.x - wall.start.x)))
+        let mid = CGPoint(x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2)
+
+        switch wall.kind {
+        case .fullWall, .lowFence:
+            let isFence = wall.kind == .lowFence
+            let height = isFence ? min(wall.heightMeters, 2.8) / 2 : wall.heightMeters
+            // Drawn at least 20 cm thick so walls read as solid extrusions at overview distance.
+            let thickness = max(wall.thicknessMeters, 0.2)
+            let box = SCNBox(width: length, height: height, length: thickness, chamferRadius: 0)
+            let side = litMaterial(BlueprintPalette.wallSide)
+            let cap = constantMaterial(isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap)
+            // SCNBox material order: front, right, back, left, top, bottom.
+            box.materials = [side, side, side, side, cap, side]
+            let body = SCNNode(geometry: box)
+            body.simdPosition = BlueprintGeometry.scenePoint(mid, height: height / 2)
+            body.eulerAngles.y = CGFloat(angle)
+            node.addChildNode(body)
+
+            // A slightly proud trim strip so the top edge reads as a crisp glowing line.
+            let trim = SCNBox(width: length + 0.01, height: 0.025, length: thickness + 0.02, chamferRadius: 0)
+            trim.materials = [constantMaterial((isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap).withAlphaComponent(0.9))]
+            let trimNode = SCNNode(geometry: trim)
+            trimNode.simdPosition = BlueprintGeometry.scenePoint(mid, height: height)
+            trimNode.eulerAngles.y = CGFloat(angle)
+            node.addChildNode(trimNode)
+
+        case .doorway:
+            // Bold dashed threshold on the floor (flat strips, not hairlines); never occludes.
+            let dash = 0.35, gap = 0.22
+            let material = constantMaterial(BlueprintPalette.wallCap)
+            var offset = 0.0
+            while offset < length {
+                let dashLength = min(dash, length - offset)
+                let t = (offset + dashLength / 2) / length
+                let center = CGPoint(x: wall.start.x + (wall.end.x - wall.start.x) * t,
+                                     y: wall.start.y + (wall.end.y - wall.start.y) * t)
+                let strip = SCNBox(width: dashLength, height: 0.006, length: 0.07, chamferRadius: 0)
+                strip.materials = [material]
+                let stripNode = SCNNode(geometry: strip)
+                stripNode.simdPosition = BlueprintGeometry.scenePoint(center, height: 0.012)
+                stripNode.eulerAngles.y = CGFloat(angle)
+                node.addChildNode(stripNode)
+                offset += dash + gap
+            }
+        }
+        return node
+    }
+
+    // MARK: Coverage
+
+    private func coverageNode(for camera: CameraNode, walls: [WallSegment], options: BlueprintOptions) -> SCNNode {
+        let node = SCNNode()
+        let bands = CoverageGeometry.bands(for: camera)
+        guard let first = bands.first, let last = bands.last,
+              let visibility = CoverageGeometry.visibility(for: camera, walls: walls, maxRange: last.outerRadius) else { return node }
+
+        // Ground sector: additive blending so overlapping cameras brighten naturally.
+        let arcs = visibility.arcs(inner: first.innerRadius, outer: last.outerRadius)
+        if let sector = sectorGeometry(inner: arcs.inner, outer: arcs.outer, height: 0.01) {
+            let material = constantMaterial(BlueprintPalette.fovSector.scaled(by: 0.25))
+            material.blendMode = .add
+            material.writesToDepthBuffer = false
+            material.isDoubleSided = true
+            sector.materials = [material]
+            let sectorNode = SCNNode(geometry: sector)
+            sectorNode.renderingOrder = 5
+            node.addChildNode(sectorNode)
+        }
+
+        if options.showRangeRings {
+            var ringSegments: [(SIMD3<Float>, SIMD3<Float>)] = []
+            for band in bands {
+                for strip in visibility.ringSegments(radius: band.outerRadius) {
+                    ringSegments += pairs(strip.map { BlueprintGeometry.scenePoint($0, height: 0.015) })
+                }
+            }
+            // Radial center line out to where the view along the yaw is blocked or ends.
+            let pan = camera.panDegrees * .pi / 180
+            let centerReach = min(last.outerRadius, visibility.reach(atAngle: pan))
+            let centerEnd = CoverageGeometry.point(from: camera.position, angle: pan, distance: centerReach)
+            ringSegments.append((BlueprintGeometry.scenePoint(camera.position, height: 0.015), BlueprintGeometry.scenePoint(centerEnd, height: 0.015)))
+            let rings = lineNode(ringSegments, color: BlueprintPalette.wallCap.withAlphaComponent(0.35))
+            rings.categoryBitMask = BlueprintCategory.overlay
+            node.addChildNode(rings)
+        }
+
+        if options.showFrustums {
+            node.addChildNode(frustumNode(for: camera, maxDistance: last.outerRadius))
+        }
+        return node
+    }
+
+    private func frustumNode(for camera: CameraNode, maxDistance: Double) -> SCNNode {
+        let lens = BlueprintGeometry.lensPosition(of: camera)
+        let corners = BlueprintGeometry.frustumCorners(for: camera, maxDistance: maxDistance)
+        var edges = corners.map { (lens, $0) }
+        edges += zip(corners, corners.dropFirst() + [corners[0]]).map { ($0, $1) }
+        let node = lineNode(edges, color: BlueprintPalette.lensGlow.withAlphaComponent(0.4))
+
+        var vertices = [lens]
+        vertices += corners
+        let indices: [Int32] = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]
+        let faces = SCNGeometry(
+            sources: [SCNGeometrySource(vertices: vertices.map(SCNVector3.init))],
+            elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
+        )
+        let material = constantMaterial(BlueprintPalette.lensGlow.scaled(by: 0.08))
+        material.blendMode = .add
+        material.writesToDepthBuffer = false
+        material.isDoubleSided = true
+        faces.materials = [material]
+        node.addChildNode(SCNNode(geometry: faces))
+        node.categoryBitMask = BlueprintCategory.overlay
+        node.childNodes.forEach { $0.categoryBitMask = BlueprintCategory.overlay }
+        return node
+    }
+
+    /// Triangle strip between matching inner/outer arc points.
+    private func sectorGeometry(inner: [CGPoint], outer: [CGPoint], height: Double) -> SCNGeometry? {
+        guard inner.count == outer.count, inner.count >= 2 else { return nil }
+        var vertices: [SCNVector3] = []
+        for (a, b) in zip(inner, outer) {
+            vertices.append(SCNVector3(BlueprintGeometry.scenePoint(a, height: height)))
+            vertices.append(SCNVector3(BlueprintGeometry.scenePoint(b, height: height)))
+        }
+        var indices: [Int32] = []
+        for i in 0..<(inner.count - 1) {
+            let a = Int32(2 * i)
+            indices += [a, a + 1, a + 3, a, a + 3, a + 2]
+        }
+        return SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
+                           elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+    }
+
+    // MARK: Cables
+
+    private func cableNode(_ run: CableRun, cameraHeight: Double, ceiling: Double, elevated: Bool) -> SCNNode {
+        let node = SCNNode()
+        node.name = "cable:\(run.id.uuidString)"
+        let path = BlueprintGeometry.cablePath(for: run, cameraHeight: cameraHeight, ceilingHeight: ceiling, elevated: elevated)
+        let color = run.color?.nsColor ?? NSColor(run.cableType.color)
+        let material = SCNMaterial()
+        material.lightingModel = .blinn
+        material.diffuse.contents = color
+        material.emission.contents = color.scaled(by: 0.45)
+        material.specular.contents = NSColor.white
+        let radius: CGFloat = 0.03
+        for (a, b) in zip(path, path.dropFirst()) {
+            if let segment = cylinder(from: a, to: b, radius: radius, material: material) { node.addChildNode(segment) }
+        }
+        for point in path {
+            let joint = SCNNode(geometry: SCNSphere(radius: radius * 1.15))
+            joint.geometry?.materials = [material]
+            joint.simdPosition = point
+            node.addChildNode(joint)
+        }
+        return node
+    }
+
+    private func cylinder(from a: SIMD3<Float>, to b: SIMD3<Float>, radius: CGFloat, material: SCNMaterial) -> SCNNode? {
+        var direction = b - a
+        let length = simd_length(direction)
+        guard length > 1e-4 else { return nil }
+        direction /= length
+        // A cylinder is symmetric, so flip downward segments to avoid the antiparallel rotation case.
+        if simd_dot(direction, BlueprintGeometry.worldUp) < 0 { direction = -direction }
+        let geometry = SCNCylinder(radius: radius, height: CGFloat(length))
+        geometry.radialSegmentCount = 12
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        node.simdPosition = (a + b) / 2
+        node.simdOrientation = simd_quatf(from: BlueprintGeometry.worldUp, to: direction)
+        return node
+    }
+
+    // MARK: Cameras & recorders
+
+    private func cameraNode(_ camera: CameraNode, selected: Bool, showLabel: Bool) -> SCNNode {
+        let node = SCNNode()
+        node.name = "camera:\(camera.id.uuidString)"
+        let height = max(camera.mountingHeightMeters, 0.3)
+
+        let pole = SCNNode(geometry: SCNCylinder(radius: 0.03, height: height))
+        pole.geometry?.materials = [litMaterial(BlueprintPalette.pole)]
+        pole.simdPosition = BlueprintGeometry.scenePoint(camera.position, height: height / 2)
+        node.addChildNode(pole)
+
+        // Bullet camera, built facing -z then aimed with look(at:) along its yaw and tilt.
+        let rig = SCNNode()
+        let lens = BlueprintGeometry.scenePoint(camera.position, height: height)
+        let basis = BlueprintGeometry.cameraBasis(panDegrees: camera.panDegrees, tiltDegrees: camera.tiltDegrees)
+        rig.simdPosition = lens
+        rig.simdLook(at: lens + basis.forward, up: BlueprintGeometry.worldUp, localFront: SIMD3(0, 0, -1))
+
+        let bodyMaterial = litMaterial(selected ? BlueprintPalette.selection : BlueprintPalette.cameraBody)
+        let body = SCNNode(geometry: SCNCylinder(radius: 0.06, height: 0.28))
+        body.geometry?.materials = [bodyMaterial]
+        body.eulerAngles.x = .pi / 2
+        body.position.z = -0.04
+        rig.addChildNode(body)
+
+        let hood = SCNNode(geometry: SCNBox(width: 0.15, height: 0.018, length: 0.32, chamferRadius: 0.006))
+        hood.geometry?.materials = [bodyMaterial]
+        hood.position = SCNVector3(0, 0.07, -0.06)
+        rig.addChildNode(hood)
+
+        let lensDisc = SCNNode(geometry: SCNCylinder(radius: 0.038, height: 0.01))
+        lensDisc.geometry?.materials = [constantMaterial(BlueprintPalette.lensGlow)]
+        lensDisc.eulerAngles.x = .pi / 2
+        lensDisc.position.z = -0.185
+        rig.addChildNode(lensDisc)
+
+        let glow = SCNNode(geometry: SCNSphere(radius: 0.05))
+        let glowMaterial = constantMaterial(BlueprintPalette.lensGlow.scaled(by: 0.5))
+        glowMaterial.blendMode = .add
+        glowMaterial.writesToDepthBuffer = false
+        glow.geometry?.materials = [glowMaterial]
+        glow.position.z = -0.2
+        rig.addChildNode(glow)
+        node.addChildNode(rig)
+
+        // Floor marker: ring and center dot under the camera, as in the reference blueprint.
+        let ringColor = selected ? BlueprintPalette.selection : BlueprintPalette.wallCap.withAlphaComponent(0.55)
+        let ring = SCNNode(geometry: SCNTorus(ringRadius: selected ? 0.7 : 0.55, pipeRadius: 0.012))
+        ring.geometry?.materials = [constantMaterial(ringColor)]
+        ring.simdPosition = BlueprintGeometry.scenePoint(camera.position, height: 0.01)
+        ring.categoryBitMask = BlueprintCategory.overlay
+        node.addChildNode(ring)
+        let dot = SCNNode(geometry: SCNCylinder(radius: 0.06, height: 0.004))
+        dot.geometry?.materials = [constantMaterial(ringColor)]
+        dot.simdPosition = BlueprintGeometry.scenePoint(camera.position, height: 0.01)
+        dot.categoryBitMask = BlueprintCategory.overlay
+        node.addChildNode(dot)
+
+        if showLabel {
+            var lines = [camera.name]
+            if !camera.coverageAreaLabel.isEmpty { lines.append(camera.coverageAreaLabel) }
+            lines.append(camera.ipAddress.isEmpty ? "No IP" : camera.ipAddress)
+            node.addChildNode(labelNode(lines: lines, at: BlueprintGeometry.scenePoint(camera.position, height: height + 0.75)))
+        }
+        return node
+    }
+
+    private func recorderNode(_ recorder: RecorderNode, activeCount: Int, selected: Bool, showLabel: Bool) -> SCNNode {
+        let node = SCNNode()
+        node.name = "recorder:\(recorder.id.uuidString)"
+        let height = BlueprintGeometry.rackHeight
+        let base = BlueprintGeometry.scenePoint(recorder.position)
+
+        let rack = SCNNode(geometry: SCNBox(width: 0.6, height: height, length: 0.6, chamferRadius: 0.03))
+        rack.geometry?.materials = [litMaterial(selected ? BlueprintPalette.selection.scaled(by: 0.6) : BlueprintPalette.rack)]
+        rack.simdPosition = base + SIMD3(0, Float(height / 2), 0)
+        node.addChildNode(rack)
+
+        // Equipment bays on the front face.
+        for index in 0..<4 {
+            let bay = SCNNode(geometry: SCNBox(width: 0.5, height: 0.02, length: 0.01, chamferRadius: 0))
+            bay.geometry?.materials = [constantMaterial(BlueprintPalette.cyanTrim.withAlphaComponent(0.6))]
+            bay.simdPosition = base + SIMD3(0, Float(0.3 + Double(index) * 0.2), 0.305)
+            node.addChildNode(bay)
+        }
+
+        let ledColor: NSColor = activeCount > recorder.totalChannels ? .systemRed
+            : activeCount == recorder.totalChannels ? .systemOrange : .systemGreen
+        let led = SCNNode(geometry: SCNSphere(radius: 0.035))
+        led.geometry?.materials = [constantMaterial(ledColor)]
+        led.simdPosition = base + SIMD3(0.22, Float(height - 0.1), 0.31)
+        node.addChildNode(led)
+
+        if showLabel {
+            let lines = [
+                recorder.name,
+                recorder.ipAddress.isEmpty ? "No IP" : recorder.ipAddress,
+                "\(activeCount)/\(recorder.totalChannels) Ch · \(recorder.storageCapacityTB.formatted()) TB",
+            ]
+            node.addChildNode(labelNode(lines: lines, at: base + SIMD3(0, Float(height + 0.7), 0)))
+        }
+        return node
+    }
+
+    // MARK: Labels
+
+    /// A camera-facing label rendered from SwiftUI. Labels draw on top of geometry and are
+    /// excluded from the camera-feed preview.
+    private func labelNode(lines: [String], at position: SIMD3<Float>) -> SCNNode {
+        let key = lines.joined(separator: "\n")
+        let image = labelImageCache[key] ?? {
+            let renderer = ImageRenderer(content: BlueprintLabel(lines: lines))
+            renderer.scale = 3
+            let image = renderer.nsImage ?? NSImage()
+            labelImageCache[key] = image
+            return image
+        }()
+
+        let metersPerPoint: CGFloat = 0.011
+        let plane = SCNPlane(width: image.size.width * metersPerPoint, height: image.size.height * metersPerPoint)
+        let material = constantMaterial(.white)
+        material.diffuse.contents = image
+        material.readsFromDepthBuffer = false
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+
+        let node = SCNNode(geometry: plane)
+        node.simdPosition = position
+        // Anchor at the bottom edge so labels grow upward when scaled with zoom, instead of
+        // sliding down over the camera or rack they describe.
+        node.simdPivot = simd_float4x4(translation: SIMD3(0, -Float(plane.height) / 2, 0))
+        node.constraints = [SCNBillboardConstraint()]
+        node.renderingOrder = 100
+        node.categoryBitMask = BlueprintCategory.overlay
+        labelNodes.append(node)
+        return node
+    }
+
+    // MARK: Helpers
+
+    private func lineNode(_ segments: [(SIMD3<Float>, SIMD3<Float>)], color: NSColor) -> SCNNode {
+        guard !segments.isEmpty else { return SCNNode() }
+        var vertices: [SCNVector3] = []
+        vertices.reserveCapacity(segments.count * 2)
+        for (a, b) in segments {
+            vertices.append(SCNVector3(a))
+            vertices.append(SCNVector3(b))
+        }
+        let indices = (0..<Int32(vertices.count)).map { $0 }
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
+                                   elements: [SCNGeometryElement(indices: indices, primitiveType: .line)])
+        let material = constantMaterial(color)
+        material.writesToDepthBuffer = false
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        node.renderingOrder = 2
+        return node
+    }
+
+    private func pairs(_ points: [SIMD3<Float>]) -> [(SIMD3<Float>, SIMD3<Float>)] {
+        Array(zip(points, points.dropFirst()))
+    }
+
+    private func constantMaterial(_ color: NSColor) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = color
+        return material
+    }
+
+    private func litMaterial(_ color: NSColor) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .blinn
+        material.diffuse.contents = color
+        material.specular.contents = NSColor(white: 0.25, alpha: 1)
+        // A little self-illumination keeps faces turned away from both lights from going black.
+        material.emission.contents = color.scaled(by: 0.35)
+        return material
+    }
+}
+
+extension simd_float4x4 {
+    init(translation t: SIMD3<Float>) {
+        self = matrix_identity_float4x4
+        columns.3 = SIMD4(t.x, t.y, t.z, 1)
+    }
+}
+
+/// SwiftUI view rendered into 3D billboard labels.
+private struct BlueprintLabel: View {
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                Text(line)
+                    .font(index == 0 ? .system(size: 12, weight: .semibold) : .system(size: 10, design: index == lines.count - 1 ? .monospaced : .default))
+                    .foregroundStyle(Color(nsColor: index == 0 ? BlueprintPalette.wallCap : BlueprintPalette.cyanTrim))
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(Color(nsColor: BlueprintPalette.background).opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.6), lineWidth: 1))
+        .fixedSize()
+    }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
+
+    /// Multiplies RGB by `factor` (for additive-blend intensities and dimmed emissions).
+    func scaled(by factor: CGFloat) -> NSColor {
+        guard let rgb = usingColorSpace(.sRGB) else { return self }
+        return NSColor(srgbRed: rgb.redComponent * factor, green: rgb.greenComponent * factor,
+                       blue: rgb.blueComponent * factor, alpha: rgb.alphaComponent)
+    }
+}

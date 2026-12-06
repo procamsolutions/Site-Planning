@@ -1,0 +1,679 @@
+import SwiftUI
+import AppKit
+
+/// Draws and edits walls, cables, cameras and recorders on top of either canvas background.
+///
+/// Layers are separate views so each one only re-renders for the state it reads: cursor-driven
+/// drafts and hover tags never trigger the (more expensive) occlusion-clipped coverage cones.
+struct PlanOverlayView: View {
+    var store: ProjectStore
+    let projection: CanvasProjection
+    /// Whether clicks on empty space reach the store. Off while the map is free to pan.
+    let acceptsCanvasClicks: Bool
+
+    /// Canvas size, so labels near an edge can flip to the side with room.
+    @State private var canvasSize: CGSize = .zero
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if acceptsCanvasClicks {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        SpatialTapGesture(coordinateSpace: CanvasProjection.coordinateSpace).onEnded { value in
+                            if let meters = projection.toMeters(value.location) {
+                                store.handleCanvasClick(at: meters, snapAngle: NSEvent.modifierFlags.contains(.shift))
+                            }
+                        }
+                    )
+            }
+
+            if store.showCoverage {
+                CoverageLayer(store: store, projection: projection)
+                    .allowsHitTesting(false)
+            }
+
+            ForEach(store.project.walls) { wall in
+                WallView(store: store, wall: wall, projection: projection)
+            }
+
+            ForEach(store.project.cableRuns) { run in
+                CableView(store: store, run: run, projection: projection)
+            }
+
+            CableHoverTag(store: store, projection: projection)
+                .allowsHitTesting(false)
+
+            DraftLayer(store: store, projection: projection)
+                .allowsHitTesting(false)
+
+            ForEach(store.project.recorders) { recorder in
+                if let point = projection.toView(recorder.position) {
+                    RecorderMarker(
+                        recorder: recorder,
+                        activeCount: store.project.activeCameraCount(for: recorder),
+                        isSelected: store.selection == .recorder(recorder.id),
+                        showsBadge: store.showRecorderBadges,
+                        badgeAbove: point.y > canvasSize.height - Self.badgeClearance
+                    )
+                    .modifier(ItemInteraction(store: store, item: .recorder(recorder.id), projection: projection))
+                    .position(point)
+                }
+            }
+
+            ForEach(store.project.cameras) { camera in
+                CameraNodeView(store: store, camera: camera, projection: projection, canvasSize: canvasSize)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self, of: \.size) { canvasSize = $0 }
+    }
+
+    /// Room a recorder badge needs below its marker before it flips above.
+    static let badgeClearance: CGFloat = 100
+    /// Room a camera callout needs to the right of its marker before it flips left.
+    static let calloutClearance: CGFloat = 170
+}
+
+// MARK: - Coverage
+
+/// Translucent DORI-banded FOV cones, clipped against full-height walls.
+private struct CoverageLayer: View {
+    var store: ProjectStore
+    let projection: CanvasProjection
+
+    var body: some View {
+        let walls = store.project.walls
+        ZStack(alignment: .topLeading) {
+            ForEach(store.project.cameras) { camera in
+                let isSelected = store.selection == .camera(camera.id)
+
+                ForEach(CoverageGeometry.coverage(for: camera, walls: walls), id: \.band.level) { polygon in
+                    if let path = closedPath(polygon.points) {
+                        path.fill(polygon.band.level.color.opacity(Self.opacity(for: polygon.band.level, selected: isSelected)))
+                    }
+                }
+
+                // Dashed outline of the unobstructed cone: anything inside it but unfilled is a
+                // blind spot behind a wall.
+                if let outline = closedPath(CoverageGeometry.unoccludedOutline(for: camera)) {
+                    outline.stroke(
+                        Color.white.opacity(isSelected ? 0.8 : 0.4),
+                        style: StrokeStyle(lineWidth: isSelected ? 1.5 : 1, dash: [5, 4])
+                    )
+                }
+            }
+        }
+    }
+
+    /// Selected camera reads clearly; others stay subtle so overlapping cones don't drown the
+    /// plan. The wide detection band is lightest since it covers the most area.
+    static func opacity(for level: DORILevel, selected: Bool) -> Double {
+        let base = selected ? 0.34 : 0.15
+        return level == .detection ? base * 0.6 : base
+    }
+
+    private func closedPath(_ points: [CGPoint]) -> Path? {
+        guard points.count >= 3, let projected = projection.toView(points) else { return nil }
+        return Path { path in
+            path.addLines(projected)
+            path.closeSubpath()
+        }
+    }
+}
+
+// MARK: - Walls
+
+private struct WallView: View {
+    var store: ProjectStore
+    let wall: WallSegment
+    let projection: CanvasProjection
+
+    var body: some View {
+        let path = polyline([wall.start, wall.end], projection) ?? Path()
+        let isSelected = store.selection == .wall(wall.id)
+        let color = wall.displayPlanColor(in: store.project.canvasMode)
+        ZStack {
+            if wall.kind == .fullWall {
+                // Contrasting halo keeps any wall color readable on light paper or dark imagery.
+                path.stroke(color.contrastingHalo, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+            }
+            path.stroke(isSelected ? Color.accentColor : color.color, style: wall.kind.strokeStyle(selected: isSelected))
+        }
+        .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round)))
+        .onTapGesture { store.handleItemClick(.wall(wall.id)) }
+        .help(wall.kind.rawValue)
+    }
+}
+
+extension WallKind {
+    func strokeStyle(selected: Bool) -> StrokeStyle {
+        let width: CGFloat = selected ? 5 : 4
+        switch self {
+        case .fullWall: return StrokeStyle(lineWidth: width, lineCap: .round)
+        case .doorway: return StrokeStyle(lineWidth: width - 1, lineCap: .butt, dash: [10, 6])
+        case .lowFence: return StrokeStyle(lineWidth: width - 1, lineCap: .round, dash: [0.5, 7])
+        }
+    }
+}
+
+// MARK: - Cables
+
+private struct CableView: View {
+    var store: ProjectStore
+    let run: CableRun
+    let projection: CanvasProjection
+
+    var body: some View {
+        let isSelected = store.selection == .cable(run.id)
+        if let points = projection.toView(run.waypoints), points.count >= 2 {
+            let path = Path { $0.addLines(points) }
+            let width: CGFloat = isSelected ? 4 : 2.5
+
+            ZStack {
+                // Dark under-stroke keeps the dashes readable over imagery and plans.
+                path.stroke(Color.black.opacity(0.4), style: StrokeStyle(lineWidth: width + 2.5, lineCap: .round, lineJoin: .round))
+                path.stroke(run.displayColor, style: StrokeStyle(
+                    lineWidth: width, lineCap: .round, lineJoin: .round, dash: run.cableType.dashPattern
+                ))
+            }
+            .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round, lineJoin: .round)))
+            .onTapGesture { store.handleItemClick(.cable(run.id)) }
+
+            if isSelected, let midpoint = RouteGeometry.midpoint(of: run.waypoints), let tagPoint = projection.toView(midpoint) {
+                CableLengthTag(run: run)
+                    .position(tagPoint)
+                    .allowsHitTesting(false)
+            }
+
+            bendHandles(isSelected: isSelected)
+        }
+    }
+
+    /// Selected cable (Select tool): draggable bends. Route Cable tool: bends are junctions to
+    /// start a new run from.
+    @ViewBuilder
+    private func bendHandles(isSelected: Bool) -> some View {
+        let isJunctionMode = store.tool == .cable && !store.isRoutingCable
+        if run.waypoints.count > 2, (isSelected && store.tool == .select) || isJunctionMode {
+            ForEach(1..<(run.waypoints.count - 1), id: \.self) { index in
+                if let point = projection.toView(run.waypoints[index]) {
+                    if isJunctionMode {
+                        Rectangle()
+                            .fill(run.displayColor)
+                            .stroke(.white, lineWidth: 1.5)
+                            .frame(width: 10, height: 10)
+                            .rotationEffect(.degrees(45))
+                            .contentShape(Rectangle().inset(by: -4))
+                            .onTapGesture { store.startCableFromJunction(cableID: run.id, waypointIndex: index) }
+                            .help("Start a new cable from this junction")
+                            .position(point)
+                    } else {
+                        Circle()
+                            .fill(.white)
+                            .stroke(run.displayColor, lineWidth: 2)
+                            .frame(width: 11, height: 11)
+                            .contentShape(Circle().inset(by: -4))
+                            .gesture(
+                                DragGesture(minimumDistance: 1, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
+                                    if let meters = projection.toMeters(value.location) {
+                                        store.moveCableWaypoint(cableID: run.id, index: index, to: meters)
+                                    }
+                                }
+                            )
+                            .position(point)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Length tag for the cable under the cursor. Kept separate so only it tracks cursor movement.
+private struct CableHoverTag: View {
+    var store: ProjectStore
+    let projection: CanvasProjection
+
+    private static let hoverDistance: CGFloat = 8
+
+    var body: some View {
+        if store.tool == .select || store.tool == .cable,
+           let cursor = store.cursorMeters.flatMap(projection.toView),
+           let run = hoveredRun(at: cursor),
+           store.selection != .cable(run.id),
+           let midpoint = RouteGeometry.midpoint(of: run.waypoints),
+           let point = projection.toView(midpoint) {
+            CableLengthTag(run: run)
+                .position(point)
+        }
+    }
+
+    private func hoveredRun(at cursor: CGPoint) -> CableRun? {
+        store.project.cableRuns.first { run in
+            guard let points = projection.toView(run.waypoints) else { return false }
+            return zip(points, points.dropFirst()).contains { distance(from: cursor, toSegment: $0, $1) <= Self.hoverDistance }
+        }
+    }
+
+    private func distance(from p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let ab = CGPoint(x: b.x - a.x, y: b.y - a.y)
+        let lengthSquared = ab.x * ab.x + ab.y * ab.y
+        guard lengthSquared > 0 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = min(max(((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / lengthSquared, 0), 1)
+        return hypot(p.x - (a.x + ab.x * t), p.y - (a.y + ab.y * t))
+    }
+}
+
+struct CableLengthTag: View {
+    let run: CableRun
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(run.displayColor).frame(width: 7, height: 7)
+            Text("\(run.cableType.rawValue) · \(LengthFormatting.metersAndFeet(run.totalLengthMeters))")
+        }
+        .font(.caption2.monospacedDigit().weight(.semibold))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(.regularMaterial, in: Capsule())
+        .fixedSize()
+        .offset(y: -14)
+    }
+}
+
+extension CableType {
+    var color: Color {
+        switch self {
+        case .cat6: .blue
+        case .cat5e: .teal
+        case .coaxRG59: .orange
+        case .fiber: .purple
+        }
+    }
+
+    /// Each type gets its own dash rhythm so runs are distinguishable without color.
+    var dashPattern: [CGFloat] {
+        switch self {
+        case .cat6: [10, 5]
+        case .cat5e: [5, 5]
+        case .coaxRG59: [14, 4, 3, 4]
+        case .fiber: [1, 5]
+        }
+    }
+}
+
+// MARK: - Drafts
+
+/// Previews of in-progress walls, cables, and the calibration reference line.
+private struct DraftLayer: View {
+    var store: ProjectStore
+    let projection: CanvasProjection
+
+    var body: some View {
+        let snap = NSEvent.modifierFlags.contains(.shift)
+        let cursor = store.cursorMeters.map { store.snappedDraftPoint($0, snap: snap) }
+
+        ZStack(alignment: .topLeading) {
+            if let start = store.pendingWallStart, let cursor, let path = polyline([start, cursor], projection) {
+                let color = store.newWallColor
+                    ?? WallSegment.automaticColor(for: store.project.canvasMode, kind: store.newWallKind)
+                path.stroke(color.color.opacity(0.85), style: store.newWallKind.strokeStyle(selected: false))
+                if let point = projection.toView(cursor) {
+                    draftTag(LengthFormatting.metersAndFeet(RouteGeometry.length(of: [start, cursor])), at: point)
+                }
+            }
+
+            if store.isRoutingCable {
+                let points = store.pendingCablePoints + (cursor.map { [$0] } ?? [])
+                let color = store.newCableColor?.color ?? store.newCableType.color
+                if let path = polyline(points, projection) {
+                    path.stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [6, 4]))
+                }
+                // Ring around the endpoint the cable started from, so it's clear routing is active.
+                if let start = store.pendingCablePoints.first, let point = projection.toView(start) {
+                    Circle()
+                        .stroke(color, lineWidth: 3)
+                        .frame(width: 44, height: 44)
+                        .position(point)
+                }
+                if let cursor, let point = projection.toView(cursor) {
+                    draftTag(LengthFormatting.metersAndFeet(RouteGeometry.length(of: points)), at: point)
+                }
+            }
+
+            referenceLine
+        }
+    }
+
+    @ViewBuilder
+    private var referenceLine: some View {
+        if let start = store.referenceStart {
+            let end = store.referenceEnd ?? (store.tool == .reference ? store.cursorMeters : nil) ?? start
+            if let a = projection.toView(start), let b = projection.toView(end) {
+                Path { path in
+                    path.move(to: a)
+                    path.addLine(to: b)
+                }
+                .stroke(Color.red, style: StrokeStyle(lineWidth: 2, dash: [8, 4]))
+                Circle().fill(Color.red).frame(width: 8, height: 8).position(a)
+                Circle().fill(Color.red).frame(width: 8, height: 8).position(b)
+                let meters = Double(hypot(end.x - start.x, end.y - start.y))
+                Text("\(meters.formatted(.number.precision(.fractionLength(2)))) m")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.red, in: Capsule())
+                    .foregroundStyle(.white)
+                    .position(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 14)
+            }
+        }
+    }
+
+    private func draftTag(_ text: String, at point: CGPoint) -> some View {
+        Text(text)
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.regularMaterial, in: Capsule())
+            .fixedSize()
+            .position(x: point.x + 14, y: point.y - 16)
+    }
+}
+
+// MARK: - Cameras
+
+/// A camera marker with its callout and, when selected, a draggable yaw handle.
+private struct CameraNodeView: View {
+    var store: ProjectStore
+    let camera: CameraNode
+    let projection: CanvasProjection
+    var canvasSize: CGSize = .zero
+
+    /// Distance of the rotation handle from the camera, in view points.
+    private static let handleDistance: CGFloat = 60
+
+    var body: some View {
+        if let center = projection.toView(camera.position) {
+            let isSelected = store.selection == .camera(camera.id)
+
+            if isSelected, store.tool == .select, let handle = handlePoint(from: center) {
+                Path { path in
+                    path.move(to: center)
+                    path.addLine(to: handle)
+                }
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                .allowsHitTesting(false)
+
+                // Available since macOS 11 (the "trianglehead" variant needs macOS 15).
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color.accentColor))
+                    .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                    .shadow(color: .black.opacity(0.4), radius: 1.5)
+                    .contentShape(Circle().inset(by: -4))
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
+                            guard let target = projection.toMeters(value.location) else { return }
+                            let snap: Double? = NSEvent.modifierFlags.contains(.shift) ? 15 : nil
+                            store.aimCamera(camera.id, toward: target, snapDegrees: snap)
+                        }
+                    )
+                    .help("Drag to rotate · ⇧ snaps to 15°")
+                    .accessibilityLabel("Rotate \(camera.name)")
+                    .position(handle)
+            }
+
+            CameraMarker(
+                camera: camera, isSelected: isSelected, showsCallout: store.showCameraCallouts,
+                calloutOnLeft: canvasSize.width > 0 && center.x > canvasSize.width - PlanOverlayView.calloutClearance
+            )
+                .modifier(ItemInteraction(store: store, item: .camera(camera.id), projection: projection))
+                .position(center)
+        }
+    }
+
+    /// The handle sits a fixed screen distance along the camera's yaw direction.
+    private func handlePoint(from center: CGPoint) -> CGPoint? {
+        let pan = camera.panDegrees * .pi / 180
+        let ahead = CoverageGeometry.point(from: camera.position, angle: pan, distance: 1)
+        guard let aheadView = projection.toView(ahead) else { return nil }
+        let dx = aheadView.x - center.x, dy = aheadView.y - center.y
+        let length = hypot(dx, dy)
+        guard length > 0 else { return nil }
+        return CGPoint(x: center.x + dx / length * Self.handleDistance, y: center.y + dy / length * Self.handleDistance)
+    }
+}
+
+/// Click-to-select (or cable endpoint) and drag-to-move behavior shared by node markers.
+private struct ItemInteraction: ViewModifier {
+    var store: ProjectStore
+    let item: CanvasSelection
+    let projection: CanvasProjection
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture { store.handleItemClick(item) }
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
+                    store.selection = item
+                    if let meters = projection.toMeters(value.location) {
+                        store.move(item, to: meters)
+                    }
+                },
+                isEnabled: store.tool == .select
+            )
+    }
+}
+
+// MARK: - Markers
+
+struct CameraMarker: View {
+    let camera: CameraNode
+    let isSelected: Bool
+    var showsCallout = true
+    /// Places the callout on the marker's left (used near the canvas's right edge).
+    var calloutOnLeft = false
+
+    var body: some View {
+        Image(systemName: "video.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(isSelected ? Color.accentColor : Color.blue))
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.4), radius: 2)
+            .overlay(alignment: calloutOnLeft ? .trailing : .leading) {
+                if showsCallout {
+                    CameraCallout(camera: camera, isSelected: isSelected)
+                        .offset(x: calloutOnLeft ? -34 : 34)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Camera \(camera.name)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Compact tag beside a camera: name, coverage area, and IP address.
+struct CameraCallout: View {
+    let camera: CameraNode
+    let isSelected: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(camera.name)
+                .font(.caption.weight(.semibold))
+            if !camera.coverageAreaLabel.isEmpty {
+                Text(camera.coverageAreaLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Text(camera.ipAddress.isEmpty ? "No IP" : camera.ipAddress)
+                .font(.caption2.monospaced())
+                .foregroundStyle(camera.ipAddress.isEmpty || camera.isIPAddressValid ? Color.secondary : Color.red)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.15)))
+        .fixedSize()
+    }
+}
+
+struct RecorderMarker: View {
+    let recorder: RecorderNode
+    let activeCount: Int
+    let isSelected: Bool
+    var showsBadge = true
+    /// Places the badge above the marker (used near the canvas's bottom edge).
+    var badgeAbove = false
+
+    var body: some View {
+        Image(systemName: "server.rack")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 32, height: 32)
+            .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color.accentColor : Color.indigo))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.4), radius: 2)
+            .overlay(alignment: badgeAbove ? .bottom : .top) {
+                if showsBadge {
+                    RecorderBadge(recorder: recorder, activeCount: activeCount, isSelected: isSelected)
+                        .offset(y: badgeAbove ? -38 : 38)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(recorder.recorderType.rawValue) \(recorder.name)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Recorder tag: name, IP, storage, and used/total channels.
+struct RecorderBadge: View {
+    let recorder: RecorderNode
+    let activeCount: Int
+    let isSelected: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(recorder.name)
+                .font(.caption.weight(.semibold))
+            Text(recorder.ipAddress.isEmpty ? "No IP" : recorder.ipAddress)
+                .font(.caption2.monospaced())
+                .foregroundStyle(recorder.ipAddress.isEmpty || recorder.isIPAddressValid ? Color.secondary : Color.red)
+            HStack(spacing: 4) {
+                Text("\(recorder.storageCapacityTB, format: .number) TB")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                ChannelBadge(active: activeCount, total: recorder.totalChannels)
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.15)))
+        .fixedSize()
+    }
+}
+
+/// "used/total Ch" badge: amber when every channel is used, red when over capacity.
+struct ChannelBadge: View {
+    let active: Int
+    let total: Int
+
+    private enum Status { case available, full, over }
+
+    private var status: Status {
+        if active > total { return .over }
+        return active == total ? .full : .available
+    }
+
+    var body: some View {
+        Text("\(active)/\(total) Ch")
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .foregroundStyle(status == .available ? Color.primary : Color.white)
+            .background(background, in: Capsule())
+            .help(helpText)
+    }
+
+    private var background: Color {
+        switch status {
+        case .available: Color.secondary.opacity(0.2)
+        case .full: Color.orange
+        case .over: Color.red
+        }
+    }
+
+    private var helpText: String {
+        switch status {
+        case .available: "\(total - active) channels free"
+        case .full: "All channels in use"
+        case .over: "\(active - total) more cameras linked than this recorder has channels"
+        }
+    }
+}
+
+// MARK: - Shared
+
+extension DORILevel {
+    var color: Color {
+        switch self {
+        case .identification: .red
+        case .recognition: .orange
+        case .observation: .yellow
+        case .detection: .green
+        }
+    }
+}
+
+/// Legend for the DORI cone colors.
+struct DORILegend: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(DORILevel.allCases.reversed(), id: \.self) { level in
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(level.color.opacity(0.7))
+                        .frame(width: 10, height: 10)
+                    Text(level.rawValue)
+                }
+                .help("\(level.rawValue): ≥ \(level.pixelsPerMeter.formatted()) px/m")
+            }
+        }
+        .font(.caption2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+enum LengthFormatting {
+    static func metersAndFeet(_ meters: Double) -> String {
+        let feet = meters * CableRun.metersToFeet
+        return "\(meters.formatted(.number.precision(.fractionLength(1)))) m · \(feet.formatted(.number.precision(.fractionLength(0)))) ft"
+    }
+}
+
+private func polyline(_ points: [CGPoint], _ projection: CanvasProjection) -> Path? {
+    guard points.count >= 2, let projected = projection.toView(points) else { return nil }
+    return Path { $0.addLines(projected) }
+}
+
+#Preview("Plan Overlay") {
+    let store = ProjectStore.preview
+    store.selection = store.project.cameras.first.map { .camera($0.id) }
+    return PlanOverlayView(
+        store: store,
+        projection: .floorPlan(pixelsPerMeter: 30, viewport: CanvasViewport(zoom: 1, offset: CGPoint(x: 20, y: 20))),
+        acceptsCanvasClicks: true
+    )
+    .frame(width: 800, height: 560)
+    .background(Color.gray)
+}

@@ -1,0 +1,851 @@
+import Testing
+import Foundation
+import CoreGraphics
+import SceneKit
+import SwiftUI
+import AppKit
+import simd
+@testable import Site_Planning
+
+private func isApprox(_ a: Double, _ b: Double, tolerance: Double = 0.01) -> Bool {
+    abs(a - b) <= tolerance
+}
+
+@Suite("Camera optics")
+struct CameraOpticsTests {
+    @Test("HFOV is exactly 90° when sensor width equals 2f")
+    func horizontalFOVRightAngle() {
+        // 1/2.8" width 5.6 mm at 2.8 mm → 2·atan(1) = 90°
+        let hfov = CameraOpticsCalculator.horizontalFOVDegrees(sensorWidthMM: 5.6, focalLengthMM: 2.8)
+        #expect(isApprox(hfov, 90))
+    }
+
+    @Test("HFOV, VFOV and diagonal FOV for a 1/3\" sensor at 4 mm")
+    func fullFieldOfView() {
+        let fov = CameraOpticsCalculator.fieldOfView(sensor: .oneThird, focalLengthMM: 4)
+        #expect(isApprox(fov.horizontalDegrees, 61.93))  // 2·atan(4.8/8)
+        #expect(isApprox(fov.verticalDegrees, 48.46))    // 2·atan(3.6/8)
+        #expect(isApprox(fov.diagonalDegrees, 73.74))    // 2·atan(6.0/8)
+    }
+
+    @Test("FOV narrows as focal length increases")
+    func fovDecreasesWithFocalLength() {
+        let fovs = FocalLengthPresets.millimeters.map {
+            CameraOpticsCalculator.fieldOfView(sensor: .oneOverTwoPointEight, focalLengthMM: $0).horizontalDegrees
+        }
+        #expect(fovs == fovs.sorted(by: >))
+    }
+
+    @Test("Invalid optics inputs return zero instead of NaN")
+    func invalidInputs() {
+        #expect(CameraOpticsCalculator.horizontalFOVDegrees(sensorWidthMM: 5.6, focalLengthMM: 0) == 0)
+        #expect(CameraOpticsCalculator.maxDistanceMeters(
+            forPixelsPerMeter: 0, horizontalPixels: 1920, sensorWidthMM: 5.6, focalLengthMM: 2.8) == 0)
+    }
+
+    @Test("DORI distances for 1080p, 1/2.8\", 2.8 mm")
+    func doriDistances() {
+        // d = Hpx·f / (w·PPM) = 1920·2.8 / (5.6·PPM) = 960 / PPM
+        let dori = CameraOpticsCalculator.doriDistances(
+            sensor: .oneOverTwoPointEight, focalLengthMM: 2.8, resolution: .p1080)
+        #expect(isApprox(dori.detection, 38.4))
+        #expect(isApprox(dori.observation, 15.36))
+        #expect(isApprox(dori.recognition, 7.68))
+        #expect(isApprox(dori.identification, 3.84))
+    }
+
+    @Test("Pixel density at the DORI distance equals the threshold", arguments: DORILevel.allCases)
+    func doriRoundTrip(level: DORILevel) {
+        let distance = CameraOpticsCalculator.maxDistanceMeters(
+            forPixelsPerMeter: level.pixelsPerMeter, horizontalPixels: 3840, sensorWidthMM: 7.18, focalLengthMM: 6)
+        let ppm = CameraOpticsCalculator.pixelsPerMeter(
+            atDistance: distance, horizontalPixels: 3840, sensorWidthMM: 7.18, focalLengthMM: 6)
+        #expect(isApprox(ppm, level.pixelsPerMeter, tolerance: 1e-9))
+    }
+
+    @Test("PPM ↔ PPF conversion")
+    func ppfConversion() {
+        #expect(isApprox(DORILevel.identification.pixelsPerFoot, 76.2))
+        #expect(isApprox(CameraOpticsCalculator.ppmFromPPF(76.2), 250))
+    }
+
+    @Test("CameraNode exposes optics from its own configuration")
+    func cameraNodeOptics() {
+        let camera = CameraNode(name: "Driveway", position: .zero, focalLengthMM: 2.8, sensorFormat: .oneOverTwoPointEight)
+        #expect(isApprox(camera.fieldOfView.horizontalDegrees, 90))
+        #expect(isApprox(camera.doriDistances.identification, 3.84))
+    }
+}
+
+@Suite("Cable runs")
+struct CableRunTests {
+    private let recorderID = UUID()
+    private let cameraID = UUID()
+
+    @Test("Polyline length with bends, vertical run and default 10% slack")
+    func totalLength() {
+        let run = CableRun(
+            recorderID: recorderID, cameraID: cameraID,
+            waypoints: [CGPoint(x: 0, y: 0), CGPoint(x: 3, y: 0), CGPoint(x: 3, y: 4)],
+            verticalRunMeters: 3)
+        #expect(isApprox(run.routedLengthMeters, 10))  // 3 + 4 + 3
+        #expect(isApprox(run.totalLengthMeters, 11))   // +10%
+        #expect(isApprox(run.totalLengthFeet, 36.089))
+    }
+
+    @Test("Diagonal segment uses Euclidean distance; zero slack adds nothing")
+    func diagonalNoSlack() {
+        let run = CableRun(
+            recorderID: recorderID, cameraID: cameraID,
+            waypoints: [CGPoint(x: 1, y: 1), CGPoint(x: 4, y: 5)],
+            slackPercentage: 0)
+        #expect(isApprox(run.totalLengthMeters, 5))
+    }
+
+    @Test("Fewer than two waypoints yields zero length")
+    func emptyRoute() {
+        #expect(CableRun(recorderID: recorderID, cameraID: cameraID).totalLengthMeters == 0)
+        #expect(CableRun(recorderID: recorderID, cameraID: cameraID, waypoints: [.zero]).totalLengthMeters == 0)
+    }
+
+    @Test("Snapping endpoints follows moved nodes and keeps bends")
+    func snapEndpoints() {
+        var project = ProjectModel()
+        let recorder = RecorderNode(name: "Rack", position: CGPoint(x: 0, y: 0))
+        var camera = CameraNode(name: "Gate", position: CGPoint(x: 10, y: 0))
+        project.recorders = [recorder]
+        project.cameras = [camera]
+        project.cableRuns = [CableRun(recorderID: recorder.id, cameraID: camera.id)]
+
+        project.snapCableEndpoints()
+        #expect(isApprox(project.cableRuns[0].routedLengthMeters, 10))
+
+        project.cableRuns[0].waypoints.insert(CGPoint(x: 10, y: 5), at: 1)
+        camera.position = CGPoint(x: 10, y: 10)
+        project.cameras = [camera]
+        project.snapCableEndpoints()
+        // (0,0)→(10,5)→(10,10)
+        #expect(isApprox(project.cableRuns[0].routedLengthMeters, 125.0.squareRoot() + 5))
+    }
+}
+
+@Suite("Canvas viewport")
+@MainActor
+struct CanvasViewportTests {
+    private func isApprox(_ a: CGPoint, _ b: CGPoint, tolerance: CGFloat = 1e-9) -> Bool {
+        abs(a.x - b.x) <= tolerance && abs(a.y - b.y) <= tolerance
+    }
+
+    @Test("View ↔ content conversion round-trips at any zoom and pan",
+          arguments: [(0.1, CGPoint(x: 0, y: 0)), (1, CGPoint(x: 37, y: -12)), (3.7, CGPoint(x: -812.5, y: 240)), (8, CGPoint(x: 5, y: 5))])
+    func roundTrip(zoom: CGFloat, offset: CGPoint) {
+        let viewport = CanvasViewport(zoom: zoom, offset: offset)
+        let content = CGPoint(x: 413.25, y: 977.5)
+        #expect(isApprox(viewport.toContent(viewport.toView(content)), content, tolerance: 1e-9))
+    }
+
+    @Test("Zooming keeps the content under the pointer fixed")
+    func zoomAnchoredUnderPointer() {
+        var viewport = CanvasViewport(zoom: 1.3, offset: CGPoint(x: 40, y: -25))
+        let pointer = CGPoint(x: 512, y: 300)
+        let contentUnderPointer = viewport.toContent(pointer)
+
+        for factor in [1.12, 1.12, 0.6, 2.5, 0.9] as [CGFloat] {
+            viewport.zoom(by: factor, anchor: pointer)
+            #expect(isApprox(viewport.toView(contentUnderPointer), pointer, tolerance: 1e-6))
+        }
+    }
+
+    @Test("Zoom clamps to 10%–800% and stays anchored at the limit")
+    func zoomClamped() {
+        var viewport = CanvasViewport()
+        let pointer = CGPoint(x: 100, y: 80)
+        let anchored = viewport.toContent(pointer)
+
+        viewport.zoom(by: 1000, anchor: pointer)
+        #expect(viewport.zoom == 8)
+        #expect(isApprox(viewport.toView(anchored), pointer, tolerance: 1e-6))
+
+        viewport.zoom(by: 0.0001, anchor: pointer)
+        #expect(viewport.zoom == 0.1)
+        #expect(isApprox(viewport.toView(anchored), pointer, tolerance: 1e-6))
+    }
+
+    @Test("Panning moves content without changing scale")
+    func pan() {
+        var viewport = CanvasViewport(zoom: 2, offset: .zero)
+        viewport.pan(by: CGSize(width: 30, height: -10))
+        #expect(viewport.toView(CGPoint(x: 10, y: 10)) == CGPoint(x: 50, y: 10))
+        #expect(viewport.zoom == 2)
+    }
+
+    @Test("Fit centers the content inside the view")
+    func fit() {
+        var viewport = CanvasViewport()
+        viewport.fit(contentSize: CGSize(width: 1200, height: 800), in: CGSize(width: 600, height: 600), fillFraction: 1)
+        #expect(viewport.zoom == 0.5)
+        #expect(viewport.viewRect(forContentSize: CGSize(width: 1200, height: 800)) == CGRect(x: 0, y: 100, width: 600, height: 400))
+    }
+
+    @Test("Constrain keeps part of the content on screen")
+    func constrain() {
+        var viewport = CanvasViewport(zoom: 1, offset: CGPoint(x: -5000, y: 9000))
+        viewport.constrain(contentSize: CGSize(width: 1000, height: 1000), viewSize: CGSize(width: 800, height: 600), margin: 64)
+        #expect(viewport.offset == CGPoint(x: 64 - 1000, y: 600 - 64))
+    }
+
+    @Test("Floor-plan projection is exact at any zoom and pan", arguments: [0.1, 0.75, 2.4, 8] as [CGFloat])
+    func projectionAccuracy(zoom: CGFloat) {
+        var viewport = CanvasViewport()
+        viewport.setZoom(zoom, anchor: CGPoint(x: 333, y: 222))
+        viewport.pan(by: CGSize(width: -147, height: 89))
+        let projection = CanvasProjection.floorPlan(pixelsPerMeter: 42.5, viewport: viewport)
+
+        let meters = CGPoint(x: 12.34, y: 5.67)
+        let view = projection.toView(meters)!
+        #expect(isApprox(projection.toMeters(view)!, meters, tolerance: 1e-9))
+        // 1 m on the plan spans pixelsPerMeter × zoom view points.
+        let oneMeterRight = projection.toView(CGPoint(x: meters.x + 1, y: meters.y))!
+        #expect(abs((oneMeterRight.x - view.x) - 42.5 * viewport.zoom) < 1e-9)
+    }
+
+    @Test("Reference-line calibration gives the same scale at any zoom and pan",
+          arguments: [(0.2, CGSize(width: 0, height: 0)), (1, CGSize(width: 300, height: -40)), (5.5, CGSize(width: -2200, height: -900))])
+    func calibrationIndependentOfViewport(zoom: CGFloat, pan: CGSize) {
+        // A 400 px line on the image (from (100, 100) to (500, 100) px) that's really 10 m long.
+        var viewport = CanvasViewport()
+        viewport.setZoom(zoom, anchor: .zero)
+        viewport.pan(by: pan)
+        let store = ProjectStore()
+        let projection = CanvasProjection.floorPlan(pixelsPerMeter: store.project.pixelsPerMeter, viewport: viewport)
+
+        // Simulate the user clicking both endpoints on screen.
+        let clickA = viewport.toView(CGPoint(x: 100, y: 100))
+        let clickB = viewport.toView(CGPoint(x: 500, y: 100))
+        store.tool = .reference
+        store.handleCanvasClick(at: projection.toMeters(clickA)!)
+        store.handleCanvasClick(at: projection.toMeters(clickB)!)
+        store.referenceLength = 10
+        store.referenceUnit = .meters
+        store.applyCalibration()
+
+        #expect(abs(store.project.pixelsPerMeter - 40) < 1e-9)  // 400 px / 10 m
+    }
+}
+
+@Suite("Coverage geometry & routing")
+@MainActor
+struct CoverageAndRoutingTests {
+    private let wallAtX5 = WallSegment(start: CGPoint(x: 5, y: -10), end: CGPoint(x: 5, y: 10))
+
+    @Test("Ray stops at a full wall")
+    func rayHitsWall() {
+        let hit = CoverageGeometry.rayHitDistance(origin: .zero, angle: 0, walls: [wallAtX5])
+        #expect(isApprox(hit ?? -1, 5))
+        #expect(CoverageGeometry.rayHitDistance(origin: .zero, angle: .pi, walls: [wallAtX5]) == nil)
+    }
+
+    @Test("Doorways and low fences don't occlude", arguments: [WallKind.doorway, .lowFence])
+    func nonOccludingWalls(kind: WallKind) {
+        var wall = wallAtX5
+        wall.kind = kind
+        #expect(CoverageGeometry.rayHitDistance(origin: .zero, angle: 0, walls: [wall]) == nil)
+    }
+
+    @Test("Blind zone under the camera follows height, tilt and VFOV")
+    func nearBlindRadius() {
+        // Bottom edge at 30° + 30° = 60° below horizontal → 3 / tan(60°) ≈ 1.732 m.
+        let radius = CoverageGeometry.nearBlindRadius(mountHeightMeters: 3, tiltDegrees: 30, verticalFOVDegrees: 60)
+        #expect(isApprox(radius, 3 / 3.0.squareRoot(), tolerance: 1e-9))
+        #expect(CoverageGeometry.nearBlindRadius(mountHeightMeters: 3, tiltDegrees: 80, verticalFOVDegrees: 30) == 0)
+    }
+
+    @Test("DORI bands are contiguous, ordered, and capped at max range")
+    func bands() {
+        // Zero height removes the ground blind zone so the first band starts at the camera.
+        let camera = CameraNode(name: "Cam", position: .zero, mountingHeightMeters: 0, tiltDegrees: 0, focalLengthMM: 2.8,
+                                sensorFormat: .oneOverTwoPointEight, resolution: .p1080, maxIRRangeMeters: 20)
+        let bands = CoverageGeometry.bands(for: camera)
+        #expect(bands.map(\.level) == [.identification, .recognition, .observation, .detection])
+        #expect(isApprox(bands[0].outerRadius, 3.84))
+        #expect(isApprox(bands[1].outerRadius, 7.68))
+        #expect(isApprox(bands[2].outerRadius, 15.36))
+        #expect(bands[3].outerRadius == 20)  // Detection (38.4 m) capped by IR range.
+        for (a, b) in zip(bands, bands.dropFirst()) { #expect(a.outerRadius == b.innerRadius) }
+    }
+
+    @Test("Coverage cone is clipped at a full wall but passes a doorway")
+    func coverageClipping() {
+        let camera = CameraNode(name: "Cam", position: .zero, mountingHeightMeters: 0, panDegrees: 0, tiltDegrees: 0, maxIRRangeMeters: 30)
+        let clipped = CoverageGeometry.coverage(for: camera, walls: [wallAtX5])
+        let maxX = clipped.flatMap(\.points).map(\.x).max() ?? 0
+        #expect(maxX <= 5 + 1e-6)
+
+        var doorway = wallAtX5
+        doorway.kind = .doorway
+        let open = CoverageGeometry.coverage(for: camera, walls: [doorway])
+        #expect((open.flatMap(\.points).map(\.x).max() ?? 0) > 20)
+    }
+
+    @Test("Wall corners inside the FOV get exact shadow edges")
+    func shadowEdgeSamples() {
+        let wall = WallSegment(start: CGPoint(x: 5, y: 1), end: CGPoint(x: 5, y: 3))
+        let angles = CoverageGeometry.sampleAngles(origin: .zero, panRadians: 0, halfFOVRadians: .pi / 4,
+                                                   walls: [wall], maxRange: 30)
+        let cornerAngle = atan2(1.0, 5.0)
+        #expect(angles.contains { abs($0 - cornerAngle) < 2e-4 && $0 < cornerAngle })
+        #expect(angles.contains { abs($0 - cornerAngle) < 2e-4 && $0 > cornerAngle })
+        #expect(angles == angles.sorted())
+    }
+
+    @Test("Route points snap to clean 45° bends")
+    func snapping() {
+        let snappedFlat = RouteGeometry.snap(CGPoint(x: 10, y: 1), from: .zero)
+        #expect(abs(snappedFlat.y) < 1e-9 && isApprox(Double(snappedFlat.x), 10))
+        let snappedDiagonal = RouteGeometry.snap(CGPoint(x: 10, y: 9), from: .zero)
+        #expect(abs(snappedDiagonal.x - snappedDiagonal.y) < 1e-9)
+        let snappedVertical = RouteGeometry.snap(CGPoint(x: 11, y: -20), from: CGPoint(x: 10, y: 0))
+        #expect(abs(snappedVertical.x - 10) < 1e-9)
+    }
+
+    @Test("Polyline midpoint is measured by length")
+    func midpoint() {
+        let points = [CGPoint(x: 0, y: 0), CGPoint(x: 6, y: 0), CGPoint(x: 6, y: 2)]
+        #expect(RouteGeometry.midpoint(of: points) == CGPoint(x: 4, y: 0))
+    }
+
+    @Test("Route Cable: recorder → snapped bend → camera links the camera and replaces old runs")
+    func routeCableWorkflow() throws {
+        var project = ProjectModel()
+        let recorder = RecorderNode(name: "NVR", position: CGPoint(x: 0, y: 0))
+        let camera = CameraNode(name: "Gate", position: CGPoint(x: 10, y: 10))
+        project.recorders = [recorder]
+        project.cameras = [camera]
+        let store = ProjectStore(project: project)
+        store.project.canvasMode = .map
+        store.project.mapOrigin = GeoCoordinate(latitude: 40, longitude: -73)
+        store.isMapLocked = true  // Enables placement without a floor-plan image.
+
+        store.tool = .cable
+        store.handleItemClick(.recorder(recorder.id))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0.4), snapAngle: true)  // ⇧ snaps to (10, 0).
+        store.handleItemClick(.camera(camera.id))
+
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10)])
+        #expect(store.project.cameras[0].assignedRecorderID == recorder.id)
+        #expect(store.project.cameras[0].channelNumber == 1)
+
+        // Start a second route from the existing bend (junction) to the same camera: replaces the run.
+        store.tool = .cable
+        store.startCableFromJunction(cableID: run.id, waypointIndex: 1)
+        store.handleItemClick(.camera(camera.id))
+        #expect(store.project.cableRuns.count == 1)
+        #expect(store.project.cableRuns[0].waypoints.first == recorder.position)
+    }
+
+    @Test("Aiming a camera sets yaw toward the target, with optional snapping")
+    func aimCamera() {
+        let camera = CameraNode(name: "Cam", position: .zero)
+        let store = ProjectStore(project: ProjectModel(cameras: [camera]))
+        store.aimCamera(camera.id, toward: CGPoint(x: 0, y: 5))
+        #expect(isApprox(store.project.cameras[0].panDegrees, 90))
+        store.aimCamera(camera.id, toward: CGPoint(x: 10, y: 3), snapDegrees: 15)
+        #expect(store.project.cameras[0].panDegrees == 15)
+    }
+}
+
+@Suite("3D blueprint geometry")
+@MainActor
+struct BlueprintGeometryTests {
+    private func isApprox(_ a: SIMD3<Float>, _ b: SIMD3<Float>, tolerance: Float = 1e-4) -> Bool {
+        simd_distance(a, b) <= tolerance
+    }
+
+    @Test("Plan → scene mapping keeps x, puts plan y on scene z, and height on y")
+    func scenePoint() {
+        #expect(BlueprintGeometry.scenePoint(CGPoint(x: 3, y: 7), height: 2.5) == SIMD3<Float>(3, 2.5, 7))
+    }
+
+    @Test("Camera basis follows yaw and downward tilt", arguments: [0.0, 90, 135, -45])
+    func cameraBasis(pan: Double) {
+        let basis = BlueprintGeometry.cameraBasis(panDegrees: pan, tiltDegrees: 30)
+        let pan = pan * .pi / 180
+        // Horizontal heading matches the plan yaw; pitch is 30° down.
+        #expect(abs(Double(atan2(basis.forward.z, basis.forward.x)) - CoverageGeometry.normalized(pan)) < 1e-5)
+        #expect(abs(Double(basis.forward.y) + sin(30 * .pi / 180)) < 1e-5)
+        // Orthonormal, no roll.
+        #expect(abs(simd_dot(basis.forward, basis.right)) < 1e-5)
+        #expect(abs(basis.right.y) < 1e-6)
+        #expect(basis.up.y > 0)
+    }
+
+    @Test("Frustum center hits the ground at h / tan(tilt), corners are symmetric")
+    func frustumGroundHits() {
+        // 3 m high, 45° tilt, square-ish sensor; looking along +x.
+        let camera = CameraNode(name: "Cam", position: .zero, mountingHeightMeters: 3, panDegrees: 0, tiltDegrees: 45,
+                                focalLengthMM: 4, sensorFormat: .custom(widthMM: 4, heightMM: 2))
+        let corners = BlueprintGeometry.frustumCorners(for: camera, maxDistance: 1000)
+        #expect(corners.count == 4)
+        // Every corner of a downward-looking camera with a modest VFOV lands on the floor.
+        for corner in corners { #expect(abs(corner.y) < 1e-4) }
+        // Left/right symmetry about the camera's heading (plan x axis).
+        #expect(abs(corners[0].z + corners[1].z) < 1e-4)
+        #expect(abs(corners[3].z + corners[2].z) < 1e-4)
+        // The bottom edge lands nearer than the top edge.
+        #expect(corners[3].x < corners[0].x)
+        // Bottom edge: 45° + VFOV/2 below horizontal at the center column.
+        let vHalf = camera.fieldOfView.verticalDegrees / 2
+        let expectedNear = 3 / tan((45 + vHalf) * .pi / 180)
+        let bottomMidX = Double(corners[2].x + corners[3].x) / 2
+        #expect(bottomMidX > expectedNear - 1e-3)  // Corners sit slightly farther out than the center ray.
+    }
+
+    @Test("Frustum rays above the horizon stop at max distance")
+    func frustumAboveHorizon() {
+        let camera = CameraNode(name: "Cam", position: .zero, mountingHeightMeters: 3, tiltDegrees: 0)
+        let corners = BlueprintGeometry.frustumCorners(for: camera, maxDistance: 25)
+        let lens = BlueprintGeometry.lensPosition(of: camera)
+        // Top corners point up, so they end exactly 25 m from the lens.
+        #expect(abs(simd_distance(corners[0], lens) - 25) < 1e-3)
+        #expect(corners[0].y > lens.y)
+    }
+
+    @Test("Elevated cable path rises to the ceiling, follows bends, then drops to the camera")
+    func elevatedCablePath() {
+        let run = CableRun(recorderID: UUID(), cameraID: UUID(),
+                           waypoints: [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 5, y: 4)])
+        let path = BlueprintGeometry.cablePath(for: run, cameraHeight: 3.2, ceilingHeight: 2.6, elevated: true)
+        #expect(path == [
+            SIMD3(0, 1.2, 0),   // Rack top
+            SIMD3(0, 2.6, 0),   // Up to ceiling
+            SIMD3(5, 2.6, 0),
+            SIMD3(5, 2.6, 4),
+            SIMD3(5, 3.2, 4),   // Up to the camera mount
+        ])
+    }
+
+    @Test("Floor cable path runs along the floor and up the pole")
+    func floorCablePath() {
+        let run = CableRun(recorderID: UUID(), cameraID: UUID(), waypoints: [CGPoint(x: 0, y: 0), CGPoint(x: 6, y: 0)])
+        let path = BlueprintGeometry.cablePath(for: run, cameraHeight: 3, ceilingHeight: 2.6, elevated: false)
+        #expect(path.first == SIMD3(0, 1.2, 0))
+        #expect(path[1].y == 0.05 && path[2].y == 0.05)
+        #expect(path.last == SIMD3(6, 3, 0))
+    }
+
+    @Test("Orbit camera stays at its distance, clamps pitch and zoom")
+    func orbitCamera() {
+        var orbit = OrbitCamera(target: SIMD3(10, 0, 5), yawDegrees: 30, pitchDegrees: 40, distance: 20)
+        #expect(abs(simd_distance(orbit.eye, orbit.target) - 20) < 1e-3)
+        orbit.orbit(deltaYawDegrees: 0, deltaPitchDegrees: 500)
+        #expect(orbit.pitchDegrees == OrbitCamera.pitchRange.upperBound)
+        orbit.zoom(by: 1e9)
+        #expect(orbit.distance == OrbitCamera.distanceRange.lowerBound)
+    }
+
+    @Test("Orbit panning moves the target in the ground plane and follows the drag")
+    func orbitPan() {
+        var orbit = OrbitCamera(target: .zero, yawDegrees: 90, pitchDegrees: 45, distance: 10)
+        let before = orbit.target
+        orbit.pan(screenDelta: CGSize(width: 100, height: 0), viewHeight: 500, verticalFOVDegrees: 45)
+        #expect(orbit.target.y == before.y)
+        // Dragging right moves the target toward screen-left (−right vector).
+        let right = SIMD3<Float>(Float(sin(Double.pi / 2)), 0, Float(-cos(Double.pi / 2)))
+        #expect(simd_dot(orbit.target - before, right) < 0)
+    }
+
+    @Test("Range rings break where a wall blocks them")
+    func ringSegments() throws {
+        let camera = CameraNode(name: "Cam", position: .zero, mountingHeightMeters: 0, panDegrees: 0, maxIRRangeMeters: 30)
+        // A short wall straight ahead at 5 m blocks the 10 m ring's middle.
+        let wall = WallSegment(start: CGPoint(x: 5, y: -1), end: CGPoint(x: 5, y: 1))
+        let visibility = try #require(CoverageGeometry.visibility(for: camera, walls: [wall], maxRange: 30))
+        #expect(visibility.ringSegments(radius: 10).count == 2)
+        #expect(visibility.ringSegments(radius: 3).count == 1)
+    }
+
+    @Test("Scene controller resolves hit nodes to plan items")
+    func hitResolution() {
+        let id = UUID()
+        let parent = SCNNode()
+        parent.name = "camera:\(id.uuidString)"
+        let child = SCNNode()
+        parent.addChildNode(child)
+        #expect(BlueprintSceneController.selection(for: child) == .camera(id))
+        #expect(BlueprintSceneController.selection(for: SCNNode()) == nil)
+    }
+}
+
+@Suite("Persistence, presets & export")
+@MainActor
+struct PersistenceAndExportTests {
+    private func sampleProject() -> ProjectModel {
+        var project = ProjectModel(name: "Warehouse, North \"Lot\"")
+        let nvr = RecorderNode(name: "Main Rack NVR", position: CGPoint(x: 1, y: 1), ipAddress: "10.0.0.2",
+                               serialNumber: "NVR-001", totalChannels: 2, storageCapacityTB: 8)
+        var gate = CameraNode(name: "Gate", coverageAreaLabel: "North Gate", position: CGPoint(x: 10, y: 1), ipAddress: "10.0.0.104")
+        gate.assignedRecorderID = nvr.id
+        gate.channelNumber = 2
+        var lobby = CameraNode(name: "Lobby", position: CGPoint(x: 1, y: 8), serialNumber: "SN,42")
+        lobby.assignedRecorderID = nvr.id
+        lobby.channelNumber = 1
+        let spare = CameraNode(name: "Spare", position: .zero)
+        project.recorders = [nvr]
+        project.cameras = [gate, lobby, spare]
+        project.cableRuns = [
+            CableRun(recorderID: nvr.id, cameraID: gate.id, waypoints: [nvr.position, gate.position], slackPercentage: 0),
+            CableRun(recorderID: nvr.id, cameraID: lobby.id, waypoints: [nvr.position, lobby.position], cableType: .fiber, slackPercentage: 0),
+        ]
+        project.walls = [WallSegment(start: .zero, end: CGPoint(x: 5, y: 0), kind: .lowFence)]
+        project.floorPlanImageData = Data([0x89, 0x50, 0x4E, 0x47])
+        return project
+    }
+
+    @Test(".camplan files round-trip every model")
+    func fileRoundTrip() throws {
+        var project = sampleProject()
+        project.cameras[0].lensRangeMM = LensRange(minMM: 2.8, maxMM: 12)
+        project.mapOrigin = GeoCoordinate(latitude: 40.8, longitude: -73.2)
+        let decoded = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(decoded == project)
+    }
+
+    @Test("Document saves the store's current edits and reads them back")
+    func documentRoundTrip() throws {
+        let document = CamPlanDocument()
+        document.store.project.name = "Edited Site"
+        document.store.addCamera(at: CGPoint(x: 4, y: 2))
+
+        let snapshot = try document.snapshot(contentType: .cameraPlan)
+        #expect(snapshot.name == "Edited Site")
+        let data = try #require(CamPlanFile.encode(snapshot) as Data?)
+        let reopened = try CamPlanFile.decode(data)
+        #expect(reopened.cameras.count == 1)
+        #expect(reopened.cameras[0].position == CGPoint(x: 4, y: 2))
+    }
+
+    @Test("Files missing newer fields still open with defaults")
+    func tolerantDecoding() throws {
+        let json = """
+        {"formatVersion":1,"savedAt":"2026-01-01T00:00:00Z","project":{
+          "name":"Old Site",
+          "cameras":[{"name":"Cam A","position":[3,4]}],
+          "walls":[{"start":[0,0],"end":[1,0]}]
+        }}
+        """
+        let project = try CamPlanFile.decode(Data(json.utf8))
+        #expect(project.name == "Old Site")
+        #expect(project.pixelsPerMeter == 50)
+        #expect(project.cameras[0].position == CGPoint(x: 3, y: 4))
+        #expect(project.cameras[0].focalLengthMM == 2.8)
+        #expect(project.cameras[0].lensRangeMM == nil)
+        #expect(project.walls[0].kind == .fullWall)
+        #expect(project.walls[0].heightMeters == 2.8)
+    }
+
+    @Test("Files from a newer format version are rejected clearly")
+    func futureVersionRejected() {
+        let json = #"{"formatVersion":99,"savedAt":"2026-01-01T00:00:00Z","project":{}}"#
+        #expect(throws: CocoaError.self) { try CamPlanFile.decode(Data(json.utf8)) }
+    }
+
+    @Test("Camera presets apply optics, stay matched while zooming, and unmatch on manual edits")
+    func cameraPresets() throws {
+        let varifocal = try #require(CameraPreset.library.first { $0.lensRange != nil })
+        var camera = CameraNode(name: "Cam", position: .zero, ipAddress: "10.0.0.9")
+        varifocal.apply(to: &camera)
+        #expect(CameraPreset.matching(camera)?.id == varifocal.id)
+        #expect(camera.ipAddress == "10.0.0.9")  // Network fields untouched.
+
+        camera.focalLengthMM = 8  // Zooming within range keeps the preset.
+        #expect(CameraPreset.matching(camera)?.id == varifocal.id)
+        camera.resolution = .p1080  // A manual change becomes "Custom".
+        #expect(CameraPreset.matching(camera) == nil)
+    }
+
+    @Test("Recorder presets cover the common NVR sizes")
+    func recorderPresets() throws {
+        let preset = try #require(RecorderPreset.library.first { $0.totalChannels == 32 })
+        var recorder = RecorderNode(name: "Rack", position: .zero)
+        preset.apply(to: &recorder)
+        #expect(recorder.storageCapacityTB == 16)
+        #expect(RecorderPreset.matching(recorder) == preset)
+    }
+
+    @Test("Schedule orders cameras by recorder and channel, flags capacity, and totals cable")
+    func schedule() {
+        let schedule = InstallationSchedule(project: sampleProject())
+        #expect(schedule.cameras.map(\.name) == ["Lobby", "Gate", "Spare"])
+        #expect(schedule.recorders[0].channelsUsed == 2)
+        #expect(schedule.recorders[0].channelsAvailable == 0)
+        #expect(!schedule.recorders[0].isOverCapacity)
+        #expect(schedule.cableTotals.map(\.type) == [.cat6, .fiber])
+        #expect(isApprox(schedule.cableTotals[0].totalMeters, 9))
+        #expect(schedule.cableTotals[0].boxes == 1)
+        #expect(isApprox(schedule.totalCableMeters, 16))
+    }
+
+    @Test("CSV has a BOM, CRLF rows, and escapes commas and quotes")
+    func csv() {
+        let csv = InstallationSchedule(project: sampleProject()).cameraCSV()
+        #expect(csv.hasPrefix("\u{FEFF}Recorder,Channel,Camera Name"))
+        let lines = csv.dropFirst().components(separatedBy: "\r\n").filter { !$0.isEmpty }
+        #expect(lines.count == 4)  // Header + 3 cameras.
+        #expect(lines[1].hasPrefix("Main Rack NVR,1,Lobby,"))
+        #expect(lines[1].contains("\"SN,42\""))
+        #expect(InstallationSchedule.csvField("He said \"hi\"") == "\"He said \"\"hi\"\"\"")
+        #expect(InstallationSchedule.csvField("plain") == "plain")
+    }
+
+    @Test("Report paginates long tables and always ends with cable totals")
+    func pagination() {
+        var project = sampleProject()
+        project.cameras += (1...50).map { CameraNode(name: "Extra \($0)", position: .zero) }
+        let pages = SiteReport.pages(for: InstallationSchedule(project: project))
+        let cameraPages = pages.filter { if case .cameras = $0 { true } else { false } }
+        #expect(cameraPages.count == 3)  // 53 rows at 24 per page.
+        if case .layout = pages[0] {} else { Issue.record("First page should be the layout") }
+        guard case .cables(_, let includeTotals) = pages.last else { Issue.record("Last page should be cables"); return }
+        #expect(includeTotals)
+    }
+
+    @Test("Site report renders a multi-page PDF")
+    func pdf() throws {
+        let data = SiteReport.makePDF(project: sampleProject(), options: SiteReportOptions(title: "Test Site"), underlay: nil)
+        let document = try #require(CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init))
+        #expect(document.numberOfPages == SiteReport.pages(for: InstallationSchedule(project: sampleProject())).count)
+        #expect(document.page(at: 1)?.getBoxRect(.mediaBox).size == SiteReport.pageSize)
+    }
+
+    @Test("Edits coalesce into one undo step, and undo/redo restore the model")
+    func undoRedo() {
+        let store = ProjectStore(project: ProjectModel(name: "Before"))
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        store.attachUndoManager(undoManager)
+
+        store.project.name = "Typing"
+        store.project.name = "After"
+        undoManager.beginUndoGrouping()
+        store.commitPendingUndo()
+        undoManager.endUndoGrouping()
+
+        #expect(undoManager.canUndo)
+        undoManager.undo()
+        #expect(store.project.name == "Before")
+        #expect(undoManager.canRedo)
+        undoManager.redo()
+        #expect(store.project.name == "After")
+    }
+}
+
+@Suite("UI hosting")
+@MainActor
+struct UIHostingTests {
+    /// Lays a view out in a real window and runs the run loop so SwiftUI builds its AppKit lists.
+    private func host<V: View>(_ view: V, size: CGSize) -> (NSWindow, NSHostingView<V>) {
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        // Code-created windows default to releasing themselves on close, which double-frees under ARC.
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = CGRect(origin: .zero, size: size)
+        window.contentView = hosting
+        pump(hosting)
+        return (window, hosting)
+    }
+
+    private func pump(_ view: NSView) {
+        for _ in 0..<4 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            view.layoutSubtreeIfNeeded()
+        }
+    }
+
+    @Test("Sidebar outline list survives inventory changes (add, remove, empty)")
+    func sidebarDiffing() {
+        let store = ProjectStore.preview
+        let (window, hosting) = host(
+            NavigationSplitView { SidebarView(store: store) } detail: { Color.clear },
+            size: CGSize(width: 640, height: 720)
+        )
+        store.addCamera(at: CGPoint(x: 5, y: 5))
+        pump(hosting)
+        store.project.recorders.removeAll()
+        pump(hosting)
+        store.project.cameras.removeAll()
+        pump(hosting)
+        store.project.canvasMode = .map
+        pump(hosting)
+        store.addRecorder(at: .zero)
+        pump(hosting)
+        #expect(store.project.recorders.count == 1)
+        window.close()
+    }
+
+    @Test("Full workspace lays out in 2D, 3D and split modes")
+    func workspaceModes() {
+        let store = ProjectStore.preview
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1400, height: 850))
+        for mode in WorkspaceViewMode.allCases {
+            store.viewMode = mode
+            pump(hosting)
+        }
+        store.selection = store.project.cameras.first.map { .camera($0.id) }
+        store.isCameraFeedPreviewActive = true
+        pump(hosting)
+        window.close()
+    }
+}
+
+@Suite("Free-angle drawing, colors & two-way cable routing")
+@MainActor
+struct DrawingAndRoutingTests {
+    /// A store where placement is allowed (locked map) with one recorder and one camera.
+    private func makeStore() -> (ProjectStore, RecorderNode, CameraNode) {
+        var project = ProjectModel()
+        let recorder = RecorderNode(name: "NVR", position: CGPoint(x: 0, y: 0))
+        let camera = CameraNode(name: "Gate", position: CGPoint(x: 10, y: 10))
+        project.recorders = [recorder]
+        project.cameras = [camera]
+        project.canvasMode = .map
+        project.mapOrigin = GeoCoordinate(latitude: 40, longitude: -73)
+        let store = ProjectStore(project: project)
+        store.isMapLocked = true
+        return (store, recorder, camera)
+    }
+
+    @Test("Walls go at any angle by default; ⇧ snaps to 45°")
+    func freeAngleWalls() {
+        let (store, _, _) = makeStore()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 3.7))
+        #expect(store.project.walls.last?.end == CGPoint(x: 10, y: 3.7))
+
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 4.2), snapAngle: true)  // Chained from (10, 3.7).
+        #expect(abs((store.project.walls.last?.end.y ?? 0) - 3.7) < 1e-9)  // Snapped horizontal.
+    }
+
+    @Test("New walls and cables use the chosen type and color")
+    func newItemDefaults() throws {
+        let (store, recorder, camera) = makeStore()
+        store.newWallColor = .red
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        #expect(store.project.walls.last?.color == .red)
+
+        store.newCableType = .fiber
+        store.newCableColor = .purple
+        store.tool = .cable
+        store.handleItemClick(.recorder(recorder.id))
+        store.handleItemClick(.camera(camera.id))
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.cableType == .fiber)
+        #expect(run.color == .purple)
+    }
+
+    @Test("Cables can be routed starting from the camera")
+    func cameraFirstRouting() throws {
+        let (store, recorder, camera) = makeStore()
+        store.tool = .cable
+        store.handleItemClick(.camera(camera.id))
+        #expect(store.isRoutingCable)
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))  // Bend.
+        store.handleItemClick(.recorder(recorder.id))
+
+        let run = try #require(store.project.cableRuns.first)
+        // Stored recorder → camera regardless of drawing direction.
+        #expect(run.waypoints == [recorder.position, CGPoint(x: 10, y: 0), camera.position])
+        #expect(store.project.cameras[0].assignedRecorderID == recorder.id)
+        #expect(!store.isRoutingCable)
+    }
+
+    @Test("Clicking a second camera restarts the route from it")
+    func restartFromSameKind() {
+        let (store, _, camera) = makeStore()
+        let other = CameraNode(name: "Lobby", position: CGPoint(x: 3, y: 3))
+        store.project.cameras.append(other)
+        store.tool = .cable
+        store.handleItemClick(.camera(camera.id))
+        store.handleItemClick(.camera(other.id))
+        #expect(store.pendingCablePoints == [other.position])
+        #expect(store.project.cableRuns.isEmpty)
+    }
+
+    @Test("Wall and cable colors survive save and reopen")
+    func colorsPersist() throws {
+        var project = ProjectModel()
+        project.walls = [WallSegment(start: .zero, end: CGPoint(x: 1, y: 0), color: PlanColor(red: 0.1, green: 0.2, blue: 0.3))]
+        project.cableRuns = [CableRun(recorderID: UUID(), cameraID: UUID(), waypoints: [.zero, CGPoint(x: 1, y: 1)], color: .orange)]
+        let decoded = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(decoded.walls[0].color == project.walls[0].color)
+        #expect(decoded.cableRuns[0].color == .orange)
+    }
+
+    @Test("Automatic wall color contrasts with the background")
+    func automaticWallColor() {
+        #expect(WallSegment.automaticColor(for: .floorPlan, kind: .fullWall).luminance < 0.2)  // Dark on paper.
+        #expect(WallSegment.automaticColor(for: .map, kind: .fullWall).luminance > 0.9)      // White on satellite.
+    }
+}
+
+@Suite("Recorders and validation")
+struct RecorderAndValidationTests {
+    @Test("Active camera count and over-capacity warning")
+    func recorderCapacity() {
+        let recorder = RecorderNode(name: "Main Rack NVR", position: .zero, totalChannels: 4)
+        let other = UUID()
+        var cameras = (1...4).map { (channel: Int) in
+            CameraNode(name: "Cam \(channel)", position: .zero, assignedRecorderID: recorder.id, channelNumber: channel)
+        }
+        cameras.append(CameraNode(name: "Elsewhere", position: .zero, assignedRecorderID: other))
+
+        #expect(recorder.activeCameraCount(in: cameras) == 4)
+        #expect(!recorder.isOverCapacity(in: cameras))
+
+        cameras.append(CameraNode(name: "Cam 5", position: .zero, assignedRecorderID: recorder.id))
+        #expect(recorder.isOverCapacity(in: cameras))
+    }
+
+    @Test("Valid IPv4 addresses", arguments: ["192.168.1.64", "0.0.0.0", "255.255.255.255", "10.0.0.1"])
+    func validIPv4(_ address: String) {
+        #expect(NetworkAddressValidator.isValidIPv4(address))
+    }
+
+    @Test("Invalid IPv4 addresses", arguments: ["", "192.168.1", "192.168.1.256", "192.168.01.1", "a.b.c.d", "1.2.3.4.5", "1..2.3", " 1.2.3.4"])
+    func invalidIPv4(_ address: String) {
+        #expect(!NetworkAddressValidator.isValidIPv4(address))
+    }
+
+    @Test("Scale calibration from a reference line")
+    func calibration() {
+        var project = ProjectModel()
+        project.calibrateScale(pixelDistance: 400, realDistanceMeters: 8)
+        #expect(project.pixelsPerMeter == 50)
+        #expect(project.pixelsToMeters(CGPoint(x: 100, y: 250)) == CGPoint(x: 2, y: 5))
+    }
+
+    @Test("Recalibration keeps items over the same floor-plan pixels")
+    func recalibrationKeepsPixelPositions() {
+        var project = ProjectModel(pixelsPerMeter: 50)
+        project.cameras = [CameraNode(name: "Cam", position: CGPoint(x: 4, y: 2))]   // 200, 100 px
+        project.walls = [WallSegment(start: .zero, end: CGPoint(x: 10, y: 0))]        // 500 px long
+
+        // A 400 px reference line is really 10 m → 40 px/m.
+        project.recalibrateKeepingPixelPositions(pixelDistance: 400, realDistanceMeters: 10)
+        #expect(project.pixelsPerMeter == 40)
+        #expect(project.metersToPixels(project.cameras[0].position) == CGPoint(x: 200, y: 100))
+        #expect(isApprox(project.walls[0].lengthMeters, 12.5))
+    }
+
+    @Test("Project round-trips through JSON")
+    func codableRoundTrip() throws {
+        var project = ProjectModel(canvasMode: .map)
+        project.mapRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.4, latitudeDelta: 0.01, longitudeDelta: 0.01)
+        project.cameras = [CameraNode(name: "Loading Bay", position: CGPoint(x: 1, y: 2), ipAddress: "10.0.0.5")]
+        let decoded = try JSONDecoder().decode(ProjectModel.self, from: JSONEncoder().encode(project))
+        #expect(decoded == project)
+    }
+}

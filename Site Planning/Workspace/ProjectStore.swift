@@ -1,0 +1,507 @@
+import SwiftUI
+import AppKit
+import Observation
+
+/// The active canvas editing tool.
+enum CanvasTool: String, CaseIterable, Identifiable {
+    case select, camera, recorder, cable, wall, reference
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .select: "Select"
+        case .camera: "Add Camera"
+        case .recorder: "Add DVR/NVR"
+        case .cable: "Route Cable"
+        case .wall: "Draw Wall"
+        case .reference: "Reference Line"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .select: "cursorarrow"
+        case .camera: "video"
+        case .recorder: "server.rack"
+        case .wall: "square.split.diagonal"
+        case .cable: "cable.connector"
+        case .reference: "ruler"
+        }
+    }
+}
+
+/// What the center pane shows.
+enum WorkspaceViewMode: String, CaseIterable, Identifiable {
+    case plan = "2D Plan"
+    case blueprint = "3D Blueprint"
+    case split = "Split View"
+
+    var id: Self { self }
+
+    var systemImage: String {
+        switch self {
+        case .plan: "square.grid.3x3"
+        case .blueprint: "cube.transparent"
+        case .split: "rectangle.split.2x1"
+        }
+    }
+}
+
+/// An end of a cable being routed.
+enum CableEndpoint: Hashable {
+    case recorder(UUID)
+    case camera(UUID)
+}
+
+/// Anything that can be selected on the canvas, in the sidebar, or shown in the inspector.
+enum CanvasSelection: Hashable {
+    case camera(UUID)
+    case recorder(UUID)
+    case cable(UUID)
+    case wall(UUID)
+}
+
+enum LengthUnit: String, CaseIterable, Identifiable {
+    case meters = "m"
+    case feet = "ft"
+
+    var id: Self { self }
+
+    func toMeters(_ value: Double) -> Double {
+        self == .meters ? value : value / CableRun.metersToFeet
+    }
+}
+
+/// Editor state for one open project: the model plus selection, tools and in-progress drawing.
+@Observable
+final class ProjectStore {
+    var project: ProjectModel {
+        didSet { recordUndoableChange(from: oldValue) }
+    }
+
+    // MARK: Undo bookkeeping (see ProjectDocument.swift)
+    @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored var pendingUndoBaseline: ProjectModel?
+    @ObservationIgnored var pendingUndoCommit: Task<Void, Never>?
+    @ObservationIgnored var isRestoringUndoState = false
+
+    /// Presents the Export Installation Package sheet.
+    var isExportSheetPresented = false
+
+    var selection: CanvasSelection?
+    var tool: CanvasTool = .select {
+        didSet { cancelInProgressDrawing() }
+    }
+
+    /// Last cursor location over the canvas, in meters.
+    var cursorMeters: CGPoint?
+
+    // MARK: Display options
+    var showCameraCallouts = true
+    var showRecorderBadges = true
+    var showCoverage = true
+
+    /// Kind of wall the Draw Wall tool creates.
+    var newWallKind: WallKind = .fullWall
+    /// Color for new walls; `nil` = automatic (dark on floor plans, white on satellite).
+    var newWallColor: PlanColor?
+    /// Cable type and color for new runs drawn with Route Cable (`nil` color = type's color).
+    var newCableType: CableType = .cat6
+    var newCableColor: PlanColor?
+
+    // MARK: 3D blueprint
+    var viewMode: WorkspaceViewMode = .plan
+    var blueprintOptions = BlueprintOptions()
+    /// Shows the selected camera's simulated first-person feed in the inspector.
+    var isCameraFeedPreviewActive = false
+    /// Satellite snapshot under the 3D grid in map mode.
+    var mapUnderlay: BlueprintUnderlay?
+    /// SceneKit scene shared by the 3D view and the camera-feed preview; created on first use.
+    @ObservationIgnored lazy var blueprint = BlueprintSceneController()
+
+    /// The 3D scene only needs rebuilding while something is showing it.
+    var isBlueprintVisible: Bool { viewMode != .plan || isCameraFeedPreviewActive }
+
+    // MARK: Map state
+    var isMapLocked = false
+    /// Most recent settled map region, reported by the map canvas.
+    var mapVisibleRegion: MapRegion?
+
+    // MARK: In-progress drawing
+    private(set) var pendingWallStart: CGPoint?
+    /// Where the cable being routed started; routing works from either end.
+    private(set) var pendingCableStart: CableEndpoint?
+    /// Route so far, beginning at the start endpoint.
+    private(set) var pendingCablePoints: [CGPoint] = []
+    private(set) var referenceStart: CGPoint?
+    private(set) var referenceEnd: CGPoint?
+
+    // MARK: Calibration input
+    var referenceLength: Double = 10
+    var referenceUnit: LengthUnit = .meters
+
+    // MARK: Floor plan
+    private(set) var floorPlanImage: NSImage?
+    /// Floor-plan size in image pixels (PDF pages use their point size).
+    private(set) var floorPlanPixelSize: CGSize = .zero
+    /// Changes whenever a different floor-plan image is loaded.
+    private(set) var floorPlanImageID = UUID()
+    /// Zoom/pan of the floor-plan canvas; lives here so it survives switching canvas modes.
+    var floorPlanViewport = CanvasViewport()
+    /// Set when a new image loads; the canvas fits it once it knows its size.
+    var floorPlanNeedsFit = true
+    var isImporterPresented = false
+    var importErrorMessage: String?
+
+    init(project: ProjectModel = ProjectModel()) {
+        self.project = project
+        reloadFloorPlanImage()
+    }
+
+    // MARK: Derived state
+
+    /// Placement needs a stable meter grid: a loaded floor plan, or a locked map.
+    var canPlaceItems: Bool {
+        switch project.canvasMode {
+        case .floorPlan: floorPlanImage != nil
+        case .map: isMapLocked && project.mapOrigin != nil
+        }
+    }
+
+    var referenceLengthMeters: Double? {
+        guard let start = referenceStart, let end = referenceEnd else { return nil }
+        return Double(hypot(end.x - start.x, end.y - start.y))
+    }
+
+    var canApplyCalibration: Bool {
+        project.canvasMode == .floorPlan && (referenceLengthMeters ?? 0) > 0 && referenceLength > 0
+    }
+
+    var statusHint: String {
+        if project.canvasMode == .map && !isMapLocked && tool != .select {
+            return "Lock the map to place items at scale."
+        }
+        switch tool {
+        case .select: return "Click to select · drag to move · drag the handle to rotate"
+        case .camera: return "Click to place a camera"
+        case .recorder: return "Click to place a DVR/NVR"
+        case .wall:
+            return pendingWallStart == nil
+                ? "Click to start a \(newWallKind.rawValue.lowercased())"
+                : "Click to continue · hold ⇧ to snap to 45° · Esc to stop"
+        case .cable:
+            switch pendingCableStart {
+            case nil:
+                if project.recorders.isEmpty { return "Place a DVR/NVR first, then route cables to it" }
+                return "Click a camera or a recorder to start a cable"
+            case .recorder:
+                return "Click to add bends (⇧ snaps 45°) · click a camera to finish · Esc to cancel"
+            case .camera:
+                return "Click to add bends (⇧ snaps 45°) · click a recorder to finish · Esc to cancel"
+            }
+        case .reference:
+            return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
+        }
+    }
+
+    // MARK: Canvas interaction
+
+    /// The point the next wall or cable segment starts from, if one is being drawn.
+    var draftAnchor: CGPoint? {
+        switch tool {
+        case .wall: pendingWallStart
+        case .cable: pendingCableStart == nil ? nil : pendingCablePoints.last
+        default: nil
+        }
+    }
+
+    /// Walls and cable bends go at any angle; with `snap` (⇧ held) the point snaps to 45° steps
+    /// from the previous point.
+    func snappedDraftPoint(_ point: CGPoint, snap: Bool) -> CGPoint {
+        guard snap, let anchor = draftAnchor else { return point }
+        return RouteGeometry.snap(point, from: anchor)
+    }
+
+    /// Handles a click on empty canvas space at `point` (meters).
+    /// `snapAngle` snaps walls and cable bends to 45° steps (⇧ held).
+    func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false) {
+        guard tool == .select || tool == .reference || canPlaceItems else { return }
+        let point = snappedDraftPoint(rawPoint, snap: snapAngle)
+        switch tool {
+        case .select:
+            selection = nil
+        case .camera:
+            addCamera(at: point)
+        case .recorder:
+            addRecorder(at: point)
+        case .wall:
+            if let start = pendingWallStart {
+                guard start != point else { return }
+                project.walls.append(WallSegment(start: start, end: point, kind: newWallKind, color: newWallColor))
+                // Chain walls so rooms can be traced with consecutive clicks.
+                pendingWallStart = point
+            } else {
+                pendingWallStart = point
+            }
+        case .cable:
+            if pendingCableStart != nil, pendingCablePoints.last != point { pendingCablePoints.append(point) }
+        case .reference:
+            if referenceStart == nil || referenceEnd != nil {
+                referenceStart = point
+                referenceEnd = nil
+            } else {
+                referenceEnd = point
+            }
+        }
+    }
+
+    /// Handles a click on an existing item. The cable tool uses items as endpoints.
+    func handleItemClick(_ item: CanvasSelection) {
+        if tool == .cable {
+            handleCableEndpointClick(item)
+            return
+        }
+        selection = item
+    }
+
+    /// Route Cable works in either direction: click a camera or a recorder to start, then the
+    /// other kind to finish. Clicking the same kind again restarts from the new item.
+    private func handleCableEndpointClick(_ item: CanvasSelection) {
+        switch (item, pendingCableStart) {
+        case (.recorder(let id), .camera(let cameraID)):
+            finishCable(recorderID: id, cameraID: cameraID, routeFromRecorder: false)
+        case (.camera(let id), .recorder(let recorderID)):
+            finishCable(recorderID: recorderID, cameraID: id, routeFromRecorder: true)
+        case (.recorder(let id), _):
+            guard let recorder = project.recorder(id: id) else { return }
+            pendingCableStart = .recorder(id)
+            pendingCablePoints = [recorder.position]
+        case (.camera(let id), _):
+            guard let camera = project.camera(id: id) else { return }
+            pendingCableStart = .camera(id)
+            pendingCablePoints = [camera.position]
+        default:
+            break
+        }
+    }
+
+    var isRoutingCable: Bool { pendingCableStart != nil }
+
+    /// Recorder a cable in progress started from, if it started at a recorder.
+    var pendingCableRecorderID: UUID? {
+        if case .recorder(let id) = pendingCableStart { id } else { nil }
+    }
+
+    /// Starts a new cable from a bend of an existing run. The new cable follows the same pathway
+    /// back to that run's recorder (each camera still gets its own home-run cable), so its
+    /// length includes the shared section.
+    func startCableFromJunction(cableID: UUID, waypointIndex: Int) {
+        guard tool == .cable,
+              let run = project.cableRuns.first(where: { $0.id == cableID }),
+              run.waypoints.indices.contains(waypointIndex) else { return }
+        pendingCableStart = .recorder(run.recorderID)
+        pendingCablePoints = Array(run.waypoints[...waypointIndex])
+    }
+
+    /// Points a camera toward `target` (meters). `snapDegrees` rounds the yaw, e.g. 15° with ⇧.
+    func aimCamera(_ cameraID: UUID, toward target: CGPoint, snapDegrees: Double? = nil) {
+        guard let index = project.cameras.firstIndex(where: { $0.id == cameraID }) else { return }
+        let position = project.cameras[index].position
+        guard target != position else { return }
+        var degrees = atan2(Double(target.y - position.y), Double(target.x - position.x)) * 180 / .pi
+        if let snapDegrees, snapDegrees > 0 { degrees = (degrees / snapDegrees).rounded() * snapDegrees }
+        project.cameras[index].panDegrees = degrees == -180 ? 180 : degrees
+    }
+
+    func cancelInProgressDrawing() {
+        pendingWallStart = nil
+        pendingCableStart = nil
+        pendingCablePoints = []
+    }
+
+    func clearReferenceLine() {
+        referenceStart = nil
+        referenceEnd = nil
+    }
+
+    // MARK: Editing
+
+    func addCamera(at point: CGPoint) {
+        let camera = CameraNode(name: "Camera \(project.cameras.count + 1)", position: point)
+        project.cameras.append(camera)
+        selection = .camera(camera.id)
+    }
+
+    func addRecorder(at point: CGPoint) {
+        let recorder = RecorderNode(name: "NVR \(project.recorders.count + 1)", position: point)
+        project.recorders.append(recorder)
+        selection = .recorder(recorder.id)
+    }
+
+    func move(_ item: CanvasSelection, to point: CGPoint) {
+        switch item {
+        case .camera(let id):
+            guard let index = project.cameras.firstIndex(where: { $0.id == id }) else { return }
+            project.cameras[index].position = point
+        case .recorder(let id):
+            guard let index = project.recorders.firstIndex(where: { $0.id == id }) else { return }
+            project.recorders[index].position = point
+        case .cable, .wall:
+            return
+        }
+        project.snapCableEndpoints()
+    }
+
+    func moveCableWaypoint(cableID: UUID, index: Int, to point: CGPoint) {
+        guard let cableIndex = project.cableRuns.firstIndex(where: { $0.id == cableID }),
+              project.cableRuns[cableIndex].waypoints.indices.contains(index) else { return }
+        project.cableRuns[cableIndex].waypoints[index] = point
+    }
+
+    func deleteSelection() {
+        guard let selection else { return }
+        switch selection {
+        case .camera(let id):
+            project.cameras.removeAll { $0.id == id }
+            project.cableRuns.removeAll { $0.cameraID == id }
+        case .recorder(let id):
+            project.recorders.removeAll { $0.id == id }
+            project.cableRuns.removeAll { $0.recorderID == id }
+            for index in project.cameras.indices where project.cameras[index].assignedRecorderID == id {
+                project.cameras[index].assignedRecorderID = nil
+                project.cameras[index].channelNumber = nil
+            }
+        case .cable(let id):
+            project.cableRuns.removeAll { $0.id == id }
+        case .wall(let id):
+            project.walls.removeAll { $0.id == id }
+        }
+        self.selection = nil
+    }
+
+    /// Lowest channel on `recorder` not used by any other camera.
+    func nextFreeChannel(on recorder: RecorderNode) -> Int? {
+        let used = Set(project.cameras.filter { $0.assignedRecorderID == recorder.id }.compactMap(\.channelNumber))
+        return (1...max(1, recorder.totalChannels)).first { !used.contains($0) }
+    }
+
+    /// Creates the run. Waypoints are always stored recorder → camera, whichever end the user
+    /// started from.
+    private func finishCable(recorderID: UUID, cameraID: UUID, routeFromRecorder: Bool) {
+        guard let recorder = project.recorder(id: recorderID),
+              let cameraIndex = project.cameras.firstIndex(where: { $0.id == cameraID }) else { return }
+        let camera = project.cameras[cameraIndex]
+        let waypoints = routeFromRecorder
+            ? pendingCablePoints + [camera.position]
+            : [recorder.position] + pendingCablePoints.reversed()
+
+        let run = CableRun(
+            recorderID: recorderID,
+            cameraID: cameraID,
+            waypoints: waypoints,
+            cableType: newCableType,
+            // Default the vertical rise to the mount height; editable in the inspector.
+            verticalRunMeters: camera.mountingHeightMeters,
+            color: newCableColor
+        )
+        // A camera has one home-run cable; routing it again replaces the old route.
+        project.cableRuns.removeAll { $0.cameraID == cameraID }
+        project.cableRuns.append(run)
+
+        // Wiring a camera to a recorder links it to a channel if it isn't linked yet.
+        if camera.assignedRecorderID != recorderID {
+            project.cameras[cameraIndex].assignedRecorderID = recorderID
+            project.cameras[cameraIndex].channelNumber = nextFreeChannel(on: recorder)
+        }
+        cancelInProgressDrawing()
+        selection = .cable(run.id)
+    }
+
+    // MARK: Calibration
+
+    func applyCalibration() {
+        guard canApplyCalibration, let measured = referenceLengthMeters else { return }
+        let pixelDistance = measured * project.pixelsPerMeter
+        project.recalibrateKeepingPixelPositions(
+            pixelDistance: pixelDistance,
+            realDistanceMeters: referenceUnit.toMeters(referenceLength)
+        )
+        clearReferenceLine()
+        tool = .select
+    }
+
+    // MARK: Map
+
+    func lockMap() {
+        guard let region = mapVisibleRegion else { return }
+        project.mapRegion = region
+        if project.mapOrigin == nil { reanchorMapOrigin() }
+        isMapLocked = true
+    }
+
+    func unlockMap() {
+        isMapLocked = false
+        cancelInProgressDrawing()
+    }
+
+    /// Moves the meter grid origin to the center of the visible map.
+    func reanchorMapOrigin() {
+        guard let region = mapVisibleRegion else { return }
+        project.mapOrigin = GeoCoordinate(latitude: region.centerLatitude, longitude: region.centerLongitude)
+    }
+
+    // MARK: Floor plan import
+
+    func importFloorPlan(from url: URL) {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard NSImage(data: data) != nil else {
+                importErrorMessage = "“\(url.lastPathComponent)” isn’t a readable PNG, JPEG, or PDF."
+                return
+            }
+            project.floorPlanImageData = data
+            project.canvasMode = .floorPlan
+            reloadFloorPlanImage()
+        } catch {
+            importErrorMessage = error.localizedDescription
+        }
+    }
+
+    func reloadFloorPlanImage() {
+        guard let data = project.floorPlanImageData, let image = NSImage(data: data) else {
+            floorPlanImage = nil
+            floorPlanPixelSize = .zero
+            return
+        }
+        floorPlanImage = image
+        floorPlanImageID = UUID()
+        // Use true pixel dimensions for bitmaps so DPI metadata doesn't skew the scale.
+        if let bitmap = image.representations.first as? NSBitmapImageRep {
+            floorPlanPixelSize = CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        } else {
+            floorPlanPixelSize = image.size
+        }
+        floorPlanNeedsFit = true
+    }
+
+    // MARK: Bindings
+
+    /// A binding to one element of a model collection, looked up by id on every access.
+    func binding<Element: Identifiable>(
+        for id: Element.ID,
+        in keyPath: WritableKeyPath<ProjectModel, [Element]>
+    ) -> Binding<Element>? {
+        guard let current = project[keyPath: keyPath].first(where: { $0.id == id }) else { return nil }
+        return Binding(
+            get: { self.project[keyPath: keyPath].first { $0.id == id } ?? current },
+            set: { newValue in
+                guard let index = self.project[keyPath: keyPath].firstIndex(where: { $0.id == id }) else { return }
+                self.project[keyPath: keyPath][index] = newValue
+                self.project.snapCableEndpoints()
+            }
+        )
+    }
+}

@@ -1,0 +1,61 @@
+import Foundation
+import CoreGraphics
+
+nonisolated enum CableType: String, Codable, CaseIterable, Sendable {
+    case cat6 = "Cat6"
+    case cat5e = "Cat5e"
+    case coaxRG59 = "Coax RG59"
+    case fiber = "Fiber"
+}
+
+/// A cable routed from a recorder to a camera.
+///
+/// `waypoints` is the full 2D route in meters, from the recorder endpoint through any
+/// bends to the camera endpoint. Use `ProjectModel.snapCableEndpoints()` after moving nodes.
+nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
+    static let metersToFeet = 3.280_84
+
+    var id: UUID = UUID()
+    var recorderID: UUID
+    var cameraID: UUID
+    var waypoints: [CGPoint] = []
+    var cableType: CableType = .cat6
+    /// Total vertical rise/drop along the route (e.g. up a wall to a 3 m camera mount).
+    var verticalRunMeters: Double = 0
+    /// Extra length added for service loops and terminations, as a percentage.
+    var slackPercentage: Double = 10
+    /// Drawing color; `nil` uses the cable type's standard color.
+    var color: PlanColor?
+
+    /// Horizontal polyline length plus vertical runs, without slack.
+    var routedLengthMeters: Double {
+        let horizontal = zip(waypoints, waypoints.dropFirst()).reduce(0.0) { sum, segment in
+            sum + Double(hypot(segment.1.x - segment.0.x, segment.1.y - segment.0.y))
+        }
+        return horizontal + max(0, verticalRunMeters)
+    }
+
+    /// Routed length including the service-loop slack.
+    var totalLengthMeters: Double {
+        routedLengthMeters * (1 + max(0, slackPercentage) / 100)
+    }
+
+    var totalLengthFeet: Double { totalLengthMeters * Self.metersToFeet }
+}
+
+extension CableRun {
+    /// Tolerant decoding: the endpoints are required; everything else falls back to defaults.
+    nonisolated init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(.id, default: UUID()),
+            recorderID: try c.decode(UUID.self, forKey: .recorderID),
+            cameraID: try c.decode(UUID.self, forKey: .cameraID),
+            waypoints: try c.decode(.waypoints, default: []),
+            cableType: try c.decode(.cableType, default: .cat6),
+            verticalRunMeters: try c.decode(.verticalRunMeters, default: 0),
+            slackPercentage: try c.decode(.slackPercentage, default: 10),
+            color: try c.decodeIfPresent(PlanColor.self, forKey: .color)
+        )
+    }
+}

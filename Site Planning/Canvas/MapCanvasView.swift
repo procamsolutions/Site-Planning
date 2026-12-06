@@ -1,0 +1,268 @@
+import SwiftUI
+import MapKit
+
+enum SatelliteStyle: String, CaseIterable, Identifiable {
+    case hybrid = "Hybrid"
+    case imagery = "Satellite"
+
+    var id: Self { self }
+
+    var mapStyle: MapStyle {
+        // Flat elevation keeps the imagery planar so meter conversions stay accurate.
+        switch self {
+        case .hybrid: .hybrid(elevation: .flat)
+        case .imagery: .imagery(elevation: .flat)
+        }
+    }
+}
+
+/// Apple Maps satellite background with search and a lock that freezes pan/zoom for placement.
+struct MapCanvasView: View {
+    var store: ProjectStore
+
+    @State private var position: MapCameraPosition = .automatic
+    /// Bumped on every camera change so the overlay re-projects while the map moves.
+    @State private var cameraRevision = 0
+    @State private var style: SatelliteStyle = .hybrid
+
+    @State private var query = ""
+    @State private var results: [MKMapItem] = []
+    @State private var isSearching = false
+    @State private var searchMessage: String?
+
+    var body: some View {
+        MapReader { proxy in
+            let _ = cameraRevision
+            let projection = CanvasProjection.map(proxy: proxy, origin: store.project.mapOrigin)
+            ZStack {
+                // Rotation and pitch stay off so the plan's meter grid remains a flat, north-up projection.
+                Map(position: $position, interactionModes: store.isMapLocked ? [] : [.pan, .zoom])
+                    .mapStyle(style.mapStyle)
+                    .mapControls {
+                        MapScaleView()
+                    }
+                    .onMapCameraChange(frequency: .continuous) { _ in
+                        cameraRevision &+= 1
+                    }
+                    .onMapCameraChange(frequency: .onEnd) { context in
+                        store.mapVisibleRegion = MapRegion(context.region)
+                    }
+
+                PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
+            }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let location): store.cursorMeters = projection.toMeters(location)
+                case .ended: store.cursorMeters = nil
+                }
+            }
+            .coordinateSpace(CanvasProjection.coordinateSpace)
+        }
+        .overlay(alignment: .topLeading) { controls }
+        .onAppear {
+            if let region = store.project.mapRegion {
+                position = .region(region.coordinateRegion)
+            }
+        }
+    }
+
+    // MARK: Controls
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                searchField
+                Picker("Map Style", selection: $style) {
+                    ForEach(SatelliteStyle.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+
+                Toggle(isOn: lockBinding) {
+                    Label(
+                        store.isMapLocked ? "Map Locked" : "Lock Map & Calibrate",
+                        systemImage: store.isMapLocked ? "lock.fill" : "lock.open"
+                    )
+                }
+                .toggleStyle(.button)
+                .disabled(store.mapVisibleRegion == nil)
+                .help("Freeze pan and zoom so items can be placed at true scale")
+            }
+
+            if !results.isEmpty {
+                searchResults
+            } else if let searchMessage {
+                Text(searchMessage)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(12)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search address or place", text: $query)
+                .textFieldStyle(.plain)
+                .onSubmit { Task { await search() } }
+            if isSearching {
+                ProgressView().controlSize(.small)
+            } else if !query.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") {
+                    query = ""
+                    results = []
+                    searchMessage = nil
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(width: 320)
+        .background(.regularMaterial, in: Capsule())
+        .disabled(store.isMapLocked)
+    }
+
+    private var searchResults: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(results.prefix(8), id: \.self) { item in
+                Button {
+                    show(item)
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name ?? "Unnamed Place")
+                            .font(.callout.weight(.medium))
+                        if let address = Self.addressText(for: item) {
+                            Text(address)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
+        }
+        .frame(width: 320)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var lockBinding: Binding<Bool> {
+        Binding(
+            get: { store.isMapLocked },
+            set: { locked in
+                if locked { store.lockMap() } else { store.unlockMap() }
+            }
+        )
+    }
+
+    // MARK: Search
+
+    // macOS 26 replaced MKMapItem's placemark with `location`/`address`; use whichever exists.
+
+    static func coordinate(of item: MKMapItem) -> CLLocationCoordinate2D {
+        if #available(macOS 26, *) { return item.location.coordinate }
+        return item.placemark.coordinate
+    }
+
+    static func addressText(for item: MKMapItem) -> String? {
+        if #available(macOS 26, *) { return item.address?.shortAddress ?? item.address?.fullAddress }
+        return item.placemark.title
+    }
+
+    private func search() async {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSearching = true
+        defer { isSearching = false }
+
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = text
+        if let region = store.mapVisibleRegion {
+            request.region = region.coordinateRegion
+        }
+        do {
+            results = try await MKLocalSearch(request: request).start().mapItems
+            searchMessage = results.isEmpty ? "No results for “\(text)”." : nil
+        } catch {
+            results = []
+            searchMessage = "Search failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func show(_ item: MKMapItem) {
+        position = .region(MKCoordinateRegion(
+            center: Self.coordinate(of: item),
+            latitudinalMeters: 250,
+            longitudinalMeters: 250
+        ))
+        query = item.name ?? query
+        results = []
+    }
+}
+
+// MARK: - Map ↔ meters
+
+extension CanvasProjection {
+    /// Projects plan meters through MapKit. Meters are measured from `origin` along the
+    /// Mercator map-point axes (+x east, +y south), scaled by meters-per-map-point at the origin,
+    /// which is accurate to well under 1% across a typical site.
+    static func map(proxy: MapProxy, origin: GeoCoordinate?) -> CanvasProjection {
+        guard let origin else { return .unavailable }
+        let originPoint = MKMapPoint(CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude))
+        let metersPerMapPoint = MKMetersPerMapPointAtLatitude(origin.latitude)
+        let space = CanvasProjection.coordinateSpace
+
+        return CanvasProjection(
+            toView: { meters in
+                let mapPoint = MKMapPoint(
+                    x: originPoint.x + Double(meters.x) / metersPerMapPoint,
+                    y: originPoint.y + Double(meters.y) / metersPerMapPoint
+                )
+                return proxy.convert(mapPoint.coordinate, to: space)
+            },
+            toMeters: { viewPoint in
+                guard let coordinate = proxy.convert(viewPoint, from: space) else { return nil }
+                let mapPoint = MKMapPoint(coordinate)
+                return CGPoint(
+                    x: (mapPoint.x - originPoint.x) * metersPerMapPoint,
+                    y: (mapPoint.y - originPoint.y) * metersPerMapPoint
+                )
+            }
+        )
+    }
+}
+
+extension MapRegion {
+    init(_ region: MKCoordinateRegion) {
+        self.init(
+            centerLatitude: region.center.latitude,
+            centerLongitude: region.center.longitude,
+            latitudeDelta: region.span.latitudeDelta,
+            longitudeDelta: region.span.longitudeDelta
+        )
+    }
+
+    var coordinateRegion: MKCoordinateRegion {
+        MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: centerLatitude, longitude: centerLongitude),
+            span: MKCoordinateSpan(latitudeDelta: latitudeDelta, longitudeDelta: longitudeDelta)
+        )
+    }
+}
+
+#Preview("Satellite Map") {
+    MapCanvasView(store: ProjectStore(project: ProjectModel(canvasMode: .map)))
+        .frame(width: 900, height: 600)
+}

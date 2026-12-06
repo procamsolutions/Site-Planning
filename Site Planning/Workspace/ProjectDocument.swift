@@ -1,0 +1,118 @@
+import SwiftUI
+import Combine
+import UniformTypeIdentifiers
+
+extension UTType {
+    /// `.camplan` project files. Declared in Info.plist under UTExportedTypeDeclarations.
+    nonisolated static let cameraPlan = UTType(exportedAs: "devplaceholder.oi5xj697.myapp.camplan")
+}
+
+/// `.camplan` document. Uses `ReferenceFileDocument` so the app runs on macOS 14 and later.
+///
+/// SwiftUI reads and writes files on a background thread, while all editing state lives in the
+/// main-actor `ProjectStore`. This wrapper decodes the file in the background, then hands the
+/// model to a store created on the main actor when the window opens. Unsaved-change tracking
+/// and autosave come from the store's undo registrations.
+nonisolated final class CamPlanDocument: ReferenceFileDocument, @unchecked Sendable {
+    typealias Snapshot = ProjectModel
+
+    static var readableContentTypes: [UTType] { [.cameraPlan] }
+
+    /// The model read from disk (or empty for a new project); seeds the store.
+    private let initialProject: ProjectModel
+
+    /// Live editing state. Only touched on the main actor, which is why the class can be
+    /// `@unchecked Sendable`.
+    @MainActor lazy var store = ProjectStore(project: initialProject)
+
+    init() {
+        initialProject = ProjectModel()
+    }
+
+    /// Called on a background thread when a file is opened.
+    required init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        initialProject = try CamPlanFile.decode(data)
+    }
+
+    /// Captures the current model; reads main-actor state, so it hops to main if needed.
+    func snapshot(contentType: UTType) throws -> ProjectModel {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { store.project }
+        }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated { store.project } }
+    }
+
+    /// Called on a background thread to serialize the snapshot.
+    func fileWrapper(snapshot: ProjectModel, configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: try CamPlanFile.encode(snapshot))
+    }
+}
+
+// MARK: - Undo
+
+/// SwiftUI detects unsaved changes (and autosaves) through the undo stack, so every model
+/// change must register an undo action. Rapid changes — like the frames of a drag — are
+/// coalesced into one undo step.
+extension ProjectStore {
+    private static let undoCoalescingDelay: Duration = .milliseconds(350)
+
+    /// Connects the window's undo manager. Call from the document's root view.
+    func attachUndoManager(_ undoManager: UndoManager?) {
+        self.undoManager = undoManager
+    }
+
+    /// Called from `project`'s `didSet`.
+    func recordUndoableChange(from oldValue: ProjectModel) {
+        guard !isRestoringUndoState, undoManager != nil else { return }
+        if pendingUndoBaseline == nil { pendingUndoBaseline = oldValue }
+        pendingUndoCommit?.cancel()
+        pendingUndoCommit = Task { [weak self] in
+            try? await Task.sleep(for: Self.undoCoalescingDelay)
+            guard !Task.isCancelled else { return }
+            self?.commitPendingUndo()
+        }
+    }
+
+    /// Registers any in-flight coalesced change immediately (e.g. before undo).
+    func commitPendingUndo() {
+        pendingUndoCommit?.cancel()
+        pendingUndoCommit = nil
+        guard let baseline = pendingUndoBaseline, let undoManager else { return }
+        pendingUndoBaseline = nil
+        registerRestore(to: baseline, on: undoManager)
+    }
+
+    /// Registers an action that restores `state`; when it runs it registers the inverse,
+    /// which gives redo for free.
+    private func registerRestore(to state: ProjectModel, on undoManager: UndoManager) {
+        undoManager.registerUndo(withTarget: self) { store in
+            let current = store.project
+            store.replaceProjectWithoutUndo(state)
+            store.registerRestore(to: current, on: undoManager)
+        }
+    }
+
+    /// Replaces the model without recording undo (file loads and undo/redo themselves).
+    func replaceProjectWithoutUndo(_ newProject: ProjectModel) {
+        let imageChanged = newProject.floorPlanImageData != project.floorPlanImageData
+        isRestoringUndoState = true
+        project = newProject
+        isRestoringUndoState = false
+        if imageChanged { reloadFloorPlanImage() }
+        // Drop selections or drafts that refer to items that no longer exist.
+        if let selection, !project.contains(selection) { self.selection = nil }
+        cancelInProgressDrawing()
+    }
+}
+
+extension ProjectModel {
+    func contains(_ selection: CanvasSelection) -> Bool {
+        switch selection {
+        case .camera(let id): cameras.contains { $0.id == id }
+        case .recorder(let id): recorders.contains { $0.id == id }
+        case .cable(let id): cableRuns.contains { $0.id == id }
+        case .wall(let id): walls.contains { $0.id == id }
+        }
+    }
+}

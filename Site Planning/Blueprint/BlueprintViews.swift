@@ -1,0 +1,258 @@
+import SwiftUI
+import AppKit
+import SceneKit
+
+// MARK: - SceneKit view
+
+/// SCNView with blueprint navigation that matches the 2D canvas:
+/// drag to orbit · ⌥-drag, right-drag, middle-drag or two-finger scroll to pan ·
+/// mouse wheel or pinch to zoom · click to select.
+final class BlueprintSCNView: SCNView {
+    var controller: BlueprintSceneController?
+    var onSelect: ((CanvasSelection?) -> Void)?
+
+    private enum DragMode { case orbit, pan }
+    private var dragMode: DragMode = .orbit
+    private var lastDragLocation: CGPoint?
+    private var didDrag = false
+
+    private static let orbitDegreesPerPoint = 0.35
+    private static let wheelZoomRate = 0.12
+    private static let preciseZoomRate = 0.01
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        beginDrag(modifiers.contains(.option) ? .pan : .orbit, event: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) { continueDrag(event) }
+
+    override func mouseUp(with event: NSEvent) {
+        if !didDrag { select(at: convert(event.locationInWindow, from: nil)) }
+        lastDragLocation = nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) { beginDrag(.pan, event: event) }
+    override func rightMouseDragged(with event: NSEvent) { continueDrag(event) }
+    override func rightMouseUp(with event: NSEvent) { lastDragLocation = nil }
+
+    override func otherMouseDown(with event: NSEvent) { beginDrag(.pan, event: event) }
+    override func otherMouseDragged(with event: NSEvent) { continueDrag(event) }
+    override func otherMouseUp(with event: NSEvent) { lastDragLocation = nil }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let controller else { return }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let physicalDeltaY = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+        if !event.hasPreciseScrollingDeltas {
+            controller.zoom(by: exp(Double(physicalDeltaY) * Self.wheelZoomRate))
+        } else if modifiers.contains(.command) || modifiers.contains(.option) {
+            controller.zoom(by: exp(Double(physicalDeltaY) * Self.preciseZoomRate))
+        } else {
+            controller.pan(screenDelta: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY), viewHeight: bounds.height)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        controller?.zoom(by: 1 + Double(event.magnification))
+    }
+
+    private func beginDrag(_ mode: DragMode, event: NSEvent) {
+        window?.makeFirstResponder(self)
+        dragMode = mode
+        lastDragLocation = convert(event.locationInWindow, from: nil)
+        didDrag = false
+    }
+
+    private func continueDrag(_ event: NSEvent) {
+        guard let controller, let last = lastDragLocation else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        // AppKit's y axis points up; flip so "down" is positive like SwiftUI.
+        let delta = CGSize(width: location.x - last.x, height: -(location.y - last.y))
+        guard delta != .zero else { return }
+        didDrag = true
+        switch dragMode {
+        case .orbit:
+            controller.orbit(deltaYawDegrees: Double(delta.width) * Self.orbitDegreesPerPoint,
+                             deltaPitchDegrees: Double(delta.height) * Self.orbitDegreesPerPoint)
+        case .pan:
+            controller.pan(screenDelta: delta, viewHeight: bounds.height)
+        }
+        lastDragLocation = location
+    }
+
+    private func select(at point: CGPoint) {
+        let hits = hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
+        onSelect?(hits.lazy.compactMap { BlueprintSceneController.selection(for: $0.node) }.first)
+    }
+}
+
+/// The 3D blueprint viewport.
+struct BlueprintSceneView: NSViewRepresentable {
+    let controller: BlueprintSceneController
+    var onSelect: (CanvasSelection?) -> Void
+
+    func makeNSView(context: Context) -> BlueprintSCNView {
+        let view = BlueprintSCNView(frame: .zero)
+        view.scene = controller.scene
+        view.pointOfView = controller.orbitCameraNode
+        view.antialiasingMode = .multisampling4X
+        // Progressive jittered supersampling while the view is still keeps 1 px grid lines crisp.
+        view.isJitteringEnabled = true
+        view.backgroundColor = BlueprintPalette.background
+        view.allowsCameraControl = false  // Navigation is handled by BlueprintSCNView.
+        view.controller = controller
+        view.onSelect = onSelect
+        return view
+    }
+
+    func updateNSView(_ view: BlueprintSCNView, context: Context) {
+        view.controller = controller
+        view.onSelect = onSelect
+    }
+}
+
+/// First-person preview through a camera's exact position, orientation and lens.
+struct CameraFeedView: NSViewRepresentable {
+    let controller: BlueprintSceneController
+
+    func makeNSView(context: Context) -> SCNView {
+        let view = SCNView(frame: .zero)
+        view.scene = controller.scene
+        view.pointOfView = controller.feedCameraNode
+        view.antialiasingMode = .multisampling4X
+        // Progressive jittered supersampling while the view is still keeps 1 px grid lines crisp.
+        view.isJitteringEnabled = true
+        view.backgroundColor = BlueprintPalette.background
+        view.allowsCameraControl = false
+        return view
+    }
+
+    func updateNSView(_ view: SCNView, context: Context) {
+        view.pointOfView = controller.feedCameraNode
+    }
+}
+
+// MARK: - Pane
+
+/// Center-pane 3D view with its display toolbar.
+struct BlueprintPane: View {
+    @Bindable var store: ProjectStore
+
+    var body: some View {
+        BlueprintSceneView(controller: store.blueprint) { selection in
+            store.selection = selection
+        }
+        .overlay(alignment: .top) { toolbar }
+        .overlay(alignment: .bottomTrailing) {
+            Text("Drag to orbit · ⌥/right-drag or two-finger scroll to pan · wheel or pinch to zoom")
+                .font(.caption2)
+                .foregroundStyle(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.8))
+                .padding(8)
+        }
+        .accessibilityLabel("3D blueprint view")
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Toggle("Labels", systemImage: "tag", isOn: $store.blueprintOptions.showLabels)
+            Toggle("Wiring", systemImage: "cable.connector", isOn: $store.blueprintOptions.showWiring)
+            Toggle("Ceiling Routing", systemImage: "arrow.up.and.down.square", isOn: $store.blueprintOptions.elevatedCableRouting)
+                .disabled(!store.blueprintOptions.showWiring)
+                .help("Route cables up the wall and along the ceiling instead of along the floor")
+            Toggle("Range Rings", systemImage: "circle.dashed", isOn: $store.blueprintOptions.showRangeRings)
+            Toggle("Frustums", systemImage: "pyramid", isOn: $store.blueprintOptions.showFrustums)
+                .help("Show each camera's 3D view pyramid")
+            Divider().frame(height: 16)
+            Picker("Projection", selection: $store.blueprintOptions.isometric) {
+                Text("Perspective").tag(false)
+                Text("Isometric").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Divider().frame(height: 16)
+            Label("Underlay", systemImage: store.project.canvasMode == .map ? "globe.americas" : "map")
+                .labelStyle(.iconOnly)
+                .help("Floor plan / satellite underlay opacity")
+            Slider(value: $store.blueprintOptions.underlayOpacity, in: 0...1)
+                .frame(width: 90)
+                .accessibilityLabel("Underlay opacity")
+            Button("Reset View", systemImage: "scope") { store.blueprint.resetView() }
+        }
+        .toggleStyle(.button)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .padding(10)
+    }
+}
+
+/// Inspector viewport showing what the selected camera sees.
+struct CameraFeedPreview: View {
+    var store: ProjectStore
+    let camera: CameraNode
+
+    var body: some View {
+        let fov = camera.fieldOfView
+        // The viewport matches the sensor's aspect so both the vertical and horizontal FOV are exact.
+        let aspect = tan(fov.horizontalDegrees / 2 * .pi / 180) / tan(fov.verticalDegrees / 2 * .pi / 180)
+
+        CameraFeedView(controller: store.blueprint)
+            .aspectRatio(aspect, contentMode: .fit)
+            .overlay(alignment: .topLeading) {
+                Text(camera.name.uppercased())
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .padding(4)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text("\(camera.focalLengthMM.formatted()) mm · \(fov.horizontalDegrees.formatted(.number.precision(.fractionLength(1))))° × \(fov.verticalDegrees.formatted(.number.precision(.fractionLength(1))))° · \(camera.resolution.name)")
+                    .font(.caption2.monospaced())
+                    .padding(4)
+            }
+            .overlay(alignment: .topTrailing) {
+                Label("SIMULATED", systemImage: "record.circle")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(.red)
+                    .padding(4)
+            }
+            .foregroundStyle(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.5)))
+            .accessibilityLabel("Simulated feed from \(camera.name)")
+    }
+}
+
+#Preview("3D Blueprint") {
+    let store = ProjectStore.preview
+    store.viewMode = .blueprint
+    return BlueprintPane(store: store)
+        .blueprintSync(store)
+        .frame(width: 1000, height: 650)
+}
+
+#Preview("3D Blueprint – Frustums, Isometric") {
+    let store = ProjectStore.preview
+    store.viewMode = .blueprint
+    store.blueprintOptions.showFrustums = true
+    store.blueprintOptions.isometric = true
+    return BlueprintPane(store: store)
+        .blueprintSync(store)
+        .frame(width: 1000, height: 650)
+}
+
+#Preview("Camera Feed") {
+    let store = ProjectStore.preview
+    let camera = store.project.cameras[0]
+    store.selection = .camera(camera.id)
+    store.isCameraFeedPreviewActive = true
+    return CameraFeedPreview(store: store, camera: camera)
+        .blueprintSync(store)
+        .frame(width: 320)
+        .padding()
+}
