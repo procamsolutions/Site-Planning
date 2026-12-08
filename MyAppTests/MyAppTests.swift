@@ -827,6 +827,28 @@ struct UIHostingTests {
         window.close()
     }
 
+    @Test("Returning from 3D rebuilds the satellite map at the locked region")
+    func mapSurvivesBlueprintRoundTrip() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        let region = MapRegion(centerLatitude: 40.81116, centerLongitude: -73.21481, latitudeDelta: 0.0008, longitudeDelta: 0.0008)
+        store.mapVisibleRegion = region
+        store.lockMap()
+        store.project.walls = [WallSegment(start: .zero, end: CGPoint(x: 10, y: 0))]
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1400, height: 850))
+        for mode in [WorkspaceViewMode.blueprint, .plan] {
+            store.viewMode = mode
+            for _ in 0..<5 { pump(hosting) }
+        }
+        func mapView(in view: NSView) -> MKMapView? {
+            if let map = view as? MKMapView { return map }
+            return view.subviews.lazy.compactMap(mapView(in:)).first
+        }
+        let map = try #require(mapView(in: hosting))
+        #expect(abs(map.centerCoordinate.latitude - region.centerLatitude) < 0.0001)
+        #expect(abs(map.centerCoordinate.longitude - region.centerLongitude) < 0.0001)
+        window.close()
+    }
+
     @Test("Full workspace lays out in 2D, 3D and split modes")
     func workspaceModes() {
         let store = ProjectStore.preview

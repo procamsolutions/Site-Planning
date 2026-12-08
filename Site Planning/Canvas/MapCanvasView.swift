@@ -22,8 +22,6 @@ struct MapCanvasView: View {
 
     /// The MapKit view, which converts between coordinates and points for the overlay.
     @State private var mapHandle = SatelliteMapView.Handle()
-    /// Bumped on every camera change so the overlay re-projects while the map moves.
-    @State private var cameraRevision = 0
     /// Region the map should move to (restoring a project or showing a search result).
     @State private var regionRequest: SatelliteMapView.RegionRequest?
     @State private var style: SatelliteStyle = .hybrid
@@ -34,8 +32,8 @@ struct MapCanvasView: View {
     @State private var searchMessage: String?
 
     var body: some View {
-        let _ = cameraRevision
-        let projection = CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin)
+        // Reading `revision` re-runs this body whenever the map moves or resizes.
+        let projection = CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin, revision: mapHandle.revision)
         ZStack {
             // Rotation and pitch stay off so the plan's meter grid remains a flat, north-up projection.
             SatelliteMapView(
@@ -43,11 +41,13 @@ struct MapCanvasView: View {
                 style: style,
                 isLocked: store.isMapLocked,
                 regionRequest: regionRequest,
-                onCameraChange: { cameraRevision &+= 1 },
                 onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) }
             )
 
             PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
+                // With the map unlocked the traced plan is view-only: every drag and scroll goes
+                // to the map, so panning or zooming can't move walls, cameras or recorders.
+                .allowsHitTesting(store.isMapLocked)
         }
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -58,7 +58,12 @@ struct MapCanvasView: View {
         .coordinateSpace(CanvasProjection.coordinateSpace)
         .overlay(alignment: .topLeading) { controls }
         .onAppear {
-            if let region = store.project.mapRegion {
+            // Coming back from the 3D view rebuilds the map: return to the locked region, or to
+            // wherever the map was last left while unlocked.
+            let region = store.isMapLocked
+                ? store.project.mapRegion
+                : store.mapVisibleRegion ?? store.project.mapRegion
+            if let region {
                 regionRequest = .init(region: region.coordinateRegion)
             }
         }
@@ -220,10 +225,15 @@ extension CanvasProjection {
     /// Points are converted by the map view itself, which sits exactly under the overlay. (Working
     /// from SwiftUI's `Map` frame and visible rect put walls tens of meters off, because MapKit
     /// draws under the sidebars and toolbar and reports a visible area that doesn't match either.)
-    static func map(mapView: MKMapView?, origin: GeoCoordinate?) -> CanvasProjection {
+    /// `revision` should change whenever the map's camera does, so the overlay redraws.
+    static func map(mapView: MKMapView?, origin: GeoCoordinate?, revision: Int = 0) -> CanvasProjection {
         guard let mapView, let origin else { return .unavailable }
         let originPoint = MKMapPoint(CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude))
         let metersPerMapPoint = MKMetersPerMapPointAtLatitude(origin.latitude)
+        var hasher = Hasher()
+        hasher.combine(ObjectIdentifier(mapView))
+        hasher.combine(origin)
+        hasher.combine(revision)
 
         return CanvasProjection(
             toView: { meters in
@@ -248,7 +258,8 @@ extension CanvasProjection {
                     x: (mapPoint.x - originPoint.x) * metersPerMapPoint,
                     y: (mapPoint.y - originPoint.y) * metersPerMapPoint
                 )
-            }
+            },
+            version: hasher.finalize()
         )
     }
 }
@@ -266,9 +277,30 @@ private extension MKMapView {
 /// A flat, north-up satellite `MKMapView`. Hosting it directly (rather than SwiftUI's `Map`)
 /// means its bounds are exactly the overlay's frame, so its own conversions are exact.
 struct SatelliteMapView: NSViewRepresentable {
-    /// Gives the canvas access to the map view for coordinate conversion.
+    /// Gives the canvas the map view for coordinate conversion, plus a revision that changes
+    /// whenever the map moves or resizes so the overlay redraws. Shared by reference, so MapKit
+    /// callbacks reach the canvas no matter when SwiftUI last updated this representable.
+    @Observable
     final class Handle {
-        fileprivate(set) var mapView: MKMapView?
+        @ObservationIgnored fileprivate(set) var mapView: MKMapView?
+        fileprivate(set) var revision = 0
+
+        /// Bumps `revision` on the next main-loop turn: MapKit can report changes during
+        /// SwiftUI's own view update, where state changes would be dropped.
+        fileprivate func invalidate() {
+            DispatchQueue.main.async { self.revision &+= 1 }
+        }
+    }
+
+    /// Reports size changes, which move every point without a camera change.
+    final class TrackingMapView: MKMapView {
+        var onResize: (() -> Void)?
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize != frame.size
+            super.setFrameSize(newSize)
+            if changed { onResize?() }
+        }
     }
 
     struct RegionRequest: Equatable {
@@ -282,21 +314,25 @@ struct SatelliteMapView: NSViewRepresentable {
     var style: SatelliteStyle
     var isLocked: Bool
     var regionRequest: RegionRequest?
-    /// Called continuously while the visible area changes.
-    var onCameraChange: () -> Void
     /// Called once the map settles, with its visible region.
     var onCameraSettled: (MKCoordinateRegion) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(handle: handle) }
 
     func makeNSView(context: Context) -> MKMapView {
-        let mapView = MKMapView()
+        let mapView = TrackingMapView()
+        mapView.onResize = { [weak mapView, coordinator = context.coordinator] in
+            guard let mapView else { return }
+            coordinator.mapViewDidResize(mapView)
+        }
         mapView.delegate = context.coordinator
         mapView.isRotateEnabled = false
         mapView.isPitchEnabled = false
         mapView.showsCompass = false
         mapView.showsScale = true
         handle.mapView = mapView
+        // The overlay was drawn before this view existed; have it re-project once it does.
+        handle.invalidate()
         return mapView
     }
 
@@ -311,22 +347,55 @@ struct SatelliteMapView: NSViewRepresentable {
         mapView.isScrollEnabled = !isLocked
         if let regionRequest, coordinator.appliedRequestID != regionRequest.id {
             coordinator.appliedRequestID = regionRequest.id
-            mapView.setRegion(regionRequest.region, animated: false)
+            coordinator.show(regionRequest.region, in: mapView)
         }
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
+        let handle: Handle
         var parent: SatelliteMapView?
         var appliedStyle: SatelliteStyle?
         var appliedRequestID: UUID?
 
+        /// Region waiting for the map to get a size: applied at zero size, MapKit keeps the
+        /// center but loses the zoom, leaving the map (and the plan on it) zoomed far out.
+        private var pendingRegion: MKCoordinateRegion?
+
+        init(handle: Handle) { self.handle = handle }
+
+        func show(_ region: MKCoordinateRegion, in mapView: MKMapView) {
+            guard mapView.bounds.width > 0, mapView.bounds.height > 0 else {
+                pendingRegion = region
+                return
+            }
+            pendingRegion = nil
+            mapView.setRegion(region, animated: false)
+            mapView.layoutSubtreeIfNeeded()
+            // MapKit applies the jump lazily and doesn't always report it through its delegate,
+            // which left the overlay drawn for the previous camera: redraw now and once more
+            // after MapKit has settled.
+            handle.invalidate()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [handle] in handle.invalidate() }
+        }
+
+        /// Size changes move every point without a camera change, so the overlay must redraw.
+        func mapViewDidResize(_ mapView: MKMapView) {
+            if let pendingRegion {
+                show(pendingRegion, in: mapView)
+            } else {
+                handle.invalidate()
+            }
+        }
+
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-            parent?.onCameraChange()
+            handle.invalidate()
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            parent?.onCameraChange()
-            parent?.onCameraSettled(mapView.region)
+            handle.invalidate()
+            // Deferred for the same reason as `invalidate()`.
+            let region = mapView.region
+            DispatchQueue.main.async { [weak self] in self?.parent?.onCameraSettled(region) }
         }
     }
 }

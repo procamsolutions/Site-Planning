@@ -10,6 +10,10 @@ nonisolated struct CanvasProjection {
 
     var toView: (CGPoint) -> CGPoint?
     var toMeters: (CGPoint) -> CGPoint?
+    /// Changes whenever the mapping changes (pan, zoom, new map view). SwiftUI can't compare the
+    /// closures above, so without this, views drawn through an older projection — like saved
+    /// walls — keep their stale (or empty) drawing after the map moves or is rebuilt.
+    var version: Int = 0
 
     static let unavailable = CanvasProjection(toView: { _ in nil }, toMeters: { _ in nil })
 
@@ -17,12 +21,18 @@ nonisolated struct CanvasProjection {
     static func floorPlan(pixelsPerMeter: Double, viewport: CanvasViewport) -> CanvasProjection {
         let ppm = CGFloat(pixelsPerMeter)
         guard ppm > 0, viewport.zoom > 0 else { return .unavailable }
+        var hasher = Hasher()
+        hasher.combine(pixelsPerMeter)
+        hasher.combine(viewport.zoom)
+        hasher.combine(viewport.offset.x)
+        hasher.combine(viewport.offset.y)
         return CanvasProjection(
             toView: { meters in viewport.toView(CGPoint(x: meters.x * ppm, y: meters.y * ppm)) },
             toMeters: { viewPoint in
                 let pixels = viewport.toContent(viewPoint)
                 return CGPoint(x: pixels.x / ppm, y: pixels.y / ppm)
-            }
+            },
+            version: hasher.finalize()
         )
     }
 
@@ -37,4 +47,10 @@ nonisolated struct CanvasProjection {
         let projected = points.compactMap(toView)
         return projected.count == points.count ? projected : nil
     }
+}
+
+/// Projections compare by `version`, so SwiftUI redraws views that use one whenever the mapping
+/// changes (it can't compare the conversion closures themselves).
+extension CanvasProjection: Equatable {
+    static func == (lhs: CanvasProjection, rhs: CanvasProjection) -> Bool { lhs.version == rhs.version }
 }
