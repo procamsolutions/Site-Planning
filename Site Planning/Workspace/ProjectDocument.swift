@@ -7,6 +7,19 @@ extension UTType {
     nonisolated static let cameraPlan = UTType(exportedAs: "devplaceholder.oi5xj697.myapp.camplan")
 }
 
+/// Lock-protected copy of the latest project, readable from any thread.
+nonisolated final class ProjectSnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: ProjectModel
+
+    init(_ project: ProjectModel) { value = project }
+
+    var project: ProjectModel {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 /// `.camplan` document. Uses `ReferenceFileDocument` so the app runs on macOS 14 and later.
 ///
 /// SwiftUI reads and writes files on a background thread, while all editing state lives in the
@@ -21,26 +34,34 @@ nonisolated final class CamPlanDocument: ReferenceFileDocument, @unchecked Senda
     /// The model read from disk (or empty for a new project); seeds the store.
     private let initialProject: ProjectModel
 
+    /// Thread-safe copy of the store's model that saving reads from. SwiftUI calls `snapshot`
+    /// on a background thread while the main thread waits for the save, so it must never
+    /// block on the main thread (that deadlocks and shows the spinning beach ball).
+    private let snapshotBox: ProjectSnapshotBox
+
     /// Live editing state. Only touched on the main actor, which is why the class can be
     /// `@unchecked Sendable`.
-    @MainActor lazy var store = ProjectStore(project: initialProject)
+    @MainActor lazy var store: ProjectStore = {
+        let store = ProjectStore(project: initialProject)
+        store.snapshotBox = snapshotBox
+        return store
+    }()
 
     init() {
         initialProject = ProjectModel()
+        snapshotBox = ProjectSnapshotBox(initialProject)
     }
 
     /// Called on a background thread when a file is opened.
     required init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         initialProject = try CamPlanFile.decode(data)
+        snapshotBox = ProjectSnapshotBox(initialProject)
     }
 
-    /// Captures the current model; reads main-actor state, so it hops to main if needed.
+    /// Captures the current model from the thread-safe mirror; safe on any thread.
     func snapshot(contentType: UTType) throws -> ProjectModel {
-        if Thread.isMainThread {
-            return MainActor.assumeIsolated { store.project }
-        }
-        return DispatchQueue.main.sync { MainActor.assumeIsolated { store.project } }
+        snapshotBox.project
     }
 
     /// Called on a background thread to serialize the snapshot.

@@ -77,8 +77,14 @@ enum LengthUnit: String, CaseIterable, Identifiable {
 @Observable
 final class ProjectStore {
     var project: ProjectModel {
-        didSet { recordUndoableChange(from: oldValue) }
+        didSet {
+            snapshotBox?.project = project
+            recordUndoableChange(from: oldValue)
+        }
     }
+
+    /// Mirror of `project` that the document reads on its background save thread.
+    @ObservationIgnored var snapshotBox: ProjectSnapshotBox?
 
     // MARK: Undo bookkeeping (see ProjectDocument.swift)
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -130,6 +136,8 @@ final class ProjectStore {
 
     // MARK: In-progress drawing
     private(set) var pendingWallStart: CGPoint?
+    /// First corner of the wall chain being drawn, so closing a shape can end it.
+    private var wallChainStart: CGPoint?
     /// Where the cable being routed started; routing works from either end.
     private(set) var pendingCableStart: CableEndpoint?
     /// Route so far, beginning at the start endpoint.
@@ -218,16 +226,47 @@ final class ProjectStore {
 
     /// Walls and cable bends go at any angle; with `snap` (⇧ held) the point snaps to 45° steps
     /// from the previous point.
-    func snappedDraftPoint(_ point: CGPoint, snap: Bool) -> CGPoint {
-        guard snap, let anchor = draftAnchor else { return point }
-        return RouteGeometry.snap(point, from: anchor)
+    ///
+    /// Wall points within `joinRadius` meters of an existing wall join it, so corners and
+    /// T-junctions connect without gaps.
+    func snappedDraftPoint(_ point: CGPoint, snap: Bool, joinRadius: Double = 0) -> CGPoint {
+        var result = point
+        if snap, let anchor = draftAnchor { result = RouteGeometry.snap(point, from: anchor) }
+        if tool == .wall, joinRadius > 0, let joined = wallJoinPoint(near: result, radius: joinRadius) {
+            result = joined
+        }
+        return result
+    }
+
+    /// The nearest existing wall endpoint within `radius` meters, else the nearest point along a
+    /// wall's body (a T-junction), else `nil`.
+    private func wallJoinPoint(near point: CGPoint, radius: Double) -> CGPoint? {
+        func distance(_ a: CGPoint, _ b: CGPoint) -> Double { Double(hypot(a.x - b.x, a.y - b.y)) }
+
+        let endpoint = project.walls
+            .flatMap { [$0.start, $0.end] }
+            .min { distance($0, point) < distance($1, point) }
+        if let endpoint, distance(endpoint, point) <= radius { return endpoint }
+
+        var best: (point: CGPoint, distance: Double)?
+        for wall in project.walls {
+            let ab = CGPoint(x: wall.end.x - wall.start.x, y: wall.end.y - wall.start.y)
+            let lengthSquared = ab.x * ab.x + ab.y * ab.y
+            guard lengthSquared > 0 else { continue }
+            let t = min(max(((point.x - wall.start.x) * ab.x + (point.y - wall.start.y) * ab.y) / lengthSquared, 0), 1)
+            let foot = CGPoint(x: wall.start.x + ab.x * t, y: wall.start.y + ab.y * t)
+            let d = distance(foot, point)
+            if d <= radius, d < (best?.distance ?? .infinity) { best = (foot, d) }
+        }
+        return best?.point
     }
 
     /// Handles a click on empty canvas space at `point` (meters).
-    /// `snapAngle` snaps walls and cable bends to 45° steps (⇧ held).
-    func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false) {
+    /// `snapAngle` snaps walls and cable bends to 45° steps (⇧ held); `joinRadius` is the
+    /// wall auto-connect distance in meters.
+    func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false, joinRadius: Double = 0) {
         guard tool == .select || tool == .reference || canPlaceItems else { return }
-        let point = snappedDraftPoint(rawPoint, snap: snapAngle)
+        let point = snappedDraftPoint(rawPoint, snap: snapAngle, joinRadius: joinRadius)
         switch tool {
         case .select:
             selection = nil
@@ -239,10 +278,17 @@ final class ProjectStore {
             if let start = pendingWallStart {
                 guard start != point else { return }
                 project.walls.append(WallSegment(start: start, end: point, kind: newWallKind, color: newWallColor))
-                // Chain walls so rooms can be traced with consecutive clicks.
-                pendingWallStart = point
+                // Chain walls so rooms can be traced with consecutive clicks; closing the shape
+                // back on its first corner ends the chain.
+                if point == wallChainStart {
+                    pendingWallStart = nil
+                    wallChainStart = nil
+                } else {
+                    pendingWallStart = point
+                }
             } else {
                 pendingWallStart = point
+                wallChainStart = point
             }
         case .cable:
             if pendingCableStart != nil, pendingCablePoints.last != point { pendingCablePoints.append(point) }
@@ -316,6 +362,7 @@ final class ProjectStore {
 
     func cancelInProgressDrawing() {
         pendingWallStart = nil
+        wallChainStart = nil
         pendingCableStart = nil
         pendingCablePoints = []
     }

@@ -7,11 +7,11 @@ enum SatelliteStyle: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    var mapStyle: MapStyle {
+    var configuration: MKMapConfiguration {
         // Flat elevation keeps the imagery planar so meter conversions stay accurate.
         switch self {
-        case .hybrid: .hybrid(elevation: .flat)
-        case .imagery: .imagery(elevation: .flat)
+        case .hybrid: MKHybridMapConfiguration(elevationStyle: .flat)
+        case .imagery: MKImageryMapConfiguration(elevationStyle: .flat)
         }
     }
 }
@@ -20,9 +20,12 @@ enum SatelliteStyle: String, CaseIterable, Identifiable {
 struct MapCanvasView: View {
     var store: ProjectStore
 
-    @State private var position: MapCameraPosition = .automatic
+    /// The MapKit view, which converts between coordinates and points for the overlay.
+    @State private var mapHandle = SatelliteMapView.Handle()
     /// Bumped on every camera change so the overlay re-projects while the map moves.
     @State private var cameraRevision = 0
+    /// Region the map should move to (restoring a project or showing a search result).
+    @State private var regionRequest: SatelliteMapView.RegionRequest?
     @State private var style: SatelliteStyle = .hybrid
 
     @State private var query = ""
@@ -31,37 +34,32 @@ struct MapCanvasView: View {
     @State private var searchMessage: String?
 
     var body: some View {
-        MapReader { proxy in
-            let _ = cameraRevision
-            let projection = CanvasProjection.map(proxy: proxy, origin: store.project.mapOrigin)
-            ZStack {
-                // Rotation and pitch stay off so the plan's meter grid remains a flat, north-up projection.
-                Map(position: $position, interactionModes: store.isMapLocked ? [] : [.pan, .zoom])
-                    .mapStyle(style.mapStyle)
-                    .mapControls {
-                        MapScaleView()
-                    }
-                    .onMapCameraChange(frequency: .continuous) { _ in
-                        cameraRevision &+= 1
-                    }
-                    .onMapCameraChange(frequency: .onEnd) { context in
-                        store.mapVisibleRegion = MapRegion(context.region)
-                    }
+        let _ = cameraRevision
+        let projection = CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin)
+        ZStack {
+            // Rotation and pitch stay off so the plan's meter grid remains a flat, north-up projection.
+            SatelliteMapView(
+                handle: mapHandle,
+                style: style,
+                isLocked: store.isMapLocked,
+                regionRequest: regionRequest,
+                onCameraChange: { cameraRevision &+= 1 },
+                onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) }
+            )
 
-                PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
-            }
-            .onContinuousHover(coordinateSpace: .local) { phase in
-                switch phase {
-                case .active(let location): store.cursorMeters = projection.toMeters(location)
-                case .ended: store.cursorMeters = nil
-                }
-            }
-            .coordinateSpace(CanvasProjection.coordinateSpace)
+            PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
         }
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            switch phase {
+            case .active(let location): store.cursorMeters = projection.toMeters(location)
+            case .ended: store.cursorMeters = nil
+            }
+        }
+        .coordinateSpace(CanvasProjection.coordinateSpace)
         .overlay(alignment: .topLeading) { controls }
         .onAppear {
             if let region = store.project.mapRegion {
-                position = .region(region.coordinateRegion)
+                regionRequest = .init(region: region.coordinateRegion)
             }
         }
     }
@@ -202,7 +200,7 @@ struct MapCanvasView: View {
     }
 
     private func show(_ item: MKMapItem) {
-        position = .region(MKCoordinateRegion(
+        regionRequest = .init(region: MKCoordinateRegion(
             center: Self.coordinate(of: item),
             latitudinalMeters: 250,
             longitudinalMeters: 250
@@ -215,14 +213,17 @@ struct MapCanvasView: View {
 // MARK: - Map ↔ meters
 
 extension CanvasProjection {
-    /// Projects plan meters through MapKit. Meters are measured from `origin` along the
+    /// Projects plan meters through the MapKit view. Meters are measured from `origin` along the
     /// Mercator map-point axes (+x east, +y south), scaled by meters-per-map-point at the origin,
     /// which is accurate to well under 1% across a typical site.
-    static func map(proxy: MapProxy, origin: GeoCoordinate?) -> CanvasProjection {
-        guard let origin else { return .unavailable }
+    ///
+    /// Points are converted by the map view itself, which sits exactly under the overlay. (Working
+    /// from SwiftUI's `Map` frame and visible rect put walls tens of meters off, because MapKit
+    /// draws under the sidebars and toolbar and reports a visible area that doesn't match either.)
+    static func map(mapView: MKMapView?, origin: GeoCoordinate?) -> CanvasProjection {
+        guard let mapView, let origin else { return .unavailable }
         let originPoint = MKMapPoint(CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude))
         let metersPerMapPoint = MKMetersPerMapPointAtLatitude(origin.latitude)
-        let space = CanvasProjection.coordinateSpace
 
         return CanvasProjection(
             toView: { meters in
@@ -230,10 +231,18 @@ extension CanvasProjection {
                     x: originPoint.x + Double(meters.x) / metersPerMapPoint,
                     y: originPoint.y + Double(meters.y) / metersPerMapPoint
                 )
-                return proxy.convert(mapPoint.coordinate, to: space)
+                return MainActor.assumeIsolated {
+                    guard mapView.bounds.width > 0 else { return nil }
+                    return mapView.topDownPoint(mapView.convert(mapPoint.coordinate, toPointTo: mapView))
+                }
             },
             toMeters: { viewPoint in
-                guard let coordinate = proxy.convert(viewPoint, from: space) else { return nil }
+                let coordinate = MainActor.assumeIsolated {
+                    mapView.bounds.width > 0
+                        ? mapView.convert(mapView.topDownPoint(viewPoint), toCoordinateFrom: mapView)
+                        : nil
+                }
+                guard let coordinate, CLLocationCoordinate2DIsValid(coordinate) else { return nil }
                 let mapPoint = MKMapPoint(coordinate)
                 return CGPoint(
                     x: (mapPoint.x - originPoint.x) * metersPerMapPoint,
@@ -241,6 +250,84 @@ extension CanvasProjection {
                 )
             }
         )
+    }
+}
+
+private extension MKMapView {
+    /// Converts between the view's own coordinates and top-down (SwiftUI-style) coordinates;
+    /// flipping is its own inverse.
+    func topDownPoint(_ point: CGPoint) -> CGPoint {
+        isFlipped ? point : CGPoint(x: point.x, y: bounds.height - point.y)
+    }
+}
+
+// MARK: - MapKit view
+
+/// A flat, north-up satellite `MKMapView`. Hosting it directly (rather than SwiftUI's `Map`)
+/// means its bounds are exactly the overlay's frame, so its own conversions are exact.
+struct SatelliteMapView: NSViewRepresentable {
+    /// Gives the canvas access to the map view for coordinate conversion.
+    final class Handle {
+        fileprivate(set) var mapView: MKMapView?
+    }
+
+    struct RegionRequest: Equatable {
+        let id = UUID()
+        let region: MKCoordinateRegion
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+
+    let handle: Handle
+    var style: SatelliteStyle
+    var isLocked: Bool
+    var regionRequest: RegionRequest?
+    /// Called continuously while the visible area changes.
+    var onCameraChange: () -> Void
+    /// Called once the map settles, with its visible region.
+    var onCameraSettled: (MKCoordinateRegion) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> MKMapView {
+        let mapView = MKMapView()
+        mapView.delegate = context.coordinator
+        mapView.isRotateEnabled = false
+        mapView.isPitchEnabled = false
+        mapView.showsCompass = false
+        mapView.showsScale = true
+        handle.mapView = mapView
+        return mapView
+    }
+
+    func updateNSView(_ mapView: MKMapView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        if coordinator.appliedStyle != style {
+            coordinator.appliedStyle = style
+            mapView.preferredConfiguration = style.configuration
+        }
+        mapView.isZoomEnabled = !isLocked
+        mapView.isScrollEnabled = !isLocked
+        if let regionRequest, coordinator.appliedRequestID != regionRequest.id {
+            coordinator.appliedRequestID = regionRequest.id
+            mapView.setRegion(regionRequest.region, animated: false)
+        }
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var parent: SatelliteMapView?
+        var appliedStyle: SatelliteStyle?
+        var appliedRequestID: UUID?
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            parent?.onCameraChange()
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            parent?.onCameraChange()
+            parent?.onCameraSettled(mapView.region)
+        }
     }
 }
 

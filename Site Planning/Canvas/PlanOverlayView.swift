@@ -22,7 +22,11 @@ struct PlanOverlayView: View {
                     .gesture(
                         SpatialTapGesture(coordinateSpace: CanvasProjection.coordinateSpace).onEnded { value in
                             if let meters = projection.toMeters(value.location) {
-                                store.handleCanvasClick(at: meters, snapAngle: NSEvent.modifierFlags.contains(.shift))
+                                store.handleCanvasClick(
+                                    at: meters,
+                                    snapAngle: NSEvent.modifierFlags.contains(.shift),
+                                    joinRadius: projection.meters(forViewDistance: Self.wallJoinDistance) ?? 0
+                                )
                             }
                         }
                     )
@@ -35,6 +39,9 @@ struct PlanOverlayView: View {
 
             ForEach(store.project.walls) { wall in
                 WallView(store: store, wall: wall, projection: projection)
+                    // While drawing, clicks on an existing wall must reach the canvas so a new
+                    // point can join it (and close the shape) instead of selecting the wall.
+                    .allowsHitTesting(store.tool != .wall)
             }
 
             ForEach(store.project.cableRuns) { run in
@@ -71,6 +78,8 @@ struct PlanOverlayView: View {
 
     /// Room a recorder badge needs below its marker before it flips above.
     static let badgeClearance: CGFloat = 100
+    /// Screen distance within which a new wall point joins an existing wall.
+    static let wallJoinDistance: CGFloat = 12
     /// Room a camera callout needs to the right of its marker before it flips left.
     static let calloutClearance: CGFloat = 170
 }
@@ -311,7 +320,8 @@ private struct DraftLayer: View {
 
     var body: some View {
         let snap = NSEvent.modifierFlags.contains(.shift)
-        let cursor = store.cursorMeters.map { store.snappedDraftPoint($0, snap: snap) }
+        let joinRadius = projection.meters(forViewDistance: PlanOverlayView.wallJoinDistance) ?? 0
+        let cursor = store.cursorMeters.map { store.snappedDraftPoint($0, snap: snap, joinRadius: joinRadius) }
 
         ZStack(alignment: .topLeading) {
             if let start = store.pendingWallStart, let cursor, let path = polyline([start, cursor], projection) {

@@ -112,7 +112,34 @@ enum MapUnderlayLoader {
         options.preferredConfiguration = MKImageryMapConfiguration()
 
         let snapshot = try await MKMapSnapshotter(options: options).start()
-        return BlueprintUnderlay(image: snapshot.image, planRect: rect)
+        return BlueprintUnderlay(image: croppedImage(of: snapshot, toPlanRect: rect, originPoint: originPoint, metersPerMapPoint: metersPerMapPoint), planRect: rect)
+    }
+
+    /// MapKit may render a larger area than `mapRect` (it caps the zoom level), so the returned
+    /// image isn't guaranteed to span exactly the requested rect. Locate the rect's corners in the
+    /// image and crop to them, so the imagery stays true to the plan's meter scale.
+    private static func croppedImage(of snapshot: MKMapSnapshotter.Snapshot, toPlanRect rect: CGRect, originPoint: MKMapPoint, metersPerMapPoint: Double) -> NSImage {
+        func imagePoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let mapPoint = MKMapPoint(x: originPoint.x + Double(x) / metersPerMapPoint, y: originPoint.y + Double(y) / metersPerMapPoint)
+            return snapshot.point(for: mapPoint.coordinate)
+        }
+        let image = snapshot.image
+        // Points are in the image's AppKit space (origin bottom-left): the plan's top-left
+        // corner has the larger y.
+        let topLeft = imagePoint(rect.minX, rect.minY)
+        let bottomRight = imagePoint(rect.maxX, rect.maxY)
+        let source = CGRect(x: topLeft.x, y: bottomRight.y, width: bottomRight.x - topLeft.x, height: topLeft.y - bottomRight.y)
+
+        let matchesWholeImage = abs(source.width - image.size.width) < 1 && abs(source.height - image.size.height) < 1
+        guard source.width > 1, source.height > 1, !matchesWholeImage else { return image }
+
+        // Keep the output at the source's full pixel density, capped to the original size.
+        let scale = min(image.size.width / source.width, 4)
+        let outputSize = CGSize(width: source.width * scale, height: source.height * scale)
+        return NSImage(size: outputSize, flipped: false) { dest in
+            image.draw(in: dest, from: source, operation: .copy, fraction: 1)
+            return true
+        }
     }
 }
 

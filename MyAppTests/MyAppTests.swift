@@ -5,10 +5,135 @@ import SceneKit
 import SwiftUI
 import AppKit
 import simd
+import MapKit
 @testable import Site_Planning
 
 private func isApprox(_ a: Double, _ b: Double, tolerance: Double = 0.01) -> Bool {
     abs(a - b) <= tolerance
+}
+
+@Suite("Satellite map projection")
+@MainActor
+struct MapProjectionTests {
+    private let origin = GeoCoordinate(latitude: 40.8111, longitude: -73.2148)
+
+    /// A real MapKit view showing about 200 m around the origin.
+    private func mapView() -> MKMapView {
+        let mapView = MKMapView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        mapView.setRegion(MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude),
+            latitudinalMeters: 150, longitudinalMeters: 200
+        ), animated: false)
+        mapView.layoutSubtreeIfNeeded()
+        return mapView
+    }
+
+    @Test("Plan meters land where MapKit draws that coordinate, top-down")
+    func matchesMapKit() throws {
+        let mapView = mapView()
+        let projection = CanvasProjection.map(mapView: mapView, origin: origin)
+        let point = try #require(projection.toView(.zero))
+        var expected = mapView.convert(CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude), toPointTo: mapView)
+        if !mapView.isFlipped { expected.y = mapView.bounds.height - expected.y }
+        #expect(abs(point.x - expected.x) < 0.5)
+        #expect(abs(point.y - expected.y) < 0.5)
+    }
+
+    @Test("North is up, east is right, at true scale, and points round-trip")
+    func orientationScaleRoundTrip() throws {
+        let mapView = mapView()
+        let projection = CanvasProjection.map(mapView: mapView, origin: origin)
+        let a = try #require(projection.toView(.zero))
+        let east = try #require(projection.toView(CGPoint(x: 20, y: 0)))
+        let south = try #require(projection.toView(CGPoint(x: 0, y: 20)))
+        #expect(east.x > a.x && abs(east.y - a.y) < 0.5)
+        #expect(south.y > a.y && abs(south.x - a.x) < 0.5)
+        // Equal ground distances are equal screen distances (no stretching).
+        #expect(abs((east.x - a.x) - (south.y - a.y)) < 0.5)
+
+        let back = try #require(projection.toMeters(CGPoint(x: east.x, y: south.y)))
+        #expect(abs(back.x - 20) < 0.05)
+        #expect(abs(back.y - 20) < 0.05)
+    }
+
+    @Test("Without a map view the projection is unavailable")
+    func unavailableWithoutMapView() {
+        #expect(CanvasProjection.map(mapView: nil, origin: origin).toView(.zero) == nil)
+    }
+}
+
+@Suite("Satellite wall placement")
+@MainActor
+struct SatelliteWallTests {
+    private func lockedMapStore() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        return store
+    }
+
+    @Test("Locking the map enables placement and anchors the origin")
+    func lockEnablesPlacement() {
+        let store = lockedMapStore()
+        #expect(store.isMapLocked)
+        #expect(store.project.mapOrigin != nil)
+        #expect(store.canPlaceItems)
+    }
+
+    @Test("Clicks on a locked map create chained walls")
+    func clicksCreateWalls() {
+        let store = lockedMapStore()
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 5))
+        #expect(store.project.walls.count == 2)
+        #expect(store.project.walls[1].start == CGPoint(x: 10, y: 0))
+    }
+
+    @Test("A new wall point joins a nearby wall endpoint")
+    func joinsEndpoint() {
+        let store = lockedMapStore()
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0), joinRadius: 0.5)
+        store.tool = .wall  // restart the chain elsewhere
+        store.handleCanvasClick(at: CGPoint(x: 10.2, y: 4), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 0.3, y: 0.2), joinRadius: 0.5)
+        #expect(store.project.walls.count == 2)
+        #expect(store.project.walls[1].end == CGPoint(x: 0, y: 0))
+    }
+
+    @Test("A new wall point joins the body of a wall for a T-junction")
+    func joinsBody() {
+        let store = lockedMapStore()
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0), joinRadius: 0.5)
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 4), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 5.2, y: 0.3), joinRadius: 0.5)
+        #expect(store.project.walls.count == 2)
+        #expect(store.project.walls[1].end == CGPoint(x: 5.2, y: 0))
+    }
+
+    @Test("Clicking back on the first corner closes the shape and ends the chain")
+    func closesShape() {
+        let store = lockedMapStore()
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10), CGPoint(x: 0.3, y: 0.2)] {
+            store.handleCanvasClick(at: point, joinRadius: 0.5)
+        }
+        #expect(store.project.walls.count == 3)
+        #expect(store.project.walls[2].end == CGPoint(x: 0, y: 0))
+        #expect(store.pendingWallStart == nil)
+    }
+
+    @Test("Walls are not placed while the map is unlocked")
+    func unlockedBlocksPlacement() {
+        let store = lockedMapStore()
+        store.unlockMap()
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        #expect(store.project.walls.isEmpty)
+    }
 }
 
 @Suite("Camera optics")
@@ -509,6 +634,25 @@ struct PersistenceAndExportTests {
         project.mapOrigin = GeoCoordinate(latitude: 40.8, longitude: -73.2)
         let decoded = try CamPlanFile.decode(try CamPlanFile.encode(project))
         #expect(decoded == project)
+    }
+
+    @Test("Saving from a background thread doesn't need the main thread (autosave deadlock)")
+    @MainActor
+    func backgroundSnapshotDoesNotBlockOnMain() async throws {
+        let document = CamPlanDocument()
+        document.store.addCamera(at: CGPoint(x: 1, y: 1))
+
+        // Block the main thread's turn while a background thread takes the snapshot, as
+        // NSDocument's autosave does. A main-thread hop would never complete here.
+        let semaphore = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var cameraCount = -1
+        DispatchQueue.global().async {
+            cameraCount = (try? document.snapshot(contentType: .cameraPlan))?.cameras.count ?? -2
+            semaphore.signal()
+        }
+        let finished = semaphore.wait(timeout: .now() + 3) == .success
+        #expect(finished)
+        #expect(cameraCount == 1)
     }
 
     @Test("Document saves the store's current edits and reads them back")

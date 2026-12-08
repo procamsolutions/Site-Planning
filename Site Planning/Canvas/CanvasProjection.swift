@@ -26,6 +26,13 @@ nonisolated struct CanvasProjection {
         )
     }
 
+    /// Plan meters spanned by `distance` view points at the current zoom, so snap targets feel the
+    /// same size on screen at any zoom level.
+    func meters(forViewDistance distance: CGFloat) -> Double? {
+        guard let a = toMeters(.zero), let b = toMeters(CGPoint(x: distance, y: 0)) else { return nil }
+        return Double(hypot(b.x - a.x, b.y - a.y))
+    }
+
     func toView(_ points: [CGPoint]) -> [CGPoint]? {
         let projected = points.compactMap(toView)
         return projected.count == points.count ? projected : nil
