@@ -48,10 +48,12 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// An end of a cable being routed.
+/// Where a cable being routed started.
 enum CableEndpoint: Hashable {
     case recorder(UUID)
     case camera(UUID)
+    /// An open spot on the plan (a freehand cable).
+    case point
 }
 
 /// Anything that can be selected on the canvas, in the sidebar, or shown in the inspector.
@@ -266,12 +268,13 @@ final class ProjectStore {
         case .cable:
             switch pendingCableStart {
             case nil:
-                if project.recorders.isEmpty { return "Place a DVR/NVR first, then route cables to it" }
-                return "Click a camera or a recorder to start a cable"
+                return "Click a camera, a recorder, or anywhere on the plan to start a cable"
             case .recorder:
-                return "Click to add bends (⇧ snaps 45°) · click a camera to finish · Esc to cancel"
+                return "Click to add bends (⇧ 45°) · click a camera to finish · Return or click the last point to end here · Esc cancels"
             case .camera:
-                return "Click to add bends (⇧ snaps 45°) · click a recorder to finish · Esc to cancel"
+                return "Click to add bends (⇧ 45°) · click a recorder to finish · Return or click the last point to end here · Esc cancels"
+            case .point:
+                return "Click to add bends (⇧ 45°) · click a camera or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
         case .reference:
             return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
@@ -363,7 +366,18 @@ final class ProjectStore {
                 wallChainStart = point
             }
         case .cable:
-            if pendingCableStart != nil, pendingCablePoints.last != point { pendingCablePoints.append(point) }
+            guard pendingCableStart != nil, let last = pendingCablePoints.last else {
+                // A click on open plan starts a freehand cable.
+                pendingCableStart = .point
+                pendingCablePoints = [point]
+                return
+            }
+            // Clicking the last point again (a double-click) ends the cable there.
+            if Double(hypot(point.x - last.x, point.y - last.y)) <= max(joinRadius, 0.01) {
+                finishOpenCable()
+            } else {
+                pendingCablePoints.append(point)
+            }
         case .reference:
             if referenceStart == nil || referenceEnd != nil {
                 referenceStart = point
@@ -384,13 +398,15 @@ final class ProjectStore {
     }
 
     /// Route Cable works in either direction: click a camera or a recorder to start, then the
-    /// other kind to finish. Clicking the same kind again restarts from the new item.
+    /// other kind to finish. Clicking the same kind again restarts from the new item. A freehand
+    /// cable (started on open plan) attaches to whichever device is clicked.
     private func handleCableEndpointClick(_ item: CanvasSelection) {
         switch (item, pendingCableStart) {
-        case (.recorder(let id), .camera(let cameraID)):
-            finishCable(recorderID: id, cameraID: cameraID, routeFromRecorder: false)
-        case (.camera(let id), .recorder(let recorderID)):
-            finishCable(recorderID: recorderID, cameraID: id, routeFromRecorder: true)
+        // Only the device clicked to finish is passed; the starting one comes from the route.
+        case (.recorder(let id), .camera), (.recorder(let id), .point):
+            finishCable(recorderID: id, cameraID: nil)
+        case (.camera(let id), .recorder), (.camera(let id), .point):
+            finishCable(recorderID: nil, cameraID: id)
         case (.recorder(let id), _):
             guard let recorder = project.recorder(id: id) else { return }
             pendingCableStart = .recorder(id)
@@ -418,7 +434,7 @@ final class ProjectStore {
         guard tool == .cable,
               let run = project.cableRuns.first(where: { $0.id == cableID }),
               run.waypoints.indices.contains(waypointIndex) else { return }
-        pendingCableStart = .recorder(run.recorderID)
+        pendingCableStart = run.recorderID.map { .recorder($0) } ?? .point
         pendingCablePoints = Array(run.waypoints[...waypointIndex])
     }
 
@@ -579,34 +595,52 @@ final class ProjectStore {
         return (1...max(1, recorder.totalChannels)).first { !used.contains($0) }
     }
 
-    /// Creates the run. Waypoints are always stored recorder → camera, whichever end the user
-    /// started from.
-    private func finishCable(recorderID: UUID, cameraID: UUID, routeFromRecorder: Bool) {
-        guard let recorder = project.recorder(id: recorderID),
-              let cameraIndex = project.cameras.firstIndex(where: { $0.id == cameraID }) else { return }
-        let camera = project.cameras[cameraIndex]
-        let waypoints = routeFromRecorder
-            ? pendingCablePoints + [camera.position]
-            : [recorder.position] + pendingCablePoints.reversed()
+    /// Ends the cable being routed at its last point, leaving that end unattached.
+    func finishOpenCable() {
+        guard pendingCableStart != nil, pendingCablePoints.count >= 2 else { return }
+        finishCable(recorderID: nil, cameraID: nil)
+    }
+
+    /// Creates the run from the route so far plus the device clicked to finish it (if any).
+    /// Waypoints are stored recorder → camera, whichever end the user started from: an
+    /// attached recorder is always the first point and an attached camera the last.
+    private func finishCable(recorderID finishRecorder: UUID?, cameraID finishCamera: UUID?) {
+        var recorderID = finishRecorder, cameraID = finishCamera
+        var startedAtCamera = false
+        switch pendingCableStart {
+        case .recorder(let id): recorderID = id
+        case .camera(let id): cameraID = id; startedAtCamera = true
+        case .point, nil: break
+        }
+        let recorder = project.recorder(id: recorderID)
+        let cameraIndex = cameraID.flatMap { id in project.cameras.firstIndex { $0.id == id } }
+        let camera = cameraIndex.map { project.cameras[$0] }
+
+        // The route as drawn, oriented to run from the recorder (or open start) to the camera.
+        var waypoints = pendingCablePoints
+        if startedAtCamera || finishRecorder != nil { waypoints.reverse() }
+        if finishRecorder != nil, let recorder { waypoints.insert(recorder.position, at: 0) }
+        if finishCamera != nil, let camera { waypoints.append(camera.position) }
+        guard waypoints.count >= 2 else { return }
 
         let run = CableRun(
-            recorderID: recorderID,
-            cameraID: cameraID,
+            recorderID: recorder?.id,
+            cameraID: camera?.id,
             waypoints: waypoints,
             cableType: newCableType,
             // Default the vertical rise to the mount height; editable in the inspector.
-            verticalRunMeters: camera.mountingHeightMeters,
+            verticalRunMeters: camera?.mountingHeightMeters ?? 0,
             color: newCableColor,
-            // Drawn on (and shown with) the camera's floor.
-            floorID: camera.floorID ?? currentFloorID
+            // Shown with the camera's floor; freehand cables stay on the floor they're drawn on.
+            floorID: camera?.floorID ?? currentFloorID
         )
         // A camera has one home-run cable; routing it again replaces the old route.
-        project.cableRuns.removeAll { $0.cameraID == cameraID }
+        if let cameraID = camera?.id { project.cableRuns.removeAll { $0.cameraID == cameraID } }
         project.cableRuns.append(run)
 
         // Wiring a camera to a recorder links it to a channel if it isn't linked yet.
-        if camera.assignedRecorderID != recorderID {
-            project.cameras[cameraIndex].assignedRecorderID = recorderID
+        if let recorder, let cameraIndex, project.cameras[cameraIndex].assignedRecorderID != recorder.id {
+            project.cameras[cameraIndex].assignedRecorderID = recorder.id
             project.cameras[cameraIndex].channelNumber = nextFreeChannel(on: recorder)
         }
         cancelInProgressDrawing()
@@ -715,7 +749,9 @@ final class ProjectStore {
         updated.recorders.removeAll { recorderIDs.contains($0.id) }
         // Cables to or from a removed device go too, wherever they were drawn.
         updated.cableRuns.removeAll {
-            cableIDs.contains($0.id) || cameraIDs.contains($0.cameraID) || recorderIDs.contains($0.recorderID)
+            cableIDs.contains($0.id)
+                || $0.cameraID.map(cameraIDs.contains) == true
+                || $0.recorderID.map(recorderIDs.contains) == true
         }
         for index in updated.cameras.indices where updated.cameras[index].assignedRecorderID.map(recorderIDs.contains) == true {
             updated.cameras[index].assignedRecorderID = nil

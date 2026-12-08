@@ -8,16 +8,19 @@ nonisolated enum CableType: String, Codable, CaseIterable, Sendable {
     case fiber = "Fiber"
 }
 
-/// A cable routed from a recorder to a camera.
+/// A cable on the plan, usually from a recorder to a camera.
 ///
-/// `waypoints` is the full 2D route in meters, from the recorder endpoint through any
-/// bends to the camera endpoint. Use `ProjectModel.snapCableEndpoints()` after moving nodes.
+/// `waypoints` is the full 2D route in meters. When a recorder is attached it's the first
+/// point and an attached camera is the last; either end can also be left open (a cable drawn
+/// freehand). Use `ProjectModel.snapCableEndpoints()` after moving nodes.
 nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
     static let metersToFeet = 3.280_84
 
     var id: UUID = UUID()
-    var recorderID: UUID
-    var cameraID: UUID
+    /// Recorder at the start of the route, if one is attached.
+    var recorderID: UUID?
+    /// Camera at the end of the route, if one is attached.
+    var cameraID: UUID?
     var waypoints: [CGPoint] = []
     var cableType: CableType = .cat6
     /// Total vertical rise/drop along the route (e.g. up a wall to a 3 m camera mount).
@@ -46,13 +49,13 @@ nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
 }
 
 extension CableRun {
-    /// Tolerant decoding: the endpoints are required; everything else falls back to defaults.
+    /// Tolerant decoding: keys added in later versions fall back to their defaults.
     nonisolated init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             id: try c.decode(.id, default: UUID()),
-            recorderID: try c.decode(UUID.self, forKey: .recorderID),
-            cameraID: try c.decode(UUID.self, forKey: .cameraID),
+            recorderID: try c.decodeIfPresent(UUID.self, forKey: .recorderID),
+            cameraID: try c.decodeIfPresent(UUID.self, forKey: .cameraID),
             waypoints: try c.decode(.waypoints, default: []),
             cableType: try c.decode(.cableType, default: .cat6),
             verticalRunMeters: try c.decode(.verticalRunMeters, default: 0),

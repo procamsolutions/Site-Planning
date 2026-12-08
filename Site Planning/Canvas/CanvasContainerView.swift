@@ -25,6 +25,12 @@ struct CanvasContainerView: View {
         .focusable()
         .focusEffectDisabled()
         .onExitCommand { store.cancelInProgressDrawing() }
+        // Return ends a cable being drawn at its last point.
+        .onKeyPress(.return) {
+            guard store.isRoutingCable else { return .ignored }
+            store.finishOpenCable()
+            return .handled
+        }
         .onDeleteCommand { store.deleteSelection() }
     }
 

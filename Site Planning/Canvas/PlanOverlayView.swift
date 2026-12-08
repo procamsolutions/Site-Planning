@@ -274,6 +274,8 @@ private struct CableView: View {
             }
             .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round, lineJoin: .round)))
             .onTapGesture { store.handleItemClick(.cable(run.id)) }
+            // While routing, clicks over an existing cable go to the canvas (start or bend there).
+            .allowsHitTesting(store.tool != .cable)
 
             if isSelected, let midpoint = RouteGeometry.midpoint(of: run.waypoints), let tagPoint = projection.toView(midpoint) {
                 CableLengthTag(run: run)

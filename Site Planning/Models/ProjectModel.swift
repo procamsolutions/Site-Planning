@@ -129,8 +129,8 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 
     // MARK: Lookups
 
-    func camera(id: UUID) -> CameraNode? { cameras.first { $0.id == id } }
-    func recorder(id: UUID) -> RecorderNode? { recorders.first { $0.id == id } }
+    func camera(id: UUID?) -> CameraNode? { id.flatMap { id in cameras.first { $0.id == id } } }
+    func recorder(id: UUID?) -> RecorderNode? { id.flatMap { id in recorders.first { $0.id == id } } }
 
     func activeCameraCount(for recorder: RecorderNode) -> Int {
         recorder.activeCameraCount(in: cameras)
@@ -161,19 +161,22 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     // MARK: Cable maintenance
 
     /// Keeps each cable's first/last waypoint attached to its recorder/camera after nodes move.
+    /// Open (unattached) ends stay where they were drawn.
     mutating func snapCableEndpoints() {
         for index in cableRuns.indices {
             let run = cableRuns[index]
-            guard let start = recorder(id: run.recorderID)?.position,
-                  let end = camera(id: run.cameraID)?.position else { continue }
+            let start = recorder(id: run.recorderID)?.position
+            let end = camera(id: run.cameraID)?.position
+            guard start != nil || end != nil else { continue }
             var points = run.waypoints
             if points.count < 2 {
+                guard let start, let end else { continue }
                 points = [start, end]
             } else {
-                points[0] = start
-                points[points.count - 1] = end
+                if let start { points[0] = start }
+                if let end { points[points.count - 1] = end }
             }
-            cableRuns[index].waypoints = points
+            if points != run.waypoints { cableRuns[index].waypoints = points }
         }
     }
 }

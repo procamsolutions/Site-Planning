@@ -6,6 +6,67 @@ nonisolated enum RecorderType: String, Codable, CaseIterable, Sendable {
     case dvr = "DVR"
 }
 
+nonisolated enum RackDeviceKind: String, Codable, CaseIterable, Sendable {
+    case networkSwitch = "Network Switch"
+    case patchPanel = "Patch Panel"
+}
+
+/// What one port of a switch or patch panel is connected to.
+nonisolated struct RackPort: Codable, Hashable, Sendable {
+    /// Free-text documentation, e.g. "Cam 3 – Loading Bay" or "Uplink to NVR".
+    var connection: String = ""
+    /// The camera on this port, if it's one of the project's cameras.
+    var cameraID: UUID?
+}
+
+/// A network switch or patch panel in the recorder's rack, documented port by port.
+nonisolated struct RackDevice: Identifiable, Codable, Hashable, Sendable {
+    static let portCountRange = 1...96
+
+    var id: UUID = UUID()
+    var kind: RackDeviceKind
+    var name: String
+    var model: String = ""
+    /// Power over Ethernet (switches only).
+    var isPoE: Bool = false
+    var ports: [RackPort]
+
+    init(kind: RackDeviceKind, name: String, portCount: Int) {
+        self.kind = kind
+        self.name = name
+        self.isPoE = kind == .networkSwitch
+        self.ports = Array(repeating: RackPort(), count: min(max(portCount, Self.portCountRange.lowerBound), Self.portCountRange.upperBound))
+    }
+
+    /// Changing the count keeps existing ports' documentation and adds or drops ports at the end.
+    var portCount: Int {
+        get { ports.count }
+        set {
+            let count = min(max(newValue, Self.portCountRange.lowerBound), Self.portCountRange.upperBound)
+            if count < ports.count {
+                ports.removeLast(ports.count - count)
+            } else {
+                ports += Array(repeating: RackPort(), count: count - ports.count)
+            }
+        }
+    }
+
+    var usedPortCount: Int { ports.count { !$0.connection.isEmpty || $0.cameraID != nil } }
+}
+
+extension RackDevice {
+    /// Tolerant decoding: keys added in later versions fall back to their defaults.
+    nonisolated init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(.kind, default: .networkSwitch)
+        id = try c.decode(.id, default: UUID())
+        name = try c.decode(.name, default: kind.rawValue)
+        model = try c.decode(.model, default: "")
+        isPoE = try c.decode(.isPoE, default: false)
+        ports = try c.decode(.ports, default: [])
+    }
+}
+
 /// A network (NVR) or digital (DVR) video recorder.
 nonisolated struct RecorderNode: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
@@ -19,6 +80,8 @@ nonisolated struct RecorderNode: Identifiable, Codable, Hashable, Sendable {
     var storageCapacityTB: Double = 4
     /// Floor this belongs to; `nil` only in files from before floors existed.
     var floorID: UUID?
+    /// Network switches and patch panels in this recorder's rack.
+    var rackDevices: [RackDevice] = []
 
     static let channelPresets = [4, 8, 16, 32, 64, 128]
 
@@ -51,7 +114,8 @@ extension RecorderNode {
             modelNumber: try c.decode(.modelNumber, default: ""),
             totalChannels: try c.decode(.totalChannels, default: 8),
             storageCapacityTB: try c.decode(.storageCapacityTB, default: 4),
-            floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID)
+            floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID),
+            rackDevices: try c.decode(.rackDevices, default: [])
         )
     }
 }

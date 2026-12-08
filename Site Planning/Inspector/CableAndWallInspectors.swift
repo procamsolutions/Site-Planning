@@ -7,8 +7,8 @@ struct CableInspector: View {
     var body: some View {
         Form {
             Section("Route") {
-                LabeledContent("From", value: store.project.recorder(id: cable.recorderID)?.name ?? "Missing recorder")
-                LabeledContent("To", value: store.project.camera(id: cable.cameraID)?.name ?? "Missing camera")
+                LabeledContent("From", value: endName(store.project.recorder(id: cable.recorderID)?.name, id: cable.recorderID, missing: "Missing recorder"))
+                LabeledContent("To", value: endName(store.project.camera(id: cable.cameraID)?.name, id: cable.cameraID, missing: "Missing camera"))
                 Picker("Cable Type", selection: $cable.cableType) {
                     ForEach(CableType.allCases, id: \.self) { type in
                         Label(type.rawValue, systemImage: "circle.fill")
@@ -44,6 +44,12 @@ struct CableInspector: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// A device's name, "Open end" for a freehand end, or `missing` if the device was deleted.
+    private func endName(_ name: String?, id: UUID?, missing: String) -> String {
+        guard id != nil else { return "Open end" }
+        return name ?? missing
     }
 }
 

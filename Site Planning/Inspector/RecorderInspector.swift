@@ -99,6 +99,8 @@ struct RecorderInspector: View {
                 }
             }
 
+            RackEquipmentSection(recorder: $recorder, store: store)
+
             DevicePhotosSection(subject: .recorder(recorder.id), store: store)
 
             Section {

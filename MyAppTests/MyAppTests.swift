@@ -356,6 +356,100 @@ struct CameraMountAndRotationTests {
     }
 }
 
+@Suite("Freehand cables and rack equipment")
+@MainActor
+struct FreehandCableAndRackTests {
+    private func store() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Clicking open plan starts a cable; Return (or clicking the last point) ends it there")
+    func openCable() throws {
+        let store = store()
+        store.tool = .cable
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0), joinRadius: 0.3)
+        #expect(store.isRoutingCable)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 4), joinRadius: 0.3)
+        store.finishOpenCable()
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.recorderID == nil && run.cameraID == nil)
+        #expect(run.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 5, y: 4)])
+        #expect(run.floorID == store.currentFloorID)
+
+        // Double-clicking the last point also ends it.
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 10), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 12, y: 10), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 12.1, y: 10), joinRadius: 0.3)
+        #expect(store.project.cableRuns.count == 2)
+        #expect(!store.isRoutingCable)
+    }
+
+    @Test("A freehand cable attaches to the device it ends on, oriented recorder → camera")
+    func freehandToDevices() throws {
+        let store = store()
+        store.addRecorder(at: CGPoint(x: 0, y: 0))
+        store.addCamera(at: CGPoint(x: 10, y: 0))
+        let recorderID = try #require(store.project.recorders.first?.id)
+        let cameraID = try #require(store.project.cameras.first?.id)
+        store.tool = .cable
+
+        // Open start → camera.
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        store.handleItemClick(.camera(cameraID))
+        let toCamera = try #require(store.project.cableRuns.last)
+        #expect(toCamera.recorderID == nil && toCamera.cameraID == cameraID)
+        #expect(toCamera.waypoints == [CGPoint(x: 5, y: 5), CGPoint(x: 10, y: 0)])
+
+        // Open start → recorder: the recorder becomes the first point.
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 3))
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 1))
+        store.handleItemClick(.recorder(recorderID))
+        let toRecorder = try #require(store.project.cableRuns.last)
+        #expect(toRecorder.recorderID == recorderID && toRecorder.cameraID == nil)
+        #expect(toRecorder.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 3, y: 1), CGPoint(x: 3, y: 3)])
+
+        // Camera → open end: the open end comes first, the camera last.
+        store.handleItemClick(.camera(cameraID))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 6))
+        store.finishOpenCable()
+        let fromCamera = try #require(store.project.cableRuns.last)
+        #expect(fromCamera.cameraID == cameraID && fromCamera.recorderID == nil)
+        #expect(fromCamera.waypoints == [CGPoint(x: 10, y: 6), CGPoint(x: 10, y: 0)])
+        // Still one home run per camera.
+        #expect(store.project.cableRuns.count { $0.cameraID == cameraID } == 1)
+
+        // Moving the camera drags only its attached end.
+        store.move(.camera(cameraID), to: CGPoint(x: 11, y: 1))
+        #expect(store.project.cableRuns.last?.waypoints == [CGPoint(x: 10, y: 6), CGPoint(x: 11, y: 1)])
+    }
+
+    @Test("Rack devices keep port documentation when resized and save with the project")
+    func rackDevices() throws {
+        var device = RackDevice(kind: .networkSwitch, name: "Switch 1", portCount: 8)
+        #expect(device.isPoE && device.portCount == 8)
+        device.ports[0] = RackPort(connection: "Uplink to NVR")
+        device.ports[5] = RackPort(connection: "Cam 3", cameraID: UUID())
+        device.portCount = 6
+        #expect(device.ports[5].connection == "Cam 3" && device.usedPortCount == 2)
+        device.portCount = 4
+        #expect(device.usedPortCount == 1)
+        device.portCount = 500
+        #expect(device.portCount == RackDevice.portCountRange.upperBound)
+
+        var recorder = RecorderNode(name: "NVR", position: .zero)
+        recorder.rackDevices = [device, RackDevice(kind: .patchPanel, name: "Panel A", portCount: 24)]
+        var project = ProjectModel()
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.recorders[0].rackDevices == recorder.rackDevices)
+        #expect(reopened.recorders[0].rackDevices[1].isPoE == false)
+    }
+}
+
 @Suite("Satellite wall placement")
 @MainActor
 struct SatelliteWallTests {
