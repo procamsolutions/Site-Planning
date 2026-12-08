@@ -203,8 +203,8 @@ private struct CableView: View {
     /// start a new run from.
     @ViewBuilder
     private func bendHandles(isSelected: Bool) -> some View {
-        let isJunctionMode = store.tool == .cable && !store.isRoutingCable
-        if run.waypoints.count > 2, (isSelected && store.tool == .select) || isJunctionMode {
+        let isJunctionMode = store.tool == .cable && !store.isRoutingCable && !store.isPlanLocked
+        if run.waypoints.count > 2, (isSelected && store.tool == .select && !store.isPlanLocked) || isJunctionMode {
             ForEach(1..<(run.waypoints.count - 1), id: \.self) { index in
                 if let point = projection.toView(run.waypoints[index]) {
                     if isJunctionMode {
@@ -406,7 +406,7 @@ private struct CameraNodeView: View {
         if let center = projection.toView(camera.position) {
             let isSelected = store.selection == .camera(camera.id)
 
-            if isSelected, store.tool == .select, let handle = handlePoint(from: center) {
+            if isSelected, store.tool == .select, !store.isPlanLocked, let handle = handlePoint(from: center) {
                 Path { path in
                     path.move(to: center)
                     path.addLine(to: handle)
@@ -473,7 +473,7 @@ private struct ItemInteraction: ViewModifier {
                         store.move(item, to: meters)
                     }
                 },
-                isEnabled: store.tool == .select
+                isEnabled: store.tool == .select && !store.isPlanLocked
             )
     }
 }

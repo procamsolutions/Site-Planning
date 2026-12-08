@@ -859,6 +859,31 @@ struct DrawingAndRoutingTests {
         return (store, recorder, camera)
     }
 
+    @Test("A locked building can't be moved, edited or deleted")
+    func lockedBuilding() {
+        let (store, recorder, camera) = makeStore()
+        store.tool = .wall
+        store.handleCanvasClick(at: .zero)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0))
+        store.isBuildingLocked = true
+        #expect(store.pendingWallStart == nil)
+        let before = store.project
+
+        store.handleCanvasClick(at: CGPoint(x: 9, y: 9))
+        store.handleCanvasClick(at: CGPoint(x: 9, y: 20))
+        store.move(.camera(camera.id), to: CGPoint(x: 1, y: 1))
+        store.aimCamera(camera.id, toward: CGPoint(x: 0, y: 50))
+        store.selection = .recorder(recorder.id)
+        store.deleteSelection()
+        store.mapVisibleRegion = MapRegion(centerLatitude: 41, centerLongitude: -74, latitudeDelta: 0.01, longitudeDelta: 0.01)
+        store.reanchorMapOrigin()
+        #expect(store.project == before)
+
+        store.isBuildingLocked = false
+        store.move(.camera(camera.id), to: CGPoint(x: 1, y: 1))
+        #expect(store.project.camera(id: camera.id)?.position == CGPoint(x: 1, y: 1))
+    }
+
     @Test("Walls go at any angle by default; ⇧ snaps to 45°")
     func freeAngleWalls() {
         let (store, _, _) = makeStore()

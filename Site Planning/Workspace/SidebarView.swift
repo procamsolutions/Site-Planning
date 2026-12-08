@@ -63,15 +63,10 @@ private struct ProjectSetupControls: View {
                     store.isImporterPresented = true
                 }
             case .map:
-                Toggle("Lock Map & Calibrate", isOn: Binding(
-                    get: { store.isMapLocked },
-                    set: { $0 ? store.lockMap() : store.unlockMap() }
-                ))
-                .disabled(store.mapVisibleRegion == nil)
                 Button("Re-anchor Plan to Map Center", systemImage: "scope") {
                     store.reanchorMapOrigin()
                 }
-                .disabled(store.isMapLocked || store.mapVisibleRegion == nil)
+                .disabled(store.isMapLocked || store.isBuildingLocked || store.mapVisibleRegion == nil)
                 .help("Moves the plan's 0,0 m origin to the center of the visible map")
             }
         }

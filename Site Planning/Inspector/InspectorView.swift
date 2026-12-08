@@ -89,6 +89,7 @@ struct DeleteSelectionButton: View {
         Button(title, systemImage: "trash", role: .destructive) {
             store.deleteSelection()
         }
+        .disabled(store.isPlanLocked)
     }
 }
 

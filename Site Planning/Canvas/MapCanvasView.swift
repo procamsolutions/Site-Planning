@@ -48,6 +48,9 @@ struct MapCanvasView: View {
             )
 
             PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
+                // With only the building locked, drags pass through to the map, even ones that
+                // start on a wall or camera.
+                .allowsHitTesting(store.isMapLocked || !store.isBuildingLocked)
         }
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -77,15 +80,7 @@ struct MapCanvasView: View {
                 .labelsHidden()
                 .fixedSize()
 
-                Toggle(isOn: lockBinding) {
-                    Label(
-                        store.isMapLocked ? "Map Locked" : "Lock Map & Calibrate",
-                        systemImage: store.isMapLocked ? "lock.fill" : "lock.open"
-                    )
-                }
-                .toggleStyle(.button)
-                .disabled(store.mapVisibleRegion == nil)
-                .help("Freeze pan and zoom so items can be placed at true scale")
+                lockMenu
             }
 
             if !results.isEmpty {
@@ -156,13 +151,43 @@ struct MapCanvasView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var lockBinding: Binding<Bool> {
-        Binding(
-            get: { store.isMapLocked },
-            set: { locked in
-                if locked { store.lockMap() } else { store.unlockMap() }
+    /// One lock button for both layers: the map (pan and zoom) and the traced building.
+    private var lockMenu: some View {
+        Menu {
+            Toggle("Lock Map & Calibrate", isOn: Binding(
+                get: { store.isMapLocked },
+                set: { $0 ? store.lockMap() : store.unlockMap() }
+            ))
+            .disabled(store.mapVisibleRegion == nil)
+            Toggle("Lock Building", isOn: Binding(
+                get: { store.isBuildingLocked },
+                set: { store.isBuildingLocked = $0 }
+            ))
+            Divider()
+            Button("Lock Both") {
+                store.lockMap()
+                store.isBuildingLocked = true
             }
-        )
+            .disabled(store.mapVisibleRegion == nil)
+            Button("Unlock Both") {
+                store.unlockMap()
+                store.isBuildingLocked = false
+            }
+        } label: {
+            Label(lockTitle, systemImage: store.isMapLocked || store.isBuildingLocked ? "lock.fill" : "lock.open")
+                .labelStyle(.titleAndIcon)
+        }
+        .fixedSize()
+        .help("Lock the map to place items at scale. Lock the building so nothing on it can move.")
+    }
+
+    private var lockTitle: String {
+        switch (store.isMapLocked, store.isBuildingLocked) {
+        case (true, true): "Both Locked"
+        case (true, false): "Map Locked"
+        case (false, true): "Building Locked"
+        case (false, false): "Unlocked"
+        }
     }
 
     // MARK: Search

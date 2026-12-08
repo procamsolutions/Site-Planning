@@ -131,6 +131,10 @@ final class ProjectStore {
 
     // MARK: Map state
     var isMapLocked = false
+    /// Protects the traced building and everything placed on it from being moved or edited.
+    var isBuildingLocked = false {
+        didSet { if isBuildingLocked { cancelInProgressDrawing() } }
+    }
     /// Most recent settled map region, reported by the map canvas.
     var mapVisibleRegion: MapRegion?
 
@@ -171,11 +175,15 @@ final class ProjectStore {
 
     /// Placement needs a stable meter grid: a loaded floor plan, or a locked map.
     var canPlaceItems: Bool {
-        switch project.canvasMode {
+        guard !isPlanLocked else { return false }
+        return switch project.canvasMode {
         case .floorPlan: floorPlanImage != nil
         case .map: isMapLocked && project.mapOrigin != nil
         }
     }
+
+    /// The building lock only applies on the satellite map, where its control lives.
+    var isPlanLocked: Bool { project.canvasMode == .map && isBuildingLocked }
 
     var referenceLengthMeters: Double? {
         guard let start = referenceStart, let end = referenceEnd else { return nil }
@@ -187,6 +195,9 @@ final class ProjectStore {
     }
 
     var statusHint: String {
+        if isPlanLocked && tool != .reference {
+            return tool == .select ? "Building locked · nothing can be moved" : "Unlock the building to add or edit items."
+        }
         if project.canvasMode == .map && !isMapLocked && tool != .select {
             return "Lock the map to place items at scale."
         }
@@ -304,7 +315,7 @@ final class ProjectStore {
 
     /// Handles a click on an existing item. The cable tool uses items as endpoints.
     func handleItemClick(_ item: CanvasSelection) {
-        if tool == .cable {
+        if tool == .cable && !isPlanLocked {
             handleCableEndpointClick(item)
             return
         }
@@ -343,7 +354,7 @@ final class ProjectStore {
     /// back to that run's recorder (each camera still gets its own home-run cable), so its
     /// length includes the shared section.
     func startCableFromJunction(cableID: UUID, waypointIndex: Int) {
-        guard tool == .cable,
+        guard tool == .cable, !isPlanLocked,
               let run = project.cableRuns.first(where: { $0.id == cableID }),
               run.waypoints.indices.contains(waypointIndex) else { return }
         pendingCableStart = .recorder(run.recorderID)
@@ -352,7 +363,7 @@ final class ProjectStore {
 
     /// Points a camera toward `target` (meters). `snapDegrees` rounds the yaw, e.g. 15° with ⇧.
     func aimCamera(_ cameraID: UUID, toward target: CGPoint, snapDegrees: Double? = nil) {
-        guard let index = project.cameras.firstIndex(where: { $0.id == cameraID }) else { return }
+        guard !isPlanLocked, let index = project.cameras.firstIndex(where: { $0.id == cameraID }) else { return }
         let position = project.cameras[index].position
         guard target != position else { return }
         var degrees = atan2(Double(target.y - position.y), Double(target.x - position.x)) * 180 / .pi
@@ -387,6 +398,7 @@ final class ProjectStore {
     }
 
     func move(_ item: CanvasSelection, to point: CGPoint) {
+        guard !isPlanLocked else { return }
         switch item {
         case .camera(let id):
             guard let index = project.cameras.firstIndex(where: { $0.id == id }) else { return }
@@ -401,13 +413,14 @@ final class ProjectStore {
     }
 
     func moveCableWaypoint(cableID: UUID, index: Int, to point: CGPoint) {
-        guard let cableIndex = project.cableRuns.firstIndex(where: { $0.id == cableID }),
+        guard !isPlanLocked,
+              let cableIndex = project.cableRuns.firstIndex(where: { $0.id == cableID }),
               project.cableRuns[cableIndex].waypoints.indices.contains(index) else { return }
         project.cableRuns[cableIndex].waypoints[index] = point
     }
 
     func deleteSelection() {
-        guard let selection else { return }
+        guard !isPlanLocked, let selection else { return }
         switch selection {
         case .camera(let id):
             project.cameras.removeAll { $0.id == id }
@@ -494,7 +507,8 @@ final class ProjectStore {
 
     /// Moves the meter grid origin to the center of the visible map.
     func reanchorMapOrigin() {
-        guard let region = mapVisibleRegion else { return }
+        // Re-anchoring shifts the whole traced plan; the first anchor has nothing to shift.
+        guard !isPlanLocked || project.mapOrigin == nil, let region = mapVisibleRegion else { return }
         project.mapOrigin = GeoCoordinate(latitude: region.centerLatitude, longitude: region.centerLongitude)
     }
 
