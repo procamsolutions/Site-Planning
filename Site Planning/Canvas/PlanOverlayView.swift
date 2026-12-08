@@ -78,6 +78,10 @@ struct PlanOverlayView: View {
                 CameraNodeView(store: store, camera: camera, projection: projection, canvasSize: canvasSize)
             }
 
+            if store.tool == .cable {
+                OtherFloorEndpoints(store: store, projection: projection)
+            }
+
             ForEach(plan.photos) { photo in
                 if let position = photo.position, let point = projection.toView(position) {
                     PhotoPinMarker(isSelected: store.selection == .photo(photo.id), caption: photo.caption)
@@ -143,6 +147,50 @@ private struct CoverageLayer: View {
             path.addLines(projected)
             path.closeSubpath()
         }
+    }
+}
+
+// MARK: - Other floors
+
+/// While routing a cable, devices on other floors appear faded, labeled with their floor, and
+/// can be clicked as the cable's other end.
+private struct OtherFloorEndpoints: View {
+    var store: ProjectStore
+    let projection: CanvasProjection
+
+    var body: some View {
+        let devices = store.otherFloorsDevices
+        ForEach(devices.recorders) { recorder in
+            if let point = projection.toView(recorder.position) {
+                RecorderMarker(recorder: recorder, activeCount: store.project.activeCameraCount(for: recorder), isSelected: false, showsBadge: false)
+                    .opacity(0.5)
+                    .overlay(alignment: .top) { floorTag(recorder.floorID).offset(y: 22) }
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.handleItemClick(.recorder(recorder.id)) }
+                    .help("\(recorder.name) on \(store.floorLabel(for: recorder.floorID) ?? "another floor")")
+                    .position(point)
+            }
+        }
+        ForEach(devices.cameras) { camera in
+            if let point = projection.toView(camera.position) {
+                CameraMarker(camera: camera, isSelected: false, showsCallout: false)
+                    .opacity(0.5)
+                    .overlay(alignment: .top) { floorTag(camera.floorID).offset(y: 18) }
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.handleItemClick(.camera(camera.id)) }
+                    .help("\(camera.name) on \(store.floorLabel(for: camera.floorID) ?? "another floor")")
+                    .position(point)
+            }
+        }
+    }
+
+    private func floorTag(_ floorID: UUID?) -> some View {
+        Text(store.floorLabel(for: floorID) ?? "")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(.regularMaterial, in: Capsule())
+            .fixedSize()
     }
 }
 

@@ -317,6 +317,38 @@ struct SatelliteWallTests {
         #expect(store.pendingWallStart == nil)
     }
 
+    @Test("Picking an editing tool on an unlocked satellite map locks it")
+    func editingToolLocksMap() {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        #expect(!store.isMapLocked)
+        store.tool = .select
+        #expect(!store.isMapLocked)
+        store.tool = .cable
+        #expect(store.isMapLocked && store.canPlaceItems)
+    }
+
+    @Test("A camera can be wired to a recorder on another floor")
+    func crossFloorCable() throws {
+        let store = lockedMapStore()
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 2))
+        let cameraID = try #require(store.project.cameras.first?.id)
+
+        store.tool = .cable
+        #expect(store.otherFloorsDevices.recorders.map(\.id) == [recorderID])
+        store.handleItemClick(.camera(cameraID))
+        store.handleItemClick(.recorder(recorderID))
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.recorderID == recorderID && run.cameraID == cameraID)
+        #expect(run.floorID == store.currentFloorID)  // Drawn on the camera's floor.
+        #expect(store.project.camera(id: cameraID)?.assignedRecorderID == recorderID)
+    }
+
     @Test("Walls are not placed while the map is unlocked")
     func unlockedBlocksPlacement() {
         let store = lockedMapStore()

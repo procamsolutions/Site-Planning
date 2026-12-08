@@ -98,7 +98,14 @@ final class ProjectStore {
 
     var selection: CanvasSelection?
     var tool: CanvasTool = .select {
-        didSet { cancelInProgressDrawing() }
+        didSet {
+            cancelInProgressDrawing()
+            // The plan is view-only while the satellite map is unlocked, so picking an editing
+            // tool locks the map at its current view — otherwise its clicks would do nothing.
+            if tool != .select, project.canvasMode == .map, !isMapLocked, mapVisibleRegion != nil {
+                lockMap()
+            }
+        }
     }
 
     /// Last cursor location over the canvas, in meters.
@@ -196,6 +203,16 @@ final class ProjectStore {
 
     /// Only what's on the current floor, for drawing it in 2D and 3D.
     var floorProject: ProjectModel { project.scoped(to: currentFloorID) }
+
+    /// Cameras and recorders on other floors, offered as cable endpoints so a camera upstairs
+    /// can be wired to an NVR in the basement.
+    var otherFloorsDevices: (cameras: [CameraNode], recorders: [RecorderNode]) {
+        let fallback = project.defaultFloorID
+        return (
+            project.cameras.filter { ($0.floorID ?? fallback) != currentFloorID },
+            project.recorders.filter { ($0.floorID ?? fallback) != currentFloorID }
+        )
+    }
 
     /// Walls on the other floors, drawn faintly on the canvas to help line floors up.
     var otherFloorsWalls: [WallSegment] {
