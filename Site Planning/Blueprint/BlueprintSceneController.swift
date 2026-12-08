@@ -204,6 +204,14 @@ final class BlueprintSceneController {
             let level = SCNNode()
             level.simdPosition.y = Float(project.elevationMeters(ofFloor: floor.id))
             buildFloor(project.scoped(to: floor.id), in: project, into: level, isCurrent: isCurrent, options: options, selection: selection)
+            if options.solidFloors {
+                // Outside the faded container, so every level's slab stays fully opaque.
+                let walls = project.scoped(to: floor.id).walls
+                if let slab = slabNode(walls: walls, fallback: isCurrent ? contentBounds : nil) {
+                    slab.simdPosition.y += level.simdPosition.y
+                    contentNode.addChildNode(slab)
+                }
+            }
             if !isCurrent {
                 level.opacity = 0.3
                 // Only the current floor's items can be picked.
@@ -302,6 +310,27 @@ final class BlueprintSceneController {
         node.eulerAngles.x = -.pi / 2
         node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2), height: -0.02)
         node.renderingOrder = -20
+        return node
+    }
+
+    /// An opaque floor slab under a level's walls (padded by 1 m), or under `fallback` when the
+    /// level has no walls. Its top sits just under the level's floor so the grid stays visible.
+    private func slabNode(walls: [WallSegment], fallback: CGRect?) -> SCNNode? {
+        let points = walls.flatMap { [$0.start, $0.end] }
+        var bounds: CGRect
+        if let first = points.first {
+            bounds = points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+            bounds = bounds.insetBy(dx: -1, dy: -1)
+        } else if let fallback {
+            bounds = fallback
+        } else {
+            return nil
+        }
+        let thickness: CGFloat = 0.2
+        let box = SCNBox(width: bounds.width, height: thickness, length: bounds.height, chamferRadius: 0)
+        box.materials = [litMaterial(BlueprintPalette.floor.scaled(by: 1.25))]
+        let node = SCNNode(geometry: box)
+        node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: bounds.midX, y: bounds.midY), height: -0.04 - Double(thickness) / 2)
         return node
     }
 
@@ -536,7 +565,7 @@ final class BlueprintSceneController {
                 node.addChildNode(plate)
             }
         case .ceiling:
-            let top = lens + SIMD3(0, 0.35, 0)
+            let top = lens + SIMD3(0, Float(ProjectStore.ceilingDropRodMeters), 0)
             if let rod = cylinder(from: lens, to: top, radius: 0.02, material: supportMaterial) { node.addChildNode(rod) }
             if let plate = cylinder(from: top, to: top + SIMD3(0, 0.02, 0), radius: 0.08, material: supportMaterial) {
                 node.addChildNode(plate)

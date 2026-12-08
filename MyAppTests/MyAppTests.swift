@@ -450,6 +450,111 @@ struct FreehandCableAndRackTests {
     }
 }
 
+@Suite("Port map import/export, ceiling cameras and solid floors")
+@MainActor
+struct PortMapAndCeilingTests {
+    private func sampleDevices(camera: CameraNode) -> [RackDevice] {
+        var poeSwitch = RackDevice(kind: .networkSwitch, name: "PoE Switch, Rack A", portCount: 4)
+        poeSwitch.model = "16-port \"PoE+\""
+        poeSwitch.ports[0] = RackPort(connection: "Uplink to NVR")
+        poeSwitch.ports[2] = RackPort(connection: "Lobby, east wall", cameraID: camera.id)
+        var panel = RackDevice(kind: .patchPanel, name: "Panel 1", portCount: 3)
+        panel.ports[1] = RackPort(connection: "Office drop 12")
+        return [poeSwitch, panel]
+    }
+
+    @Test("Port-map CSV round-trips devices, ports, quotes/commas and camera links")
+    func csvRoundTrip() throws {
+        let camera = CameraNode(name: "Cam 3", position: .zero)
+        let devices = sampleDevices(camera: camera)
+        let csv = PortMapDocument.csv(for: devices, cameras: [camera])
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [camera])
+        #expect(imported.count == 2)
+        #expect(imported[0].kind == .networkSwitch && imported[0].name == "PoE Switch, Rack A")
+        #expect(imported[0].model == devices[0].model && imported[0].isPoE)
+        #expect(imported[0].ports == devices[0].ports)
+        #expect(imported[1].kind == .patchPanel && imported[1].ports == devices[1].ports)
+    }
+
+    @Test("Hand-made CSV with only the key columns imports; bad files explain why")
+    func handMadeCSV() throws {
+        let text = "Device Type,Device Name,Port,Connected To\nSwitch,Core,1,Firewall\nSwitch,Core,8,AP-2\n"
+        let devices = try PortMapDocument.devices(fromCSV: text, cameras: [])
+        #expect(devices.count == 1 && devices[0].portCount == 8)
+        #expect(devices[0].ports[7].connection == "AP-2")
+        #expect(throws: PortMapDocument.ImportError.self) { try PortMapDocument.devices(fromCSV: "a,b\n1,2", cameras: []) }
+    }
+
+    @Test("Exported PDFs import back; other PDFs are refused with a clear error")
+    func pdfRoundTrip() throws {
+        let camera = CameraNode(name: "Cam 3", position: .zero)
+        let devices = sampleDevices(camera: camera)
+        let pdf = PortMapDocument.pdf(for: devices, recorderName: "Main NVR", projectName: "Test Site", cameras: [camera])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("portmap-test.pdf")
+        try pdf.write(to: url)
+        let imported = try PortMapDocument.devices(fromFileAt: url, cameras: [camera])
+        #expect(imported.map(\.name) == devices.map(\.name))
+        #expect(imported[0].ports == devices[0].ports)
+
+        let foreign = FileManager.default.temporaryDirectory.appendingPathComponent("foreign-test.pdf")
+        try SiteReport.makePDF(project: ProjectModel(), options: SiteReportOptions(title: "Other"), underlay: nil).write(to: foreign)
+        #expect(throws: PortMapDocument.ImportError.self) { try PortMapDocument.devices(fromFileAt: foreign, cameras: []) }
+    }
+
+    @Test("Importing replaces same-named devices and keeps the rest")
+    func mergeImport() {
+        let existing = [RackDevice(kind: .networkSwitch, name: "Core", portCount: 8), RackDevice(kind: .patchPanel, name: "Panel 1", portCount: 24)]
+        var replacement = RackDevice(kind: .networkSwitch, name: "Core", portCount: 24)
+        replacement.ports[0] = RackPort(connection: "Firewall")
+        let merged = PortMapDocument.merge([replacement, RackDevice(kind: .patchPanel, name: "Panel 2", portCount: 12)], into: existing)
+        #expect(merged.map(\.name) == ["Core", "Panel 1", "Panel 2"])
+        #expect(merged[0].portCount == 24 && merged[0].id == existing[0].id)
+    }
+
+    @Test("Ceiling placement hangs a dome from the floor's ceiling and never snaps to walls")
+    func ceilingPlacement() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.newCameraMount = .ceiling
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.3), joinRadius: 0.6)
+        let camera = try #require(store.project.cameras.first)
+        #expect(camera.mount == .ceiling && camera.bodyStyle == .dome)
+        #expect(camera.position == CGPoint(x: 4, y: 0.3))
+        #expect(abs(camera.mountingHeightMeters - (2.8 - ProjectStore.ceilingDropRodMeters)) < 0.0001)
+        store.move(.camera(camera.id), to: CGPoint(x: 5, y: 0.2), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].position == CGPoint(x: 5, y: 0.2) && store.project.cameras[0].mount == .ceiling)
+    }
+
+    @Test("Solid Floors adds an opaque slab under every level")
+    func solidFloors() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.addFloor(below: false)
+        let controller = BlueprintSceneController()
+        func slabCount(solid: Bool) -> Int {
+            var options = BlueprintOptions()
+            options.solidFloors = solid
+            controller.update(project: store.project, currentFloorID: store.currentFloorID, options: options, underlay: nil, selection: nil)
+            var count = 0
+            controller.scene.rootNode.enumerateHierarchy { node, _ in
+                if let box = node.geometry as? SCNBox, abs(box.height - 0.2) < 0.0001 { count += 1 }
+            }
+            return count
+        }
+        #expect(slabCount(solid: false) == 0)
+        #expect(slabCount(solid: true) == 2)
+    }
+}
+
 @Suite("Satellite wall placement")
 @MainActor
 struct SatelliteWallTests {

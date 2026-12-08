@@ -13,6 +13,8 @@ nonisolated struct BlueprintOptions: Hashable, Sendable {
     /// Opacity of the floor plan image or satellite snapshot under the grid (0…1).
     var underlayOpacity: Double = 0.45
     var isometric = false
+    /// Draw an opaque slab under every floor, separating the levels, instead of seeing through them.
+    var solidFloors = false
 }
 
 /// Pure 3D math for the blueprint scene.

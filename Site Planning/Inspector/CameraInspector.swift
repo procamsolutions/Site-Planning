@@ -88,7 +88,14 @@ struct CameraInspector: View {
                 ForEach(CameraBodyStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            Picker("Mount", selection: $camera.mount) {
+            Picker("Mount", selection: Binding(
+                get: { camera.mount },
+                set: { mount in
+                    camera.mount = mount
+                    // A ceiling mount hangs from the ceiling, so move the camera up to it.
+                    if mount == .ceiling { camera.mountingHeightMeters = store.ceilingMountHeight(onFloor: camera.floorID) }
+                }
+            )) {
                 ForEach(CameraMount.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)

@@ -165,6 +165,8 @@ struct BlueprintPane: View {
             Toggle("Range Rings", systemImage: "circle.dashed", isOn: $store.blueprintOptions.showRangeRings)
             Toggle("Frustums", systemImage: "pyramid", isOn: $store.blueprintOptions.showFrustums)
                 .help("Show each camera's 3D view pyramid")
+            Toggle("Solid Floors", systemImage: "square.stack.3d.up.fill", isOn: $store.blueprintOptions.solidFloors)
+                .help("Draw a solid slab under each floor to separate the levels; off lets you see through them")
             Divider().frame(height: 16)
             Picker("Projection", selection: $store.blueprintOptions.isometric) {
                 Text("Perspective").tag(false)

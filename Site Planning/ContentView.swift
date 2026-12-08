@@ -70,6 +70,15 @@ struct ContentView: View {
                     }
                 }
             }
+            if store.tool == .camera {
+                ToolbarItem(placement: .principal) {
+                    Picker("Mount", selection: $store.newCameraMount) {
+                        ForEach(NewCameraMount.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Auto: on a wall when placed near one, otherwise on a pole · Ceiling: hangs from the ceiling")
+                }
+            }
             if store.tool == .cable {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {

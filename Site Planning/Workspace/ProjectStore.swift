@@ -48,6 +48,16 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// How the Add Camera tool mounts new cameras.
+enum NewCameraMount: String, CaseIterable, Identifiable {
+    /// On a wall when placed near one, otherwise on a pole.
+    case auto = "Auto"
+    case ceiling = "Ceiling"
+    case pole = "Pole"
+
+    var id: Self { self }
+}
+
 /// Where a cable being routed started.
 enum CableEndpoint: Hashable {
     case recorder(UUID)
@@ -125,6 +135,8 @@ final class ProjectStore {
     /// Cable type and color for new runs drawn with Route Cable (`nil` color = type's color).
     var newCableType: CableType = .cat6
     var newCableColor: PlanColor?
+    /// Mount for cameras placed with Add Camera.
+    var newCameraMount: NewCameraMount = .auto
 
     // MARK: 3D blueprint
     var viewMode: WorkspaceViewMode = .plan
@@ -259,7 +271,10 @@ final class ProjectStore {
         }
         switch tool {
         case .select: return "Click to select · drag to move · drag the handle to rotate"
-        case .camera: return "Click to place a camera · near a wall it mounts on the wall (⌥ to place freely)"
+        case .camera:
+            return newCameraMount == .ceiling
+                ? "Click to place a ceiling camera"
+                : "Click to place a camera · near a wall it mounts on the wall (⌥ to place freely)"
         case .recorder: return "Click to place a DVR/NVR"
         case .wall:
             return pendingWallStart == nil
@@ -468,7 +483,15 @@ final class ProjectStore {
     func addCamera(at point: CGPoint, wallSnapRadius: Double = 0) {
         var camera = CameraNode(name: "Camera \(project.cameras.count + 1)", position: point)
         camera.floorID = currentFloorID
-        if let mount = wallMount(near: point, radius: wallSnapRadius) {
+        switch newCameraMount {
+        case .ceiling:
+            camera.mount = .ceiling
+            camera.bodyStyle = .dome
+            camera.mountingHeightMeters = ceilingMountHeight(onFloor: currentFloorID)
+        case .pole, .auto:
+            break
+        }
+        if newCameraMount == .auto, let mount = wallMount(near: point, radius: wallSnapRadius) {
             camera.position = mount.position
             camera.mount = .wall
             camera.panDegrees = mount.facingDegrees
@@ -511,6 +534,16 @@ final class ProjectStore {
         return best.map { ($0.position, $0.facingDegrees, $0.wallHeight) }
     }
 
+    /// Camera height for a ceiling mount on a floor: its drop rod reaches up to the ceiling, taken
+    /// as the floor's tallest wall (2.8 m when it has none).
+    func ceilingMountHeight(onFloor floorID: UUID?) -> Double {
+        let ceiling = project.scoped(to: floorID).walls.map(\.heightMeters).max() ?? 2.8
+        return max(ceiling - Self.ceilingDropRodMeters, 0.5)
+    }
+
+    /// Length of the drop rod drawn above a ceiling-mounted camera in 3D.
+    static let ceilingDropRodMeters = 0.35
+
     /// A wall-mounted camera must sit below the top of its wall.
     private static func wallMountHeight(_ height: Double, wallHeight: Double) -> Double {
         min(height, max(wallHeight - 0.3, 0.5))
@@ -530,7 +563,8 @@ final class ProjectStore {
         case .camera(let id):
             guard let index = project.cameras.firstIndex(where: { $0.id == id }) else { return }
             var camera = project.cameras[index]
-            if let mount = wallMount(near: point, radius: wallSnapRadius) {
+            // Ceiling cameras move freely; only wall and pole mounts snap to walls.
+            if camera.mount != .ceiling, let mount = wallMount(near: point, radius: wallSnapRadius) {
                 camera.position = mount.position
                 if camera.mount == .pole { camera.mount = .wall }
                 if camera.mount == .wall {

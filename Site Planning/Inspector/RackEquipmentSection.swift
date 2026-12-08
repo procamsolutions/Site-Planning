@@ -1,9 +1,14 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 /// Network switches and patch panels in a recorder's rack, with what's connected to each port.
 struct RackEquipmentSection: View {
     @Binding var recorder: RecorderNode
     var store: ProjectStore
+
+    /// Result of the last import or export, shown under the buttons.
+    @State private var message: (text: String, isError: Bool)?
 
     var body: some View {
         Section {
@@ -15,10 +20,26 @@ struct RackEquipmentSection: View {
                     .help("Add a network switch")
                 Button("Add Patch Panel", systemImage: "rectangle.grid.1x2") { add(.patchPanel, ports: 24) }
             }
+            HStack {
+                Menu("Export", systemImage: "square.and.arrow.up") {
+                    Button("Port Map as CSV…") { exportCSV() }
+                    Button("Port Map as PDF…") { exportPDF() }
+                }
+                .disabled(recorder.rackDevices.isEmpty)
+                .fixedSize()
+                Button("Import…", systemImage: "square.and.arrow.down") { importPortMap() }
+                    .help("Import a port-map CSV, or a PDF exported by this app")
+            }
+            if let message {
+                Text(message.text)
+                    .font(.caption)
+                    .foregroundStyle(message.isError ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } header: {
             Text("Network Equipment")
         } footer: {
-            Text("Document each port of the rack's switches and patch panels.")
+            Text("Document each port of the rack's switches and patch panels. Imported devices replace ones with the same name.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -27,6 +48,55 @@ struct RackEquipmentSection: View {
             RackDeviceSection(device: $device, store: store) {
                 recorder.rackDevices.removeAll { $0.id == device.id }
             }
+        }
+    }
+
+    // MARK: Import & export
+
+    private var fileBaseName: String {
+        "\(recorder.name.isEmpty ? "Recorder" : recorder.name) Port Map"
+            .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+    }
+
+    private func exportCSV() {
+        let csv = PortMapDocument.csv(for: recorder.rackDevices, cameras: store.project.cameras)
+        save(Data(csv.utf8), type: .commaSeparatedText)
+    }
+
+    private func exportPDF() {
+        let pdf = PortMapDocument.pdf(
+            for: recorder.rackDevices, recorderName: recorder.name.isEmpty ? "Recorder" : recorder.name,
+            projectName: store.project.name, cameras: store.project.cameras
+        )
+        save(pdf, type: .pdf)
+    }
+
+    private func save(_ data: Data, type: UTType) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = fileBaseName
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            message = ("Saved \(url.lastPathComponent)", false)
+        } catch {
+            message = (error.localizedDescription, true)
+        }
+    }
+
+    private func importPortMap() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .pdf, .plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let imported = try PortMapDocument.devices(fromFileAt: url, cameras: store.project.cameras)
+            recorder.rackDevices = PortMapDocument.merge(imported, into: recorder.rackDevices)
+            let count = imported.count
+            message = ("Imported \(count) \(count == 1 ? "device" : "devices") from \(url.lastPathComponent)", false)
+        } catch {
+            message = (error.localizedDescription, true)
         }
     }
 
