@@ -130,6 +130,8 @@ final class ProjectStore {
 
     /// Kind of wall the Draw Wall tool creates.
     var newWallKind: WallKind = .fullWall
+    /// Thickness of new walls, in meters.
+    var newWallThickness: Double = 0.15
     /// Color for new walls; `nil` = automatic (dark on floor plans, white on satellite).
     var newWallColor: PlanColor?
     /// Cable type and color for new runs drawn with Route Cable (`nil` color = type's color).
@@ -367,7 +369,10 @@ final class ProjectStore {
         case .wall:
             if let start = pendingWallStart {
                 guard start != point else { return }
-                project.walls.append(WallSegment(start: start, end: point, kind: newWallKind, color: newWallColor, floorID: currentFloorID))
+                project.walls.append(WallSegment(
+                    start: start, end: point, kind: newWallKind,
+                    thicknessMeters: newWallThickness, color: newWallColor, floorID: currentFloorID
+                ))
                 // Chain walls so rooms can be traced with consecutive clicks; closing the shape
                 // back on its first corner ends the chain.
                 if point == wallChainStart {
@@ -805,6 +810,26 @@ final class ProjectStore {
         }
         project = updated
         if currentFloorID == floorID { currentFloorID = project.defaultFloorID }
+    }
+
+    static let wallThicknessRange = 0.02...1.0
+
+    /// Thickness shown in the 3D toolbar: the current floor's walls (if they all match), else the
+    /// thickness used for new walls.
+    var currentFloorWallThickness: Double {
+        let thicknesses = Set(floorProject.walls.map(\.thicknessMeters))
+        return thicknesses.count == 1 ? thicknesses.first! : newWallThickness
+    }
+
+    /// Sets every wall on the current floor, and new walls, to `meters` thick.
+    func setWallThickness(_ meters: Double) {
+        let meters = min(max(meters, Self.wallThicknessRange.lowerBound), Self.wallThicknessRange.upperBound)
+        newWallThickness = meters
+        let ids = Set(floorProject.walls.map(\.id))
+        guard !ids.isEmpty else { return }
+        var walls = project.walls
+        for index in walls.indices where ids.contains(walls[index].id) { walls[index].thicknessMeters = meters }
+        project.walls = walls
     }
 
     func setFloorHeight(_ floorID: UUID, to meters: Double) {

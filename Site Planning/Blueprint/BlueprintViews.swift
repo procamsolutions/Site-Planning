@@ -155,6 +155,28 @@ struct BlueprintPane: View {
         .accessibilityLabel("3D blueprint view")
     }
 
+    /// Thickness for every wall on the current floor (and new walls). Single walls can still be
+    /// set in the wall inspector.
+    private var wallThicknessControl: some View {
+        let thickness = Binding(
+            get: { store.currentFloorWallThickness },
+            set: { store.setWallThickness($0) }
+        )
+        return HStack(spacing: 4) {
+            Image(systemName: "rectangle.portrait")
+                .accessibilityHidden(true)
+            TextField("Wall Thickness", value: thickness, format: .number.precision(.fractionLength(0...2)))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 48)
+            Text("m").foregroundStyle(.secondary)
+            Stepper("Wall Thickness", value: thickness, in: ProjectStore.wallThicknessRange, step: 0.05)
+                .labelsHidden()
+        }
+        .help("Wall thickness for every wall on this floor and for new walls; change one wall in its inspector")
+    }
+
     private var toolbar: some View {
         HStack(spacing: 10) {
             Toggle("Labels", systemImage: "tag", isOn: $store.blueprintOptions.showLabels)
@@ -167,6 +189,7 @@ struct BlueprintPane: View {
                 .help("Show each camera's 3D view pyramid")
             Toggle("Solid Floors", systemImage: "square.stack.3d.up.fill", isOn: $store.blueprintOptions.solidFloors)
                 .help("Draw a solid slab under each floor to separate the levels; off lets you see through them")
+            wallThicknessControl
             Divider().frame(height: 16)
             Picker("Projection", selection: $store.blueprintOptions.isometric) {
                 Text("Perspective").tag(false)

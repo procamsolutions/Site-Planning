@@ -530,6 +530,36 @@ struct PortMapAndCeilingTests {
         #expect(store.project.cameras[0].position == CGPoint(x: 5, y: 0.2) && store.project.cameras[0].mount == .ceiling)
     }
 
+    @Test("Wall thickness applies to the current floor and new walls, and shows at true size in 3D")
+    func wallThickness() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        let ground = try #require(store.currentFloorID)
+        store.addFloor(below: false)
+        store.currentFloorID = ground
+
+        store.setWallThickness(0.08)
+        #expect(store.floorProject.walls.allSatisfy { $0.thicknessMeters == 0.08 })
+        #expect(store.project.walls.filter { $0.floorID != ground }.allSatisfy { $0.thicknessMeters == 0.15 })
+        #expect(store.currentFloorWallThickness == 0.08)
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        #expect(store.floorProject.walls.last?.thicknessMeters == 0.08)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: ground, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var wallBoxes: [SCNBox] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name?.hasPrefix("wall:") == true { node.enumerateHierarchy { child, _ in if let box = child.geometry as? SCNBox, box.height > 1 { wallBoxes.append(box) } } }
+        }
+        #expect(wallBoxes.contains { abs($0.length - 0.08) < 0.0001 })
+    }
+
     @Test("Solid Floors adds an opaque slab under every level")
     func solidFloors() throws {
         let store = ProjectStore(project: ProjectModel(canvasMode: .map))

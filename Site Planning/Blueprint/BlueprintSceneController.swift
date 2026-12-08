@@ -369,7 +369,8 @@ final class BlueprintSceneController {
             let isFence = wall.kind == .lowFence
             let height = isFence ? min(wall.heightMeters, 2.8) / 2 : wall.heightMeters
             // Drawn at least 20 cm thick so walls read as solid extrusions at overview distance.
-            let thickness = max(wall.thicknessMeters, 0.2)
+            // The wall's own thickness (just kept from vanishing), so thickness edits show in 3D.
+            let thickness = max(wall.thicknessMeters, 0.02)
             let box = SCNBox(width: length, height: height, length: thickness, chamferRadius: 0)
             let side = litMaterial(BlueprintPalette.wallSide)
             let cap = constantMaterial(isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap)
