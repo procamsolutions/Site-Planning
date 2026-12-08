@@ -21,6 +21,8 @@ import AppKit
         .defaultSize(width: 1400, height: 900)
         .commands {
             ExportCommands()
+            // File › Import from iPhone or iPad: take a photo or scan with Continuity Camera.
+            ImportFromDevicesCommands()
         }
     }
 }

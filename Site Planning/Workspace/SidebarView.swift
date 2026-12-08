@@ -5,11 +5,16 @@ struct SidebarView: View {
     @Bindable var store: ProjectStore
 
     var body: some View {
+        let plan = store.floorProject
         List(selection: $store.selection) {
             // Control sections are a single, structurally stable row each. A varying number of
             // conditional rows inside a selectable outline list crashes SwiftUI's row diffing.
             Section("Project Setup") {
                 ProjectSetupControls(store: store)
+            }
+
+            Section("Floors") {
+                FloorControls(store: store)
             }
 
             Section("Scale Calibration") {
@@ -20,10 +25,10 @@ struct SidebarView: View {
             // Show/Hide). Explicit `isExpanded:` bindings crash the outline list's initial
             // expansion pass once the sections contain tagged rows.
             Section("Recorders") {
-                if store.project.recorders.isEmpty {
-                    Text("No recorders placed").foregroundStyle(.secondary)
+                if plan.recorders.isEmpty {
+                    Text("No recorders on this floor").foregroundStyle(.secondary)
                 } else {
-                    ForEach(store.project.recorders) { recorder in
+                    ForEach(plan.recorders) { recorder in
                         RecorderRow(recorder: recorder, activeCount: store.project.activeCameraCount(for: recorder))
                             .tag(CanvasSelection.recorder(recorder.id))
                     }
@@ -31,13 +36,22 @@ struct SidebarView: View {
             }
 
             Section("Cameras") {
-                if store.project.cameras.isEmpty {
-                    Text("No cameras placed").foregroundStyle(.secondary)
+                if plan.cameras.isEmpty {
+                    Text("No cameras on this floor").foregroundStyle(.secondary)
                 } else {
-                    ForEach(store.project.cameras) { camera in
+                    ForEach(plan.cameras) { camera in
                         CameraRow(camera: camera)
                             .tag(CanvasSelection.camera(camera.id))
                     }
+                }
+            }
+
+            // All floors' photos, newest first.
+            Section("Site Photos") {
+                PhotoControls(store: store)
+                ForEach(store.project.photos.reversed()) { photo in
+                    PhotoRow(photo: photo, store: store)
+                        .tag(CanvasSelection.photo(photo.id))
                 }
             }
         }
@@ -76,6 +90,98 @@ private struct ProjectSetupControls: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Current floor picker, its label, and add/delete. One stable row (see the list comment above).
+private struct FloorControls: View {
+    @Bindable var store: ProjectStore
+    @State private var isConfirmingDelete = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Floor", selection: $store.currentFloorID) {
+                ForEach(store.project.floorsTopDown) { floor in
+                    Text(floor.name).tag(UUID?.some(floor.id))
+                }
+            }
+            .labelsHidden()
+            .help("The floor shown and edited on the plan and in 3D")
+
+            if let floor = store.currentFloor {
+                TextField("Floor Name", text: Binding(
+                    get: { floor.name },
+                    set: { store.renameFloor(floor.id, to: $0) }
+                ), prompt: Text("Floor name"))
+                .textFieldStyle(.roundedBorder)
+                .help("Label for this floor, e.g. Lobby, Mezzanine, Sub-basement")
+            }
+
+            HStack {
+                Menu("Add Floor", systemImage: "plus") {
+                    Button("Floor Above", systemImage: "arrow.up.square") { store.addFloor(below: false) }
+                    Button("Basement Below", systemImage: "arrow.down.square") { store.addFloor(below: true) }
+                }
+                .fixedSize()
+                .help("New floors start with a copy of this floor's walls")
+                Spacer()
+                Button("Delete Floor", systemImage: "trash", role: .destructive) {
+                    isConfirmingDelete = true
+                }
+                .labelStyle(.iconOnly)
+                .disabled(store.project.floors.count < 2)
+                .help("Delete this floor and everything on it")
+            }
+        }
+        .padding(.vertical, 2)
+        .confirmationDialog(
+            "Delete “\(store.currentFloor?.name ?? "Floor")”?",
+            isPresented: $isConfirmingDelete
+        ) {
+            Button("Delete Floor", role: .destructive) {
+                if let id = store.currentFloorID { store.deleteFloor(id) }
+            }
+        } message: {
+            Text("Its walls, cameras, recorders and cables are removed. Photos are kept but unpinned.")
+        }
+    }
+}
+
+private struct PhotoControls: View {
+    var store: ProjectStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Add Photos…", systemImage: "photo.badge.plus") {
+                store.presentPhotoImporter(linkedTo: store.selectedPhotoSubject)
+            }
+            .help("Add photos; if a camera or recorder is selected they're linked to it")
+            Text("To take one with your iPhone, choose File › Import from iPhone.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct PhotoRow: View {
+    let photo: SitePhoto
+    var store: ProjectStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PhotoThumbnail(photo: photo, store: store)
+                .frame(width: 44, height: 33)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(photo.caption.isEmpty ? "Untitled Photo" : photo.caption)
+                    .lineLimit(1)
+                Text(store.photoSummary(photo))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 

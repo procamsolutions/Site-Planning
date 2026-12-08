@@ -121,6 +121,7 @@ extension ProjectStore {
         project = newProject
         isRestoringUndoState = false
         if imageChanged { reloadFloorPlanImage() }
+        if project.floor(id: currentFloorID) == nil { currentFloorID = project.defaultFloorID }
         // Drop selections or drafts that refer to items that no longer exist.
         if let selection, !project.contains(selection) { self.selection = nil }
         cancelInProgressDrawing()
@@ -134,6 +135,7 @@ extension ProjectModel {
         case .recorder(let id): recorders.contains { $0.id == id }
         case .cable(let id): cableRuns.contains { $0.id == id }
         case .wall(let id): walls.contains { $0.id == id }
+        case .photo(let id): photos.contains { $0.id == id }
         }
     }
 }

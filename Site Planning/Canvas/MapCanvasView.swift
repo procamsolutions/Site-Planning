@@ -41,19 +41,19 @@ struct MapCanvasView: View {
                 style: style,
                 isLocked: store.isMapLocked,
                 regionRequest: regionRequest,
-                onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) }
+                onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) },
+                onPointerMove: { point in
+                    // Converted with a fresh projection so it's never one camera change behind.
+                    store.cursorMeters = point.flatMap {
+                        CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin).toMeters($0)
+                    }
+                }
             )
 
             PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
                 // With the map unlocked the traced plan is view-only: every drag and scroll goes
                 // to the map, so panning or zooming can't move walls, cameras or recorders.
                 .allowsHitTesting(store.isMapLocked)
-        }
-        .onContinuousHover(coordinateSpace: .local) { phase in
-            switch phase {
-            case .active(let location): store.cursorMeters = projection.toMeters(location)
-            case .ended: store.cursorMeters = nil
-            }
         }
         .coordinateSpace(CanvasProjection.coordinateSpace)
         .overlay(alignment: .topLeading) { controls }
@@ -292,14 +292,51 @@ struct SatelliteMapView: NSViewRepresentable {
         }
     }
 
-    /// Reports size changes, which move every point without a camera change.
+    /// Reports size changes (which move every point without a camera change) and the pointer.
+    ///
+    /// The pointer is tracked here rather than with SwiftUI's hover: over this AppKit view,
+    /// SwiftUI doesn't reliably get mouse-moved events, so the wall and cable previews never
+    /// followed the cursor on the satellite map.
     final class TrackingMapView: MKMapView {
         var onResize: (() -> Void)?
+        /// Pointer location in top-down view coordinates, or `nil` when it leaves the map.
+        var onPointerMove: ((CGPoint?) -> Void)?
 
         override func setFrameSize(_ newSize: NSSize) {
             let changed = newSize != frame.size
             super.setFrameSize(newSize)
             if changed { onResize?() }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if !trackingAreas.contains(where: { $0.owner === self && $0.userInfo?["pointer"] != nil }) {
+                addTrackingArea(NSTrackingArea(
+                    rect: .zero,
+                    options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                    owner: self,
+                    userInfo: ["pointer": true]
+                ))
+            }
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            super.mouseMoved(with: event)
+            reportPointer(event)
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            reportPointer(event)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            onPointerMove?(nil)
+        }
+
+        private func reportPointer(_ event: NSEvent) {
+            onPointerMove?(topDownPoint(convert(event.locationInWindow, from: nil)))
         }
     }
 
@@ -316,6 +353,8 @@ struct SatelliteMapView: NSViewRepresentable {
     var regionRequest: RegionRequest?
     /// Called once the map settles, with its visible region.
     var onCameraSettled: (MKCoordinateRegion) -> Void
+    /// Called as the pointer moves over the map (top-down view point), `nil` when it leaves.
+    var onPointerMove: (CGPoint?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(handle: handle) }
 
@@ -339,6 +378,7 @@ struct SatelliteMapView: NSViewRepresentable {
     func updateNSView(_ mapView: MKMapView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        (mapView as? TrackingMapView)?.onPointerMove = onPointerMove
         if coordinator.appliedStyle != style {
             coordinator.appliedStyle = style
             mapView.preferredConfiguration = style.configuration

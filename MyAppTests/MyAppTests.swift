@@ -6,6 +6,8 @@ import SwiftUI
 import AppKit
 import simd
 import MapKit
+import UniformTypeIdentifiers
+import ImageIO
 @testable import Site_Planning
 
 private func isApprox(_ a: Double, _ b: Double, tolerance: Double = 0.01) -> Bool {
@@ -59,6 +61,195 @@ struct MapProjectionTests {
     @Test("Without a map view the projection is unavailable")
     func unavailableWithoutMapView() {
         #expect(CanvasProjection.map(mapView: nil, origin: origin).toView(.zero) == nil)
+    }
+}
+
+@Suite("Floors")
+@MainActor
+struct FloorTests {
+    private func floorPlanStore() -> ProjectStore {
+        // A locked map gives a stable meter grid so items can be placed.
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Projects from before floors put everything on a ground floor")
+    func legacyProjectsGetAGroundFloor() throws {
+        let json = #"{"name":"Old","walls":[{"start":[0,0],"end":[5,0]}],"cameras":[{"name":"C1","position":[1,1]}]}"#
+        let decoded = try JSONDecoder().decode(ProjectModel.self, from: Data(json.utf8))
+        let store = ProjectStore(project: decoded)
+        let ground = try #require(store.project.floors.first)
+        #expect(store.project.floors.count == 1)
+        #expect(ground.level == 0 && ground.name == "Ground Floor")
+        #expect(store.project.walls.allSatisfy { $0.floorID == ground.id })
+        #expect(store.project.cameras.allSatisfy { $0.floorID == ground.id })
+        #expect(store.currentFloorID == ground.id)
+    }
+
+    @Test("Adding a floor copies the outline and switches to it; items stay on their floor")
+    func floorsAreIndependent() throws {
+        let store = floorPlanStore()
+        let ground = try #require(store.currentFloorID)
+        store.tool = .wall
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10)] { store.handleCanvasClick(at: point) }
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 2))
+
+        store.addFloor(below: false)
+        let upper = try #require(store.currentFloor)
+        #expect(upper.level == 1 && upper.name == "Floor 2")
+        #expect(store.floorProject.walls.count == 2)       // outline copied
+        #expect(store.floorProject.cameras.isEmpty)        // devices aren't
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        #expect(store.floorProject.cameras.count == 1)
+
+        store.currentFloorID = ground
+        #expect(store.floorProject.cameras.count == 1)
+        #expect(store.floorProject.cameras[0].position == CGPoint(x: 2, y: 2))
+        #expect(store.project.walls.count == 4)
+    }
+
+    @Test("Basements go below the lowest floor and floors can be renamed")
+    func basementsAndNames() throws {
+        let store = floorPlanStore()
+        store.addFloor(below: true)
+        store.addFloor(below: true)
+        #expect(store.project.floorsTopDown.map(\.level) == [0, -1, -2])
+        #expect(store.project.floorsTopDown.map(\.name) == ["Ground Floor", "Basement", "Basement 2"])
+        let id = try #require(store.currentFloorID)
+        store.renameFloor(id, to: "Parking Garage")
+        #expect(store.currentFloor?.name == "Parking Garage")
+    }
+
+    @Test("Deleting a floor removes its items and cables to them; the last floor stays")
+    func deleteFloor() throws {
+        let store = floorPlanStore()
+        let ground = try #require(store.currentFloorID)
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 4))
+        let cameraIndex = try #require(store.project.cameras.indices.first)
+        store.project.cameras[cameraIndex].assignedRecorderID = recorderID
+
+        store.deleteFloor(ground)
+        #expect(store.project.floors.count == 1)
+        #expect(store.project.recorders.isEmpty)
+        #expect(store.project.cameras.first?.assignedRecorderID == nil)
+        let remaining = try #require(store.currentFloorID)
+        store.deleteFloor(remaining)
+        #expect(store.project.floors.count == 1)
+    }
+
+    @Test("New walls only join walls on the same floor")
+    func wallsJoinOnlyTheirFloor() throws {
+        let store = floorPlanStore()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.addFloor(below: false)
+        store.project.walls.removeAll { $0.floorID == store.currentFloorID }
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0.2, y: 0.2), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5), joinRadius: 0.5)
+        #expect(store.floorProject.walls.first?.start == CGPoint(x: 0.2, y: 0.2))
+    }
+}
+
+@Suite("Site photos")
+@MainActor
+struct SitePhotoTests {
+    /// A PNG of the given pixel size.
+    private func pngData(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+
+    private func lockedStore() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Imported photos become JPEGs no larger than the size limit, linked and selected")
+    func importNormalizesAndLinks() throws {
+        let store = lockedStore()
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+
+        let failures = store.addPhotos([try pngData(width: 4000, height: 3000), Data("not an image".utf8)], linkedTo: .recorder(recorderID))
+        #expect(failures == 1)
+        let photo = try #require(store.project.photos.first)
+        #expect(store.project.photos.count == 1)
+        #expect(store.selection == .photo(photo.id))
+        #expect(store.project.photos(of: .recorder(recorderID)).count == 1)
+
+        let source = try #require(CGImageSourceCreateWithData(photo.imageData as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(max(image.width, image.height) == SitePhoto.maxPixelSize)
+        #expect(store.thumbnail(for: photo) != nil)
+    }
+
+    @Test("Pinning places a photo on the current floor with the next canvas click")
+    func pinOnCurrentFloor() throws {
+        let store = lockedStore()
+        store.addPhotos([try pngData(width: 40, height: 30)])
+        let photo = try #require(store.project.photos.first)
+        store.beginPinning(photo.id)
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 4))
+        #expect(store.project.photos[0].position == CGPoint(x: 3, y: 4))
+        #expect(store.project.photos[0].floorID == store.currentFloorID)
+        #expect(store.floorProject.photos.count == 1)
+        #expect(store.pendingPhotoPinID == nil)
+
+        store.addFloor(below: false)
+        #expect(store.floorProject.photos.isEmpty)
+        // Dragging a pin moves it.
+        store.currentFloorID = store.project.defaultFloorID
+        store.move(.photo(photo.id), to: CGPoint(x: 6, y: 1))
+        #expect(store.project.photos[0].position == CGPoint(x: 6, y: 1))
+    }
+
+    @Test("Deleting a device keeps its photos but unlinks them")
+    func deletingDeviceUnlinksPhotos() throws {
+        let store = lockedStore()
+        store.tool = .camera
+        store.handleCanvasClick(at: .zero)
+        let cameraID = try #require(store.project.cameras.first?.id)
+        store.addPhotos([try pngData(width: 40, height: 30)], linkedTo: .camera(cameraID))
+        store.selection = .camera(cameraID)
+        store.deleteSelection()
+        #expect(store.project.photos.count == 1)
+        #expect(store.project.photos[0].subject == nil)
+    }
+
+    @Test("Photos and floors survive save and reopen")
+    func photosAndFloorsPersist() throws {
+        let store = lockedStore()
+        store.addFloor(below: true)
+        store.addPhotos([try pngData(width: 40, height: 30)])
+        store.project.photos[0].caption = "NVR rack"
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(store.project))
+        #expect(reopened.floors == store.project.floors)
+        // Dates are saved to the second, so compare everything else.
+        let saved = try #require(reopened.photos.first), original = store.project.photos[0]
+        #expect(reopened.photos.count == 1)
+        #expect(saved.id == original.id && saved.imageData == original.imageData && saved.caption == "NVR rack")
+        #expect(abs(saved.addedAt.timeIntervalSince(original.addedAt)) < 1)
     }
 }
 
@@ -638,7 +829,7 @@ struct PersistenceAndExportTests {
 
     @Test("Saving from a background thread doesn't need the main thread (autosave deadlock)")
     @MainActor
-    func backgroundSnapshotDoesNotBlockOnMain() async throws {
+    func backgroundSnapshotDoesNotBlockOnMain() throws {
         let document = CamPlanDocument()
         document.store.addCamera(at: CGPoint(x: 1, y: 1))
 
@@ -846,6 +1037,35 @@ struct UIHostingTests {
         let map = try #require(mapView(in: hosting))
         #expect(abs(map.centerCoordinate.latitude - region.centerLatitude) < 0.0001)
         #expect(abs(map.centerCoordinate.longitude - region.centerLongitude) < 0.0001)
+        window.close()
+    }
+
+    @Test("Moving the pointer over the satellite map updates the cursor for wall previews")
+    func pointerTracksOverSatelliteMap() async throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.81116, centerLongitude: -73.21481, latitudeDelta: 0.0008, longitudeDelta: 0.0008)
+        store.lockMap()
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1400, height: 850))
+        // Sleeping (not spinning the run loop) lets the map's main-queue callbacks run.
+        for _ in 0..<8 { try await Task.sleep(for: .milliseconds(60)); hosting.layoutSubtreeIfNeeded() }
+
+        func mapView(in view: NSView) -> MKMapView? {
+            if let map = view as? MKMapView { return map }
+            return view.subviews.lazy.compactMap(mapView(in:)).first
+        }
+        let map = try #require(mapView(in: hosting))
+        let center = map.convert(CGPoint(x: map.bounds.midX, y: map.bounds.midY), to: nil)
+        let event = try #require(NSEvent.mouseEvent(
+            with: .mouseMoved, location: center, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ))
+        map.mouseMoved(with: event)
+
+        // The map is centered on the plan origin, so the cursor should be near (0, 0) m.
+        let cursor = try #require(store.cursorMeters)
+        #expect(abs(cursor.x) < 1 && abs(cursor.y) < 1)
+        map.mouseExited(with: event)
+        #expect(store.cursorMeters == nil)
         window.close()
     }
 

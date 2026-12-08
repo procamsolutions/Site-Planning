@@ -31,6 +31,8 @@ nonisolated struct CameraNode: Identifiable, Codable, Hashable, Sendable {
 
     /// Zoom range for varifocal lenses; `nil` for fixed lenses.
     var lensRangeMM: LensRange?
+    /// Floor this belongs to; `nil` only in files from before floors existed.
+    var floorID: UUID?
 
     /// `true` when `ipAddress` is a well-formed IPv4 address. Empty means "not yet assigned".
     var isIPAddressValid: Bool { NetworkAddressValidator.isValidIPv4(ipAddress) }
@@ -67,7 +69,8 @@ extension CameraNode {
             modelNumber: try c.decode(.modelNumber, default: ""),
             assignedRecorderID: try c.decodeIfPresent(UUID.self, forKey: .assignedRecorderID),
             channelNumber: try c.decodeIfPresent(Int.self, forKey: .channelNumber),
-            lensRangeMM: try c.decodeIfPresent(LensRange.self, forKey: .lensRangeMM)
+            lensRangeMM: try c.decodeIfPresent(LensRange.self, forKey: .lensRangeMM),
+            floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID)
         )
     }
 }

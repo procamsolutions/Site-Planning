@@ -26,6 +26,8 @@ nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
     var slackPercentage: Double = 10
     /// Drawing color; `nil` uses the cable type's standard color.
     var color: PlanColor?
+    /// Floor this belongs to; `nil` only in files from before floors existed.
+    var floorID: UUID?
 
     /// Horizontal polyline length plus vertical runs, without slack.
     var routedLengthMeters: Double {
@@ -55,7 +57,8 @@ extension CableRun {
             cableType: try c.decode(.cableType, default: .cat6),
             verticalRunMeters: try c.decode(.verticalRunMeters, default: 0),
             slackPercentage: try c.decode(.slackPercentage, default: 10),
-            color: try c.decodeIfPresent(PlanColor.self, forKey: .color)
+            color: try c.decodeIfPresent(PlanColor.self, forKey: .color),
+            floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID)
         )
     }
 }

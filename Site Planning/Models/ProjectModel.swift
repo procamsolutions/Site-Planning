@@ -34,6 +34,10 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var recorders: [RecorderNode] = []
     var cableRuns: [CableRun] = []
     var walls: [WallSegment] = []
+    /// Building levels; there is always at least one.
+    var floors: [Floor] = [.ground()]
+    /// Pictures taken on site, embedded in the project file.
+    var photos: [SitePhoto] = []
 
     // MARK: Scale calibration
 
@@ -59,6 +63,7 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
             walls[index].end = scaled(walls[index].end)
         }
         for index in cableRuns.indices { cableRuns[index].waypoints = cableRuns[index].waypoints.map(scaled) }
+        for index in photos.indices { photos[index].position = photos[index].position.map(scaled) }
     }
 
     func pixelsToMeters(_ point: CGPoint) -> CGPoint {
@@ -68,6 +73,47 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     func metersToPixels(_ point: CGPoint) -> CGPoint {
         CGPoint(x: point.x * pixelsPerMeter, y: point.y * pixelsPerMeter)
     }
+
+    // MARK: Floors
+
+    /// Floors from the top down, as they're listed in the sidebar.
+    var floorsTopDown: [Floor] { floors.sorted { $0.level > $1.level } }
+
+    /// The floor items without a floor belong to: the ground floor, else the first one.
+    var defaultFloorID: UUID? { (floors.first { $0.level == 0 } ?? floors.first)?.id }
+
+    func floor(id: UUID?) -> Floor? { floors.first { $0.id == id } }
+
+    /// Gives every item an explicit floor (files from before floors existed have none), so items
+    /// stay on their floor even if the default floor is later deleted.
+    mutating func assignMissingFloors() {
+        if floors.isEmpty { floors = [.ground()] }
+        guard let fallback = defaultFloorID else { return }
+        for index in walls.indices where walls[index].floorID == nil { walls[index].floorID = fallback }
+        for index in cameras.indices where cameras[index].floorID == nil { cameras[index].floorID = fallback }
+        for index in recorders.indices where recorders[index].floorID == nil { recorders[index].floorID = fallback }
+        for index in cableRuns.indices where cableRuns[index].floorID == nil { cableRuns[index].floorID = fallback }
+        for index in photos.indices where photos[index].position != nil && photos[index].floorID == nil {
+            photos[index].floorID = fallback
+        }
+    }
+
+    /// A copy holding only what's on one floor, for drawing that floor in 2D and 3D.
+    func scoped(to floorID: UUID?) -> ProjectModel {
+        let fallback = defaultFloorID
+        func isOnFloor(_ id: UUID?) -> Bool { (id ?? fallback) == floorID }
+        var copy = self
+        copy.walls = walls.filter { isOnFloor($0.floorID) }
+        copy.cameras = cameras.filter { isOnFloor($0.floorID) }
+        copy.recorders = recorders.filter { isOnFloor($0.floorID) }
+        copy.cableRuns = cableRuns.filter { isOnFloor($0.floorID) }
+        copy.photos = photos.filter { $0.position != nil && isOnFloor($0.floorID) }
+        return copy
+    }
+
+    // MARK: Photos
+
+    func photos(of subject: PhotoSubject) -> [SitePhoto] { photos.filter { $0.subject == subject } }
 
     // MARK: Lookups
 
@@ -134,7 +180,9 @@ extension ProjectModel {
             cameras: try c.decode(.cameras, default: []),
             recorders: try c.decode(.recorders, default: []),
             cableRuns: try c.decode(.cableRuns, default: []),
-            walls: try c.decode(.walls, default: [])
+            walls: try c.decode(.walls, default: []),
+            floors: try c.decode(.floors, default: [.ground()]),
+            photos: try c.decode(.photos, default: [])
         )
     }
 }

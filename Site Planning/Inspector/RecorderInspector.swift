@@ -50,11 +50,8 @@ struct RecorderInspector: View {
                         Text("\($0) Ch").tag($0)
                     }
                 }
-                Picker("Storage", selection: $recorder.storageCapacityTB) {
-                    ForEach(options(RecorderNode.storagePresetsTB, including: recorder.storageCapacityTB), id: \.self) {
-                        Text("\($0, format: .number) TB").tag($0)
-                    }
-                }
+                // Typed rather than picked: installed storage rarely matches a fixed list.
+                NumberField(title: "Storage", value: $recorder.storageCapacityTB, unit: "TB")
                 LabeledContent("Active Cameras") {
                     ChannelBadge(active: linkedCameras.count, total: recorder.totalChannels)
                 }
@@ -101,6 +98,8 @@ struct RecorderInspector: View {
                         .fontWeight(.semibold)
                 }
             }
+
+            DevicePhotosSection(subject: .recorder(recorder.id), store: store)
 
             Section {
                 DeleteSelectionButton(title: "Delete Recorder", store: store)

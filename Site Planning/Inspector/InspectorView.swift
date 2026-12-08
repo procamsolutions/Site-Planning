@@ -23,6 +23,10 @@ struct InspectorView: View {
                 if let wall = store.binding(for: id, in: \.walls) {
                     WallInspector(wall: wall, store: store)
                 }
+            case .photo(let id):
+                if let photo = store.binding(for: id, in: \.photos) {
+                    PhotoInspector(photo: photo, store: store)
+                }
             case nil:
                 ContentUnavailableView(
                     "No Selection",

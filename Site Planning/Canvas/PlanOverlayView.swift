@@ -15,6 +15,8 @@ struct PlanOverlayView: View {
     @State private var canvasSize: CGSize = .zero
 
     var body: some View {
+        // Only the current floor is drawn and edited.
+        let plan = store.floorProject
         ZStack(alignment: .topLeading) {
             if acceptsCanvasClicks {
                 Color.clear
@@ -37,14 +39,18 @@ struct PlanOverlayView: View {
                     .allowsHitTesting(false)
             }
 
-            ForEach(store.project.walls) { wall in
+            // Other floors' walls, faint and inert, so levels can be lined up with each other.
+            OtherFloorsLayer(walls: store.otherFloorsWalls, projection: projection)
+                .allowsHitTesting(false)
+
+            ForEach(plan.walls) { wall in
                 WallView(store: store, wall: wall, projection: projection)
                     // While drawing, clicks on an existing wall must reach the canvas so a new
                     // point can join it (and close the shape) instead of selecting the wall.
                     .allowsHitTesting(store.tool != .wall)
             }
 
-            ForEach(store.project.cableRuns) { run in
+            ForEach(plan.cableRuns) { run in
                 CableView(store: store, run: run, projection: projection)
             }
 
@@ -54,7 +60,7 @@ struct PlanOverlayView: View {
             DraftLayer(store: store, projection: projection)
                 .allowsHitTesting(false)
 
-            ForEach(store.project.recorders) { recorder in
+            ForEach(plan.recorders) { recorder in
                 if let point = projection.toView(recorder.position) {
                     RecorderMarker(
                         recorder: recorder,
@@ -68,8 +74,16 @@ struct PlanOverlayView: View {
                 }
             }
 
-            ForEach(store.project.cameras) { camera in
+            ForEach(plan.cameras) { camera in
                 CameraNodeView(store: store, camera: camera, projection: projection, canvasSize: canvasSize)
+            }
+
+            ForEach(plan.photos) { photo in
+                if let position = photo.position, let point = projection.toView(position) {
+                    PhotoPinMarker(isSelected: store.selection == .photo(photo.id), caption: photo.caption)
+                        .modifier(ItemInteraction(store: store, item: .photo(photo.id), projection: projection))
+                        .position(point)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,9 +106,10 @@ private struct CoverageLayer: View {
     let projection: CanvasProjection
 
     var body: some View {
-        let walls = store.project.walls
+        let plan = store.floorProject
+        let walls = plan.walls
         ZStack(alignment: .topLeading) {
-            ForEach(store.project.cameras) { camera in
+            ForEach(plan.cameras) { camera in
                 let isSelected = store.selection == .camera(camera.id)
 
                 ForEach(CoverageGeometry.coverage(for: camera, walls: walls), id: \.band.level) { polygon in
@@ -132,6 +147,24 @@ private struct CoverageLayer: View {
 }
 
 // MARK: - Walls
+
+/// Walls on the other floors, drawn as thin dashed lines under the current floor's plan.
+private struct OtherFloorsLayer: View {
+    let walls: [WallSegment]
+    let projection: CanvasProjection
+
+    var body: some View {
+        Path { path in
+            for wall in walls {
+                if let a = projection.toView(wall.start), let b = projection.toView(wall.end) {
+                    path.move(to: a)
+                    path.addLine(to: b)
+                }
+            }
+        }
+        .stroke(Color.gray.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+    }
+}
 
 private struct WallView: View {
     var store: ProjectStore
@@ -258,7 +291,7 @@ private struct CableHoverTag: View {
     }
 
     private func hoveredRun(at cursor: CGPoint) -> CableRun? {
-        store.project.cableRuns.first { run in
+        store.floorProject.cableRuns.first { run in
             guard let points = projection.toView(run.waypoints) else { return false }
             return zip(points, points.dropFirst()).contains { distance(from: cursor, toSegment: $0, $1) <= Self.hoverDistance }
         }
@@ -531,6 +564,25 @@ struct CameraCallout: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.15)))
         .fixedSize()
+    }
+}
+
+/// Pin marking where a site photo was taken.
+struct PhotoPinMarker: View {
+    let isSelected: Bool
+    var caption = ""
+
+    var body: some View {
+        Image(systemName: "camera.fill")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(isSelected ? Color.accentColor : Color.orange))
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.4), radius: 2)
+            .help(caption.isEmpty ? "Site photo" : caption)
+            .accessibilityLabel(caption.isEmpty ? "Site photo" : "Site photo: \(caption)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

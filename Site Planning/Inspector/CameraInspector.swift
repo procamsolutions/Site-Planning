@@ -29,6 +29,8 @@ struct CameraInspector: View {
                 case .network: networkAndLocation
                 }
 
+                DevicePhotosSection(subject: .camera(camera.id), store: store)
+
                 Section {
                     DeleteSelectionButton(title: "Delete Camera", store: store)
                 }
@@ -179,8 +181,10 @@ struct CameraInspector: View {
         Section("Recording") {
             Picker("Assigned NVR", selection: $camera.assignedRecorderID) {
                 Text("None").tag(UUID?.none)
+                // Recorders on every floor; an NVR is often in the basement or a different level.
                 ForEach(store.project.recorders) { recorder in
-                    Text(recorder.name).tag(UUID?.some(recorder.id))
+                    Text(store.floorLabel(for: recorder.floorID).map { "\(recorder.name) · \($0)" } ?? recorder.name)
+                        .tag(UUID?.some(recorder.id))
                 }
             }
             if let recorder = camera.assignedRecorderID.flatMap(store.project.recorder(id:)) {

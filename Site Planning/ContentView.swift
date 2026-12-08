@@ -11,6 +11,17 @@ struct ContentView: View {
         NavigationSplitView {
             SidebarView(store: store)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+                // Separate from the floor-plan importer below; one view can't host both.
+                .fileImporter(
+                    isPresented: $store.isPhotoImporterPresented,
+                    allowedContentTypes: [.image],
+                    allowsMultipleSelection: true
+                ) { result in
+                    switch result {
+                    case .success(let urls): store.importPhotos(from: urls)
+                    case .failure(let error): store.importErrorMessage = error.localizedDescription
+                    }
+                }
         } detail: {
             // No navigationTitle: DocumentGroup titles the window with the file name.
             CanvasContainerView(store: store)
@@ -107,13 +118,19 @@ struct ContentView: View {
             case .failure(let error): store.importErrorMessage = error.localizedDescription
             }
         }
-        .alert("Couldn’t Import Floor Plan", isPresented: importErrorBinding) {
+        .alert("Couldn’t Import", isPresented: importErrorBinding) {
             Button("OK") {}
         } message: {
             Text(store.importErrorMessage ?? "")
         }
         .onChange(of: store.selection) { _, selection in
             if selection != nil { isInspectorPresented = true }
+        }
+        // File › Import from iPhone (Continuity Camera): photos taken now go into Site Photos,
+        // linked to the selected camera or recorder.
+        .importsItemProviders([.image]) { providers in
+            importPhotos(from: providers)
+            return !providers.isEmpty
         }
         .blueprintSync(store)
         .sheet(isPresented: $store.isExportSheetPresented) {
@@ -122,6 +139,16 @@ struct ContentView: View {
         .focusedSceneValue(\.projectStore, store)
         .onAppear { store.attachUndoManager(undoManager) }
         .onChange(of: undoManager) { _, newValue in store.attachUndoManager(newValue) }
+    }
+
+    private func importPhotos(from providers: [NSItemProvider]) {
+        let subject = store.selectedPhotoSubject
+        for provider in providers {
+            _ = provider.loadDataRepresentation(for: .image) { data, _ in
+                guard let data else { return }
+                Task { @MainActor in store.addPhotos([data], linkedTo: subject) }
+            }
+        }
     }
 
     private var importErrorBinding: Binding<Bool> {

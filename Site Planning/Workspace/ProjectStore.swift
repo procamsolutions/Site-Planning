@@ -60,6 +60,7 @@ enum CanvasSelection: Hashable {
     case recorder(UUID)
     case cable(UUID)
     case wall(UUID)
+    case photo(UUID)
 }
 
 enum LengthUnit: String, CaseIterable, Identifiable {
@@ -162,12 +163,45 @@ final class ProjectStore {
     var isImporterPresented = false
     var importErrorMessage: String?
 
+    // MARK: Floors
+    /// The floor shown and edited on the canvas and in the 3D view.
+    var currentFloorID: UUID? {
+        didSet {
+            guard currentFloorID != oldValue else { return }
+            cancelInProgressDrawing()
+            // Keep the selection only if it's still visible (photos are listed for all floors).
+            if let selection, !floorProject.contains(selection), !isPhoto(selection) { self.selection = nil }
+        }
+    }
+
+    // MARK: Site photos
+    /// Presents the Add Photos file picker; new photos link to `photoImportSubject`.
+    var isPhotoImporterPresented = false
+    var photoImportSubject: PhotoSubject?
+    /// Photo waiting to be pinned by the next canvas click.
+    var pendingPhotoPinID: UUID?
+    @ObservationIgnored private var thumbnailCache: [UUID: NSImage] = [:]
+
     init(project: ProjectModel = ProjectModel()) {
+        var project = project
+        project.assignMissingFloors()
         self.project = project
+        currentFloorID = project.defaultFloorID
         reloadFloorPlanImage()
     }
 
     // MARK: Derived state
+
+    var currentFloor: Floor? { project.floor(id: currentFloorID) }
+
+    /// Only what's on the current floor, for drawing it in 2D and 3D.
+    var floorProject: ProjectModel { project.scoped(to: currentFloorID) }
+
+    /// Walls on the other floors, drawn faintly on the canvas to help line floors up.
+    var otherFloorsWalls: [WallSegment] {
+        let fallback = project.defaultFloorID
+        return project.walls.filter { ($0.floorID ?? fallback) != currentFloorID }
+    }
 
     /// Placement needs a stable meter grid: a loaded floor plan, or a locked map.
     var canPlaceItems: Bool {
@@ -187,6 +221,9 @@ final class ProjectStore {
     }
 
     var statusHint: String {
+        if pendingPhotoPinID != nil {
+            return canPlaceItems ? "Click the plan where the photo was taken · Esc to cancel" : "Lock the map, then click where the photo was taken"
+        }
         if project.canvasMode == .map && !isMapLocked && tool != .select {
             return "Lock the map to place items at scale."
         }
@@ -243,13 +280,15 @@ final class ProjectStore {
     private func wallJoinPoint(near point: CGPoint, radius: Double) -> CGPoint? {
         func distance(_ a: CGPoint, _ b: CGPoint) -> Double { Double(hypot(a.x - b.x, a.y - b.y)) }
 
-        let endpoint = project.walls
+        // Only walls on this floor: other floors are shown, but new walls never join them.
+        let walls = floorProject.walls
+        let endpoint = walls
             .flatMap { [$0.start, $0.end] }
             .min { distance($0, point) < distance($1, point) }
         if let endpoint, distance(endpoint, point) <= radius { return endpoint }
 
         var best: (point: CGPoint, distance: Double)?
-        for wall in project.walls {
+        for wall in walls {
             let ab = CGPoint(x: wall.end.x - wall.start.x, y: wall.end.y - wall.start.y)
             let lengthSquared = ab.x * ab.x + ab.y * ab.y
             guard lengthSquared > 0 else { continue }
@@ -265,6 +304,11 @@ final class ProjectStore {
     /// `snapAngle` snaps walls and cable bends to 45° steps (⇧ held); `joinRadius` is the
     /// wall auto-connect distance in meters.
     func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false, joinRadius: Double = 0) {
+        if let photoID = pendingPhotoPinID {
+            guard canPlaceItems else { return }
+            pin(photoID, at: rawPoint)
+            return
+        }
         guard tool == .select || tool == .reference || canPlaceItems else { return }
         let point = snappedDraftPoint(rawPoint, snap: snapAngle, joinRadius: joinRadius)
         switch tool {
@@ -277,7 +321,7 @@ final class ProjectStore {
         case .wall:
             if let start = pendingWallStart {
                 guard start != point else { return }
-                project.walls.append(WallSegment(start: start, end: point, kind: newWallKind, color: newWallColor))
+                project.walls.append(WallSegment(start: start, end: point, kind: newWallKind, color: newWallColor, floorID: currentFloorID))
                 // Chain walls so rooms can be traced with consecutive clicks; closing the shape
                 // back on its first corner ends the chain.
                 if point == wallChainStart {
@@ -361,6 +405,7 @@ final class ProjectStore {
     }
 
     func cancelInProgressDrawing() {
+        pendingPhotoPinID = nil
         pendingWallStart = nil
         wallChainStart = nil
         pendingCableStart = nil
@@ -375,13 +420,15 @@ final class ProjectStore {
     // MARK: Editing
 
     func addCamera(at point: CGPoint) {
-        let camera = CameraNode(name: "Camera \(project.cameras.count + 1)", position: point)
+        var camera = CameraNode(name: "Camera \(project.cameras.count + 1)", position: point)
+        camera.floorID = currentFloorID
         project.cameras.append(camera)
         selection = .camera(camera.id)
     }
 
     func addRecorder(at point: CGPoint) {
-        let recorder = RecorderNode(name: "NVR \(project.recorders.count + 1)", position: point)
+        var recorder = RecorderNode(name: "NVR \(project.recorders.count + 1)", position: point)
+        recorder.floorID = currentFloorID
         project.recorders.append(recorder)
         selection = .recorder(recorder.id)
     }
@@ -394,6 +441,10 @@ final class ProjectStore {
         case .recorder(let id):
             guard let index = project.recorders.firstIndex(where: { $0.id == id }) else { return }
             project.recorders[index].position = point
+        case .photo(let id):
+            guard let index = project.photos.firstIndex(where: { $0.id == id }) else { return }
+            project.photos[index].position = point
+            return
         case .cable, .wall:
             return
         }
@@ -412,9 +463,11 @@ final class ProjectStore {
         case .camera(let id):
             project.cameras.removeAll { $0.id == id }
             project.cableRuns.removeAll { $0.cameraID == id }
+            unlinkPhotos(from: .camera(id))
         case .recorder(let id):
             project.recorders.removeAll { $0.id == id }
             project.cableRuns.removeAll { $0.recorderID == id }
+            unlinkPhotos(from: .recorder(id))
             for index in project.cameras.indices where project.cameras[index].assignedRecorderID == id {
                 project.cameras[index].assignedRecorderID = nil
                 project.cameras[index].channelNumber = nil
@@ -423,6 +476,9 @@ final class ProjectStore {
             project.cableRuns.removeAll { $0.id == id }
         case .wall(let id):
             project.walls.removeAll { $0.id == id }
+        case .photo(let id):
+            project.photos.removeAll { $0.id == id }
+            thumbnailCache[id] = nil
         }
         self.selection = nil
     }
@@ -450,7 +506,9 @@ final class ProjectStore {
             cableType: newCableType,
             // Default the vertical rise to the mount height; editable in the inspector.
             verticalRunMeters: camera.mountingHeightMeters,
-            color: newCableColor
+            color: newCableColor,
+            // Drawn on (and shown with) the camera's floor.
+            floorID: camera.floorID ?? currentFloorID
         )
         // A camera has one home-run cable; routing it again replaces the old route.
         project.cableRuns.removeAll { $0.cameraID == cameraID }
@@ -532,6 +590,158 @@ final class ProjectStore {
             floorPlanPixelSize = image.size
         }
         floorPlanNeedsFit = true
+    }
+
+    // MARK: Floors
+
+    /// Adds a level above the top floor or a basement below the lowest one, copying the
+    /// current floor's walls so the building outline carries over. Switches to the new floor.
+    func addFloor(below: Bool) {
+        let levels = project.floors.map(\.level)
+        let level = below ? min(0, (levels.min() ?? 0)) - 1 : (levels.max() ?? 0) + 1
+        let floor = Floor(name: Floor.defaultName(forLevel: level), level: level)
+        let copiedWalls = floorProject.walls.map { wall in
+            var copy = wall
+            copy.id = UUID()
+            copy.floorID = floor.id
+            return copy
+        }
+        project.floors.append(floor)
+        project.walls += copiedWalls
+        currentFloorID = floor.id
+    }
+
+    /// Removes a floor and everything on it. The last remaining floor can't be deleted.
+    func deleteFloor(_ floorID: UUID) {
+        guard project.floors.count > 1, project.floor(id: floorID) != nil else { return }
+        let scoped = project.scoped(to: floorID)
+        let cameraIDs = Set(scoped.cameras.map(\.id)), recorderIDs = Set(scoped.recorders.map(\.id))
+        let wallIDs = Set(scoped.walls.map(\.id)), cableIDs = Set(scoped.cableRuns.map(\.id))
+
+        var updated = project
+        updated.floors.removeAll { $0.id == floorID }
+        updated.walls.removeAll { wallIDs.contains($0.id) }
+        updated.cameras.removeAll { cameraIDs.contains($0.id) }
+        updated.recorders.removeAll { recorderIDs.contains($0.id) }
+        // Cables to or from a removed device go too, wherever they were drawn.
+        updated.cableRuns.removeAll {
+            cableIDs.contains($0.id) || cameraIDs.contains($0.cameraID) || recorderIDs.contains($0.recorderID)
+        }
+        for index in updated.cameras.indices where updated.cameras[index].assignedRecorderID.map(recorderIDs.contains) == true {
+            updated.cameras[index].assignedRecorderID = nil
+            updated.cameras[index].channelNumber = nil
+        }
+        // Photos are kept: pins on the floor are removed, links to removed devices cleared.
+        for index in updated.photos.indices {
+            if updated.photos[index].floorID == floorID {
+                updated.photos[index].position = nil
+                updated.photos[index].floorID = nil
+            }
+            switch updated.photos[index].subject {
+            case .camera(let id) where cameraIDs.contains(id), .recorder(let id) where recorderIDs.contains(id):
+                updated.photos[index].subject = nil
+            default: break
+            }
+        }
+        project = updated
+        if currentFloorID == floorID { currentFloorID = project.defaultFloorID }
+    }
+
+    func renameFloor(_ floorID: UUID, to name: String) {
+        guard let index = project.floors.firstIndex(where: { $0.id == floorID }) else { return }
+        project.floors[index].name = name
+    }
+
+    /// Floor name for showing next to an item, only when the project has more than one floor.
+    func floorLabel(for floorID: UUID?) -> String? {
+        guard project.floors.count > 1 else { return nil }
+        return project.floor(id: floorID ?? project.defaultFloorID)?.name
+    }
+
+    // MARK: Site photos
+
+    /// Adds images (any format) as site photos, optionally linked to a device, and selects the
+    /// last one. Returns how many couldn't be read as images.
+    @discardableResult
+    func addPhotos(_ images: [Data], linkedTo subject: PhotoSubject? = nil) -> Int {
+        var added: [SitePhoto] = []
+        for data in images {
+            guard let jpeg = SitePhoto.normalizedJPEG(from: data) else { continue }
+            added.append(SitePhoto(imageData: jpeg, subject: subject))
+        }
+        guard !added.isEmpty else { return images.count }
+        project.photos += added
+        selection = added.last.map { .photo($0.id) }
+        return images.count - added.count
+    }
+
+    /// Imports photo files picked in the Add Photos panel, linked to `photoImportSubject`.
+    func importPhotos(from urls: [URL]) {
+        let images = urls.compactMap { url -> Data? in
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            return try? Data(contentsOf: url)
+        }
+        let failed = addPhotos(images, linkedTo: photoImportSubject) + (urls.count - images.count)
+        if failed > 0 {
+            importErrorMessage = failed == 1 ? "One file isn’t a readable image." : "\(failed) files aren’t readable images."
+        }
+        photoImportSubject = nil
+    }
+
+    /// Opens the Add Photos panel; the photos will be linked to `subject`.
+    func presentPhotoImporter(linkedTo subject: PhotoSubject?) {
+        photoImportSubject = subject
+        isPhotoImporterPresented = true
+    }
+
+    /// The device to link photos taken now to: the selected camera or recorder, if any.
+    var selectedPhotoSubject: PhotoSubject? {
+        switch selection {
+        case .camera(let id): .camera(id)
+        case .recorder(let id): .recorder(id)
+        default: nil
+        }
+    }
+
+    /// Waits for a canvas click to pin the photo there.
+    func beginPinning(_ photoID: UUID) {
+        tool = .select
+        pendingPhotoPinID = photoID
+        selection = .photo(photoID)
+    }
+
+    func pin(_ photoID: UUID, at point: CGPoint) {
+        guard let index = project.photos.firstIndex(where: { $0.id == photoID }) else { return }
+        project.photos[index].position = point
+        project.photos[index].floorID = currentFloorID
+        pendingPhotoPinID = nil
+        selection = .photo(photoID)
+    }
+
+    func unpin(_ photoID: UUID) {
+        guard let index = project.photos.firstIndex(where: { $0.id == photoID }) else { return }
+        project.photos[index].position = nil
+        project.photos[index].floorID = nil
+    }
+
+    private func unlinkPhotos(from subject: PhotoSubject) {
+        for index in project.photos.indices where project.photos[index].subject == subject {
+            project.photos[index].subject = nil
+        }
+    }
+
+    private func isPhoto(_ selection: CanvasSelection) -> Bool {
+        if case .photo = selection { true } else { false }
+    }
+
+    /// A cached small preview for lists and inspectors.
+    func thumbnail(for photo: SitePhoto) -> NSImage? {
+        if let cached = thumbnailCache[photo.id] { return cached }
+        guard let cgImage = photo.thumbnail(maxPixelSize: 480) else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        thumbnailCache[photo.id] = image
+        return image
     }
 
     // MARK: Bindings

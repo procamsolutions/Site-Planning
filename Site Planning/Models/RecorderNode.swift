@@ -17,9 +17,10 @@ nonisolated struct RecorderNode: Identifiable, Codable, Hashable, Sendable {
     var modelNumber: String = ""
     var totalChannels: Int = 8
     var storageCapacityTB: Double = 4
+    /// Floor this belongs to; `nil` only in files from before floors existed.
+    var floorID: UUID?
 
     static let channelPresets = [4, 8, 16, 32, 64, 128]
-    static let storagePresetsTB: [Double] = [4, 8, 16]
 
     var isIPAddressValid: Bool { NetworkAddressValidator.isValidIPv4(ipAddress) }
 
@@ -49,7 +50,8 @@ extension RecorderNode {
             serialNumber: try c.decode(.serialNumber, default: ""),
             modelNumber: try c.decode(.modelNumber, default: ""),
             totalChannels: try c.decode(.totalChannels, default: 8),
-            storageCapacityTB: try c.decode(.storageCapacityTB, default: 4)
+            storageCapacityTB: try c.decode(.storageCapacityTB, default: 4),
+            floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID)
         )
     }
 }
