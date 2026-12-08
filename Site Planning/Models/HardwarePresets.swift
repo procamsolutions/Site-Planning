@@ -5,7 +5,7 @@ import Foundation
 nonisolated struct CameraPreset: Identifiable, Hashable, Sendable {
     var id: String
     var name: String
-    var formFactor: String
+    var bodyStyle: CameraBodyStyle
     var focalLengthMM: Double
     /// Zoom range for varifocal models; `focalLengthMM` is the starting (widest) setting.
     var lensRange: LensRange?
@@ -19,6 +19,7 @@ nonisolated struct CameraPreset: Identifiable, Hashable, Sendable {
         camera.sensorFormat = sensorFormat
         camera.resolution = resolution
         camera.maxIRRangeMeters = maxIRRangeMeters
+        camera.bodyStyle = bodyStyle
     }
 
     /// Whether the camera's optics still match this preset (focal may move within a zoom range).
@@ -30,16 +31,16 @@ nonisolated struct CameraPreset: Identifiable, Hashable, Sendable {
     }
 
     static let library: [CameraPreset] = [
-        CameraPreset(id: "dome-2.8-4k", name: "2.8mm Wide Dome 4K", formFactor: "Dome",
+        CameraPreset(id: "dome-2.8-4k", name: "2.8mm Wide Dome 4K", bodyStyle: .dome,
                      focalLengthMM: 2.8, sensorFormat: .oneOverOnePointEight, resolution: .uhd4K, maxIRRangeMeters: 30),
-        CameraPreset(id: "turret-4-4mp", name: "4mm Turret 4MP", formFactor: "Turret",
+        CameraPreset(id: "turret-4-4mp", name: "4mm Turret 4MP", bodyStyle: .turret,
                      focalLengthMM: 4, sensorFormat: .oneOverTwoPointSeven, resolution: .mp4, maxIRRangeMeters: 40),
-        CameraPreset(id: "bullet-varifocal-4mp", name: "2.8–12mm Varifocal Bullet 4MP", formFactor: "Bullet",
+        CameraPreset(id: "bullet-varifocal-4mp", name: "2.8–12mm Varifocal Bullet 4MP", bodyStyle: .bullet,
                      focalLengthMM: 2.8, lensRange: LensRange(minMM: 2.8, maxMM: 12),
                      sensorFormat: .oneOverTwoPointSeven, resolution: .mp4, maxIRRangeMeters: 50),
-        CameraPreset(id: "bullet-6-longrange-4k", name: "6mm Long-Range Bullet 4K", formFactor: "Bullet",
+        CameraPreset(id: "bullet-6-longrange-4k", name: "6mm Long-Range Bullet 4K", bodyStyle: .bullet,
                      focalLengthMM: 6, sensorFormat: .oneOverOnePointEight, resolution: .uhd4K, maxIRRangeMeters: 60),
-        CameraPreset(id: "turret-2.8-1080p", name: "2.8mm Turret 1080p", formFactor: "Turret",
+        CameraPreset(id: "turret-2.8-1080p", name: "2.8mm Turret 1080p", bodyStyle: .turret,
                      focalLengthMM: 2.8, sensorFormat: .oneOverTwoPointEight, resolution: .p1080, maxIRRangeMeters: 30),
     ]
 

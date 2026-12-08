@@ -26,6 +26,7 @@ nonisolated struct CanvasProjection {
         hasher.combine(viewport.zoom)
         hasher.combine(viewport.offset.x)
         hasher.combine(viewport.offset.y)
+        hasher.combine(viewport.rotation)
         return CanvasProjection(
             toView: { meters in viewport.toView(CGPoint(x: meters.x * ppm, y: meters.y * ppm)) },
             toMeters: { viewPoint in

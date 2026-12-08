@@ -78,7 +78,27 @@ struct CameraInspector: View {
         } header: {
             Text("Hardware Preset")
         } footer: {
-            Text("Presets fill in lens, sensor, resolution and IR range. All fields stay editable.")
+            Text("Presets fill in style, lens, sensor, resolution and IR range. All fields stay editable.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
+            Picker("Style", selection: $camera.bodyStyle) {
+                ForEach(CameraBodyStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Picker("Mount", selection: $camera.mount) {
+                ForEach(CameraMount.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            LabeledContent("3D Color") {
+                PlanColorControl(title: "Camera Color", color: $camera.color, automaticColor: Color(nsColor: BlueprintPalette.cameraBody))
+            }
+        } header: {
+            Text("Housing")
+        } footer: {
+            Text("Shape and color of the camera in 3D. Cameras dropped near a wall mount on it (hold ⌥ to place freely).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

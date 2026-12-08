@@ -194,7 +194,18 @@ final class ProjectStore {
         project.assignMissingFloors()
         self.project = project
         currentFloorID = project.defaultFloorID
+        floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         reloadFloorPlanImage()
+    }
+
+    // MARK: Floor-plan rotation
+
+    /// Rotates the floor plan on screen about `pivot` (the canvas center), normalized to ±180°.
+    func setFloorPlanRotation(_ degrees: Double, pivot: CGPoint) {
+        var normalized = degrees.truncatingRemainder(dividingBy: 360)
+        if normalized > 180 { normalized -= 360 } else if normalized <= -180 { normalized += 360 }
+        project.floorPlanRotationDegrees = normalized
+        floorPlanViewport.setRotation(CGFloat(normalized * .pi / 180), pivot: pivot)
     }
 
     // MARK: Derived state
@@ -246,7 +257,7 @@ final class ProjectStore {
         }
         switch tool {
         case .select: return "Click to select · drag to move · drag the handle to rotate"
-        case .camera: return "Click to place a camera"
+        case .camera: return "Click to place a camera · near a wall it mounts on the wall (⌥ to place freely)"
         case .recorder: return "Click to place a DVR/NVR"
         case .wall:
             return pendingWallStart == nil
@@ -332,7 +343,7 @@ final class ProjectStore {
         case .select:
             selection = nil
         case .camera:
-            addCamera(at: point)
+            addCamera(at: point, wallSnapRadius: joinRadius)
         case .recorder:
             addRecorder(at: point)
         case .wall:
@@ -436,11 +447,57 @@ final class ProjectStore {
 
     // MARK: Editing
 
-    func addCamera(at point: CGPoint) {
+    /// Adds a camera. Within `wallSnapRadius` meters of a full wall it mounts on the wall,
+    /// facing away from it.
+    func addCamera(at point: CGPoint, wallSnapRadius: Double = 0) {
         var camera = CameraNode(name: "Camera \(project.cameras.count + 1)", position: point)
         camera.floorID = currentFloorID
+        if let mount = wallMount(near: point, radius: wallSnapRadius) {
+            camera.position = mount.position
+            camera.mount = .wall
+            camera.panDegrees = mount.facingDegrees
+            camera.mountingHeightMeters = Self.wallMountHeight(camera.mountingHeightMeters, wallHeight: mount.wallHeight)
+        }
         project.cameras.append(camera)
         selection = .camera(camera.id)
+    }
+
+    /// Where a camera near `point` would mount on a full wall of the current floor within `radius`
+    /// meters: just off the wall face on the point's side, facing away from the wall.
+    func wallMount(near point: CGPoint, radius: Double) -> (position: CGPoint, facingDegrees: Double, wallHeight: Double)? {
+        guard radius > 0 else { return nil }
+        var best: (position: CGPoint, facingDegrees: Double, wallHeight: Double, distance: Double)?
+        for wall in floorProject.walls where wall.kind == .fullWall {
+            let dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y
+            let lengthSquared = dx * dx + dy * dy
+            guard lengthSquared > 0 else { continue }
+            let t = min(max(((point.x - wall.start.x) * dx + (point.y - wall.start.y) * dy) / lengthSquared, 0), 1)
+            let foot = CGPoint(x: wall.start.x + dx * t, y: wall.start.y + dy * t)
+            let halfThickness = wall.thicknessMeters / 2
+            // Measured from the wall face, so thick walls snap as readily as thin ones.
+            let distance = max(0, Double(hypot(point.x - foot.x, point.y - foot.y)) - halfThickness)
+            guard distance <= radius, distance < (best?.distance ?? .infinity) else { continue }
+
+            let length = sqrt(lengthSquared)
+            var normal = CGPoint(x: -dy / length, y: dx / length)
+            if (point.x - foot.x) * normal.x + (point.y - foot.y) * normal.y < 0 {
+                normal = CGPoint(x: -normal.x, y: -normal.y)
+            }
+            // Out far enough for the mounting arm to show in 3D.
+            let offset = CGFloat(halfThickness + 0.18)
+            best = (
+                CGPoint(x: foot.x + normal.x * offset, y: foot.y + normal.y * offset),
+                atan2(Double(normal.y), Double(normal.x)) * 180 / .pi,
+                wall.heightMeters,
+                distance
+            )
+        }
+        return best.map { ($0.position, $0.facingDegrees, $0.wallHeight) }
+    }
+
+    /// A wall-mounted camera must sit below the top of its wall.
+    private static func wallMountHeight(_ height: Double, wallHeight: Double) -> Double {
+        min(height, max(wallHeight - 0.3, 0.5))
     }
 
     func addRecorder(at point: CGPoint) {
@@ -450,11 +507,27 @@ final class ProjectStore {
         selection = .recorder(recorder.id)
     }
 
-    func move(_ item: CanvasSelection, to point: CGPoint) {
+    /// Moves an item. Cameras dragged within `wallSnapRadius` meters of a full wall mount on it,
+    /// and dragging a wall-mounted camera away puts it back on a pole.
+    func move(_ item: CanvasSelection, to point: CGPoint, wallSnapRadius: Double = 0) {
         switch item {
         case .camera(let id):
             guard let index = project.cameras.firstIndex(where: { $0.id == id }) else { return }
-            project.cameras[index].position = point
+            var camera = project.cameras[index]
+            if let mount = wallMount(near: point, radius: wallSnapRadius) {
+                camera.position = mount.position
+                if camera.mount == .pole { camera.mount = .wall }
+                if camera.mount == .wall {
+                    camera.mountingHeightMeters = Self.wallMountHeight(camera.mountingHeightMeters, wallHeight: mount.wallHeight)
+                }
+                // Turn it around if it would look into the wall it's now on.
+                let facing = mount.facingDegrees * .pi / 180, pan = camera.panDegrees * .pi / 180
+                if cos(pan - facing) < 0 { camera.panDegrees = mount.facingDegrees }
+            } else {
+                camera.position = point
+                if camera.mount == .wall, wallSnapRadius > 0 { camera.mount = .pole }
+            }
+            project.cameras[index] = camera
         case .recorder(let id):
             guard let index = project.recorders.firstIndex(where: { $0.id == id }) else { return }
             project.recorders[index].position = point
@@ -662,6 +735,11 @@ final class ProjectStore {
         }
         project = updated
         if currentFloorID == floorID { currentFloorID = project.defaultFloorID }
+    }
+
+    func setFloorHeight(_ floorID: UUID, to meters: Double) {
+        guard meters > 0, let index = project.floors.firstIndex(where: { $0.id == floorID }) else { return }
+        project.floors[index].heightMeters = meters
     }
 
     func renameFloor(_ floorID: UUID, to name: String) {

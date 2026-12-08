@@ -115,6 +115,21 @@ private struct FloorControls: View {
                 ), prompt: Text("Floor name"))
                 .textFieldStyle(.roundedBorder)
                 .help("Label for this floor, e.g. Lobby, Mezzanine, Sub-basement")
+
+                LabeledContent("Floor Height") {
+                    HStack(spacing: 4) {
+                        TextField("Floor Height", value: Binding(
+                            get: { floor.heightMeters },
+                            set: { store.setFloorHeight(floor.id, to: $0) }
+                        ), format: .number.precision(.fractionLength(0...2)))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        Text("m").foregroundStyle(.secondary)
+                    }
+                }
+                .help("Floor-to-floor height; floors stack by this much in 3D")
             }
 
             HStack {

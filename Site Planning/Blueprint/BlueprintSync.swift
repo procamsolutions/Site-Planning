@@ -8,6 +8,8 @@ private struct BlueprintInput: Equatable {
     var recorders: [RecorderNode]
     var cableRuns: [CableRun]
     var walls: [WallSegment]
+    var floors: [Floor]
+    var currentFloorID: UUID?
     var options: BlueprintOptions
     var selection: CanvasSelection?
     var underlay: BlueprintUnderlay?
@@ -25,13 +27,14 @@ struct BlueprintSync: ViewModifier {
     var store: ProjectStore
 
     func body(content: Content) -> some View {
-        // The 3D scene shows the current floor.
-        let plan = store.floorProject
+        // Every floor is drawn, stacked; the current one is highlighted.
         let input = BlueprintInput(
-            cameras: plan.cameras,
-            recorders: plan.recorders,
-            cableRuns: plan.cableRuns,
-            walls: plan.walls,
+            cameras: store.project.cameras,
+            recorders: store.project.recorders,
+            cableRuns: store.project.cableRuns,
+            walls: store.project.walls,
+            floors: store.project.floors,
+            currentFloorID: store.currentFloorID,
             options: store.blueprintOptions,
             selection: store.selection,
             underlay: currentUnderlay
@@ -61,7 +64,8 @@ struct BlueprintSync: ViewModifier {
     private func sync() {
         guard store.isBlueprintVisible else { return }
         store.blueprint.update(
-            project: store.floorProject,
+            project: store.project,
+            currentFloorID: store.currentFloorID,
             options: store.blueprintOptions,
             underlay: currentUnderlay,
             selection: store.selection
@@ -73,7 +77,7 @@ struct BlueprintSync: ViewModifier {
     private var snapshotRequest: MapSnapshotRequest? {
         guard store.isBlueprintVisible, store.project.canvasMode == .map, let origin = store.project.mapOrigin else { return nil }
         // Snap to 20 m so small edits don't refetch imagery.
-        let bounds = BlueprintGeometry.planBounds(of: store.floorProject, margin: 20)
+        let bounds = BlueprintGeometry.planBounds(of: store.project, margin: 20)
         let step: CGFloat = 20
         let rect = CGRect(
             x: floor(bounds.minX / step) * step, y: floor(bounds.minY / step) * step,

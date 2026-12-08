@@ -16,6 +16,7 @@ struct FloorPlanCanvasView: View {
             if let image = store.floorPlanImage {
                 canvas(image: image)
                     .overlay(alignment: .bottomTrailing) { zoomControls }
+                    .overlay(alignment: .topTrailing) { compass }
             } else {
                 emptyState
             }
@@ -36,7 +37,7 @@ struct FloorPlanCanvasView: View {
 
     private func canvas(image: NSImage) -> some View {
         let viewport = store.floorPlanViewport
-        let imageRect = viewport.viewRect(forContentSize: store.floorPlanPixelSize)
+        let pixelSize = store.floorPlanPixelSize
         let projection = CanvasProjection.floorPlan(pixelsPerMeter: store.project.pixelsPerMeter, viewport: viewport)
 
         return ZStack(alignment: .topLeading) {
@@ -45,7 +46,9 @@ struct FloorPlanCanvasView: View {
             // Canvas draws only the visible region at view resolution, so deep zoom stays cheap
             // and PDF plans stay sharp (they're drawn as vectors).
             Canvas { context, _ in
-                context.draw(Image(nsImage: image).interpolation(.high), in: imageRect)
+                // Drawn in image pixels through the viewport's zoom, pan and rotation.
+                context.concatenate(viewport.transform)
+                context.draw(Image(nsImage: image).interpolation(.high), in: CGRect(origin: .zero, size: pixelSize))
             }
             .accessibilityLabel("Floor plan")
 
@@ -94,6 +97,51 @@ struct FloorPlanCanvasView: View {
         .padding(12)
         .help("Scroll or pinch to zoom · two-finger scroll, middle-drag, or Space-drag to pan")
     }
+
+    /// Compass and rotate buttons. The needle points to the plan's north (its top edge);
+    /// clicking the compass turns the plan back to north-up.
+    private var compass: some View {
+        let degrees = store.project.floorPlanRotationDegrees
+        let center = CGPoint(x: containerSize.width / 2, y: containerSize.height / 2)
+        return HStack(spacing: 6) {
+            Button("Rotate Left", systemImage: "rotate.left") {
+                store.setFloorPlanRotation(degrees - Self.rotationStep, pivot: center)
+            }
+            .help("Rotate the plan 15° counterclockwise")
+
+            Button {
+                store.setFloorPlanRotation(0, pivot: center)
+            } label: {
+                ZStack {
+                    Circle().fill(.regularMaterial)
+                    Circle().stroke(.secondary.opacity(0.5), lineWidth: 1)
+                    VStack(spacing: 0) {
+                        Text("N").font(.system(size: 9, weight: .bold))
+                        Image(systemName: "location.north.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.red)
+                    }
+                    .rotationEffect(.degrees(degrees))
+                }
+                .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .help(degrees == 0 ? "North is up" : "Rotated \(Int(degrees.rounded()))° · click to turn north up")
+            .accessibilityLabel("Compass, plan rotated \(Int(degrees.rounded())) degrees. Reset to north up.")
+
+            Button("Rotate Right", systemImage: "rotate.right") {
+                store.setFloorPlanRotation(degrees + Self.rotationStep, pivot: center)
+            }
+            .help("Rotate the plan 15° clockwise")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .padding(6)
+        .background(.regularMaterial, in: Capsule())
+        .padding(12)
+    }
+
+    private static let rotationStep = 15.0
 
     private var emptyState: some View {
         ContentUnavailableView {

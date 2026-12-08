@@ -6,6 +6,7 @@ import SwiftUI
 import AppKit
 import simd
 import MapKit
+import Metal
 import UniformTypeIdentifiers
 import ImageIO
 @testable import Site_Planning
@@ -250,6 +251,108 @@ struct SitePhotoTests {
         #expect(reopened.photos.count == 1)
         #expect(saved.id == original.id && saved.imageData == original.imageData && saved.caption == "NVR rack")
         #expect(abs(saved.addedAt.timeIntervalSince(original.addedAt)) < 1)
+    }
+}
+
+@Suite("Cameras on walls, styles, floor heights and plan rotation")
+@MainActor
+struct CameraMountAndRotationTests {
+    private func roomStore() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 8)] { store.handleCanvasClick(at: point) }
+        store.tool = .camera
+        return store
+    }
+
+    @Test("A camera placed near a wall mounts on its face, facing away, below the wall top")
+    func placeOnWall() throws {
+        let store = roomStore()
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.4), joinRadius: 0.6)
+        let camera = try #require(store.project.cameras.first)
+        #expect(camera.mount == .wall)
+        #expect(abs(camera.position.x - 4) < 0.001)
+        #expect(camera.position.y > 0.07 && camera.position.y < 0.4)   // Off the wall face, room side.
+        #expect(abs(camera.panDegrees - 90) < 0.001)                   // Facing into the room (+y).
+        #expect(camera.mountingHeightMeters <= 2.8 - 0.3 + 0.0001)
+    }
+
+    @Test("Far from walls, or with ⌥ (zero radius), cameras go on a pole; dragging off a wall unmounts")
+    func poleAndDragOff() throws {
+        let store = roomStore()
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 4), joinRadius: 0.6)
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.3), joinRadius: 0)
+        #expect(store.project.cameras.map(\.mount) == [.pole, .pole])
+
+        let id = store.project.cameras[0].id
+        store.move(.camera(id), to: CGPoint(x: 9.7, y: 4), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].mount == .wall)
+        #expect(abs(store.project.cameras[0].panDegrees - 180) < 0.001)   // Turned away from the x = 10 wall.
+        store.move(.camera(id), to: CGPoint(x: 5, y: 4), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].mount == .pole)
+    }
+
+    @Test("Camera presets set the housing style")
+    func presetStyle() {
+        var camera = CameraNode(name: "C", position: .zero)
+        CameraPreset.library.first { $0.bodyStyle == .dome }?.apply(to: &camera)
+        #expect(camera.bodyStyle == .dome)
+        CameraPreset.library.first { $0.bodyStyle == .bullet }?.apply(to: &camera)
+        #expect(camera.bodyStyle == .bullet)
+    }
+
+    @Test("Floors stack by their heights; basements go below ground")
+    func floorElevations() throws {
+        let store = roomStore()
+        let ground = try #require(store.currentFloorID)
+        store.addFloor(below: false)
+        let second = try #require(store.currentFloorID)
+        store.setFloorHeight(ground, to: 4)
+        store.addFloor(below: false)
+        let third = try #require(store.currentFloorID)
+        store.addFloor(below: true)
+        let basement = try #require(store.currentFloorID)
+        #expect(store.project.elevationMeters(ofFloor: ground) == 0)
+        #expect(store.project.elevationMeters(ofFloor: second) == 4)
+        #expect(store.project.elevationMeters(ofFloor: third) == 4 + Floor.defaultHeightMeters)
+        #expect(store.project.elevationMeters(ofFloor: basement) == -Floor.defaultHeightMeters)
+    }
+
+    @Test("Rotated plans convert exactly, keep the pivot fixed, and zoom about the pointer")
+    func rotatedViewport() {
+        var viewport = CanvasViewport(zoom: 1.5, offset: CGPoint(x: 40, y: 20))
+        let pivot = CGPoint(x: 300, y: 200)
+        let before = viewport.toContent(pivot)
+        viewport.setRotation(.pi / 6, pivot: pivot)
+        let after = viewport.toContent(pivot)
+        #expect(abs(before.x - after.x) < 1e-9 && abs(before.y - after.y) < 1e-9)
+
+        let content = CGPoint(x: 123, y: -45)
+        let back = viewport.toContent(viewport.toView(content))
+        #expect(abs(back.x - content.x) < 1e-9 && abs(back.y - content.y) < 1e-9)
+
+        let anchor = CGPoint(x: 150, y: 90)
+        let underAnchor = viewport.toContent(anchor)
+        viewport.zoom(by: 2, anchor: anchor)
+        let stillUnder = viewport.toContent(anchor)
+        #expect(abs(underAnchor.x - stillUnder.x) < 1e-9 && abs(underAnchor.y - stillUnder.y) < 1e-9)
+
+        // A 90° turn maps content +x to screen +y.
+        var quarter = CanvasViewport()
+        quarter.setRotation(.pi / 2, pivot: .zero)
+        let turned = quarter.toView(CGPoint(x: 10, y: 0))
+        #expect(abs(turned.x) < 1e-9 && abs(turned.y - 10) < 1e-9)
+    }
+
+    @Test("Floor-plan rotation is saved with the project and normalized")
+    func rotationPersists() throws {
+        let store = ProjectStore()
+        store.setFloorPlanRotation(370, pivot: .zero)
+        #expect(store.project.floorPlanRotationDegrees == 10)
+        let reopened = ProjectStore(project: try CamPlanFile.decode(try CamPlanFile.encode(store.project)))
+        #expect(abs(reopened.floorPlanViewport.rotation - 10 * .pi / 180) < 1e-9)
     }
 }
 

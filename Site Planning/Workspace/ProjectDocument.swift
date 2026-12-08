@@ -122,6 +122,7 @@ extension ProjectStore {
         isRestoringUndoState = false
         if imageChanged { reloadFloorPlanImage() }
         if project.floor(id: currentFloorID) == nil { currentFloorID = project.defaultFloorID }
+        floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         // Drop selections or drafts that refer to items that no longer exist.
         if let selection, !project.contains(selection) { self.selection = nil }
         cancelInProgressDrawing()

@@ -24,10 +24,13 @@ struct PlanOverlayView: View {
                     .gesture(
                         SpatialTapGesture(coordinateSpace: CanvasProjection.coordinateSpace).onEnded { value in
                             if let meters = projection.toMeters(value.location) {
+                                let flags = NSEvent.modifierFlags
+                                // Cameras snap to walls from a little farther away; ⌥ turns it off.
+                                let snapDistance = store.tool == .camera ? Self.cameraWallSnapDistance : Self.wallJoinDistance
                                 store.handleCanvasClick(
                                     at: meters,
-                                    snapAngle: NSEvent.modifierFlags.contains(.shift),
-                                    joinRadius: projection.meters(forViewDistance: Self.wallJoinDistance) ?? 0
+                                    snapAngle: flags.contains(.shift),
+                                    joinRadius: flags.contains(.option) ? 0 : projection.meters(forViewDistance: snapDistance) ?? 0
                                 )
                             }
                         }
@@ -98,6 +101,8 @@ struct PlanOverlayView: View {
     static let badgeClearance: CGFloat = 100
     /// Screen distance within which a new wall point joins an existing wall.
     static let wallJoinDistance: CGFloat = 12
+    /// Screen distance within which a placed or dragged camera mounts on a wall.
+    static let cameraWallSnapDistance: CGFloat = 20
     /// Room a camera callout needs to the right of its marker before it flips left.
     static let calloutClearance: CGFloat = 170
 }
@@ -551,7 +556,10 @@ private struct ItemInteraction: ViewModifier {
                 DragGesture(minimumDistance: 3, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
                     store.selection = item
                     if let meters = projection.toMeters(value.location) {
-                        store.move(item, to: meters)
+                        // ⌥ places a camera freely instead of snapping it onto a wall.
+                        let snap = NSEvent.modifierFlags.contains(.option)
+                            ? 0 : projection.meters(forViewDistance: PlanOverlayView.cameraWallSnapDistance) ?? 0
+                        store.move(item, to: meters, wallSnapRadius: snap)
                     }
                 },
                 isEnabled: store.tool == .select

@@ -52,6 +52,8 @@ final class BlueprintSceneController {
     private let contentNode = SCNNode()
     private(set) var orbit = OrbitCamera()
     private var hasFramedContent = false
+    /// Floor the orbit target was last moved to.
+    private var framedFloorID: UUID?
     private var contentBounds = CGRect(x: -15, y: -15, width: 30, height: 30)
     private var labelImageCache: [String: NSImage] = [:]
     private var invertedUnderlay: (id: UUID, image: NSImage)?
@@ -150,9 +152,9 @@ final class BlueprintSceneController {
     // MARK: Camera feed
 
     /// Places the feed camera exactly at a camera's lens with its yaw, pitch and FOV.
-    func configureFeed(for camera: CameraNode) {
+    func configureFeed(for camera: CameraNode, floorElevation: Double = 0) {
         let basis = BlueprintGeometry.cameraBasis(panDegrees: camera.panDegrees, tiltDegrees: camera.tiltDegrees)
-        let lens = BlueprintGeometry.lensPosition(of: camera)
+        let lens = BlueprintGeometry.lensPosition(of: camera) + SIMD3(0, Float(floorElevation), 0)
         feedCameraNode.simdPosition = lens
         feedCameraNode.simdLook(at: lens + basis.forward, up: BlueprintGeometry.worldUp, localFront: SIMD3(0, 0, -1))
         // Vertical FOV here plus a sensor-shaped viewport gives the exact horizontal FOV too.
@@ -161,47 +163,81 @@ final class BlueprintSceneController {
 
     // MARK: Building
 
-    func update(project: ProjectModel, options: BlueprintOptions, underlay: BlueprintUnderlay?, selection: CanvasSelection?) {
+    /// Rebuilds the scene. Every floor is drawn at its elevation so the building stacks up; the
+    /// current floor is solid and selectable, the others faded.
+    func update(project: ProjectModel, currentFloorID: UUID?, options: BlueprintOptions, underlay: BlueprintUnderlay?, selection: CanvasSelection?) {
+        let currentFloorID = currentFloorID ?? project.defaultFloorID
+        let currentElevation = project.elevationMeters(ofFloor: currentFloorID)
         contentBounds = BlueprintGeometry.planBounds(of: project, including: underlay?.planRect)
         if !hasFramedContent {
             orbit.frame(contentBounds, verticalFOVDegrees: Self.orbitFieldOfView)
             hasFramedContent = true
         }
+        // Follow the current floor up and down so it stays in view.
+        if currentFloorID != framedFloorID {
+            orbit.target.y = Float(currentElevation)
+            framedFloorID = currentFloorID
+        }
         orbitCameraNode.camera?.usesOrthographicProjection = options.isometric
         applyOrbit()
 
         if case .camera(let id) = selection, let camera = project.camera(id: id) {
-            configureFeed(for: camera)
+            configureFeed(for: camera, floorElevation: project.elevationMeters(ofFloor: camera.floorID))
         }
 
         contentNode.childNodes.forEach { $0.removeFromParentNode() }
         labelNodes.removeAll()
         if let underlay, options.underlayOpacity > 0 {
-            contentNode.addChildNode(underlayNode(underlay, opacity: options.underlayOpacity))
+            // Satellite imagery is the ground; a floor-plan drawing belongs to the current floor.
+            let node = underlayNode(underlay, opacity: options.underlayOpacity)
+            if underlay.invertsForBlueprint { node.simdPosition.y += Float(currentElevation) }
+            contentNode.addChildNode(node)
         }
-        contentNode.addChildNode(floorNode(bounds: contentBounds))
-        contentNode.addChildNode(gridNode(bounds: contentBounds))
-        for wall in project.walls { contentNode.addChildNode(wallNode(wall)) }
-        for camera in project.cameras {
-            contentNode.addChildNode(coverageNode(for: camera, walls: project.walls, options: options))
-        }
-        if options.showWiring {
-            let ceiling = project.walls.map(\.heightMeters).max().map { max($0 - 0.2, 2.2) } ?? BlueprintGeometry.defaultCeilingHeight
-            for run in project.cableRuns {
-                let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters ?? ceiling
-                contentNode.addChildNode(cableNode(run, cameraHeight: cameraHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
+        let slab = SCNNode()
+        slab.simdPosition.y = Float(currentElevation)
+        slab.addChildNode(floorNode(bounds: contentBounds))
+        slab.addChildNode(gridNode(bounds: contentBounds))
+        contentNode.addChildNode(slab)
+
+        for floor in project.floors {
+            let isCurrent = floor.id == currentFloorID
+            let level = SCNNode()
+            level.simdPosition.y = Float(project.elevationMeters(ofFloor: floor.id))
+            buildFloor(project.scoped(to: floor.id), in: project, into: level, isCurrent: isCurrent, options: options, selection: selection)
+            if !isCurrent {
+                level.opacity = 0.3
+                // Only the current floor's items can be picked.
+                level.enumerateHierarchy { node, _ in node.name = nil }
             }
-        }
-        for recorder in project.recorders {
-            contentNode.addChildNode(recorderNode(
-                recorder, activeCount: project.activeCameraCount(for: recorder),
-                selected: selection == .recorder(recorder.id), showLabel: options.showLabels
-            ))
-        }
-        for camera in project.cameras {
-            contentNode.addChildNode(cameraNode(camera, selected: selection == .camera(camera.id), showLabel: options.showLabels))
+            contentNode.addChildNode(level)
         }
         applyOrbit()  // Sizes the freshly built labels for the current zoom.
+    }
+
+    private func buildFloor(_ floor: ProjectModel, in project: ProjectModel, into parent: SCNNode, isCurrent: Bool, options: BlueprintOptions, selection: CanvasSelection?) {
+        for wall in floor.walls { parent.addChildNode(wallNode(wall)) }
+        if isCurrent {
+            for camera in floor.cameras {
+                parent.addChildNode(coverageNode(for: camera, walls: floor.walls, options: options))
+            }
+        }
+        if options.showWiring {
+            let ceiling = floor.walls.map(\.heightMeters).max().map { max($0 - 0.2, 2.2) } ?? BlueprintGeometry.defaultCeilingHeight
+            for run in floor.cableRuns {
+                let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters ?? ceiling
+                parent.addChildNode(cableNode(run, cameraHeight: cameraHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
+            }
+        }
+        let showLabels = options.showLabels && isCurrent
+        for recorder in floor.recorders {
+            parent.addChildNode(recorderNode(
+                recorder, activeCount: project.activeCameraCount(for: recorder),
+                selected: isCurrent && selection == .recorder(recorder.id), showLabel: showLabels
+            ))
+        }
+        for camera in floor.cameras {
+            parent.addChildNode(cameraNode(camera, walls: floor.walls, selected: isCurrent && selection == .camera(camera.id), showLabel: showLabels))
+        }
     }
 
     /// Resolves a hit-tested node to the plan item it belongs to.
@@ -474,48 +510,80 @@ final class BlueprintSceneController {
 
     // MARK: Cameras & recorders
 
-    private func cameraNode(_ camera: CameraNode, selected: Bool, showLabel: Bool) -> SCNNode {
+    private func cameraNode(_ camera: CameraNode, walls: [WallSegment], selected: Bool, showLabel: Bool) -> SCNNode {
         let node = SCNNode()
         node.name = "camera:\(camera.id.uuidString)"
         let height = max(camera.mountingHeightMeters, 0.3)
-
-        let pole = SCNNode(geometry: SCNCylinder(radius: 0.03, height: height))
-        pole.geometry?.materials = [litMaterial(BlueprintPalette.pole)]
-        pole.simdPosition = BlueprintGeometry.scenePoint(camera.position, height: height / 2)
-        node.addChildNode(pole)
-
-        // Bullet camera, built facing -z then aimed with look(at:) along its yaw and tilt.
-        let rig = SCNNode()
         let lens = BlueprintGeometry.scenePoint(camera.position, height: height)
         let basis = BlueprintGeometry.cameraBasis(panDegrees: camera.panDegrees, tiltDegrees: camera.tiltDegrees)
+        let bodyColor = selected ? BlueprintPalette.selection : camera.color.map { NSColor($0.color) } ?? BlueprintPalette.cameraBody
+        let bodyMaterial = litMaterial(bodyColor)
+        let supportMaterial = litMaterial(BlueprintPalette.pole)
+
+        // Support: pole from the ground, arm from the wall, or drop rod from the ceiling.
+        switch camera.mount {
+        case .pole:
+            let pole = SCNNode(geometry: SCNCylinder(radius: 0.03, height: height))
+            pole.geometry?.materials = [supportMaterial]
+            pole.simdPosition = BlueprintGeometry.scenePoint(camera.position, height: height / 2)
+            node.addChildNode(pole)
+        case .wall:
+            let anchor = wallAnchor(for: camera, walls: walls, height: height)
+                ?? lens - simd_normalize(SIMD3(basis.forward.x, 0, basis.forward.z)) * 0.2
+            if let arm = cylinder(from: anchor, to: lens, radius: 0.022, material: supportMaterial) { node.addChildNode(arm) }
+            let plateDirection = simd_length(lens - anchor) > 0.001 ? simd_normalize(lens - anchor) : SIMD3<Float>(0, 0, 1)
+            if let plate = cylinder(from: anchor, to: anchor + plateDirection * 0.02, radius: 0.07, material: supportMaterial) {
+                node.addChildNode(plate)
+            }
+        case .ceiling:
+            let top = lens + SIMD3(0, 0.35, 0)
+            if let rod = cylinder(from: lens, to: top, radius: 0.02, material: supportMaterial) { node.addChildNode(rod) }
+            if let plate = cylinder(from: top, to: top + SIMD3(0, 0.02, 0), radius: 0.08, material: supportMaterial) {
+                node.addChildNode(plate)
+            }
+        }
+
+        // Housing, built facing -z and aimed with look(at:) along the camera's yaw and tilt.
+        let rig = SCNNode()
         rig.simdPosition = lens
         rig.simdLook(at: lens + basis.forward, up: BlueprintGeometry.worldUp, localFront: SIMD3(0, 0, -1))
-
-        let bodyMaterial = litMaterial(selected ? BlueprintPalette.selection : BlueprintPalette.cameraBody)
-        let body = SCNNode(geometry: SCNCylinder(radius: 0.06, height: 0.28))
-        body.geometry?.materials = [bodyMaterial]
-        body.eulerAngles.x = .pi / 2
-        body.position.z = -0.04
-        rig.addChildNode(body)
-
-        let hood = SCNNode(geometry: SCNBox(width: 0.15, height: 0.018, length: 0.32, chamferRadius: 0.006))
-        hood.geometry?.materials = [bodyMaterial]
-        hood.position = SCNVector3(0, 0.07, -0.06)
-        rig.addChildNode(hood)
-
-        let lensDisc = SCNNode(geometry: SCNCylinder(radius: 0.038, height: 0.01))
-        lensDisc.geometry?.materials = [constantMaterial(BlueprintPalette.lensGlow)]
-        lensDisc.eulerAngles.x = .pi / 2
-        lensDisc.position.z = -0.185
-        rig.addChildNode(lensDisc)
-
-        let glow = SCNNode(geometry: SCNSphere(radius: 0.05))
-        let glowMaterial = constantMaterial(BlueprintPalette.lensGlow.scaled(by: 0.5))
-        glowMaterial.blendMode = .add
-        glowMaterial.writesToDepthBuffer = false
-        glow.geometry?.materials = [glowMaterial]
-        glow.position.z = -0.2
-        rig.addChildNode(glow)
+        switch camera.bodyStyle {
+        case .bullet:
+            let body = SCNNode(geometry: SCNCylinder(radius: 0.06, height: 0.28))
+            body.geometry?.materials = [bodyMaterial]
+            body.eulerAngles.x = .pi / 2
+            body.position.z = -0.04
+            rig.addChildNode(body)
+            let hood = SCNNode(geometry: SCNBox(width: 0.15, height: 0.018, length: 0.32, chamferRadius: 0.006))
+            hood.geometry?.materials = [bodyMaterial]
+            hood.position = SCNVector3(0, 0.07, -0.06)
+            rig.addChildNode(hood)
+            addLens(to: rig, at: -0.185, radius: 0.038)
+        case .turret:
+            // Eyeball on a flat base ring.
+            let ball = SCNNode(geometry: SCNSphere(radius: 0.07))
+            ball.geometry?.materials = [bodyMaterial]
+            rig.addChildNode(ball)
+            let base = SCNNode(geometry: SCNCylinder(radius: 0.095, height: 0.035))
+            base.geometry?.materials = [bodyMaterial]
+            base.simdPosition = lens + SIMD3(0, 0.07, 0)
+            node.addChildNode(base)
+            addLens(to: rig, at: -0.068, radius: 0.032)
+        case .dome:
+            // Flat base with a smoked half-sphere bubble hanging under it; the lens inside aims.
+            let base = SCNNode(geometry: SCNCylinder(radius: 0.12, height: 0.04))
+            base.geometry?.materials = [bodyMaterial]
+            base.simdPosition = lens + SIMD3(0, 0.06, 0)
+            node.addChildNode(base)
+            let bubbleMaterial = litMaterial(NSColor(white: 0.42, alpha: 1))
+            bubbleMaterial.transparency = 0.6
+            let bubble = SCNNode(geometry: SCNSphere(radius: 0.105))
+            bubble.geometry?.materials = [bubbleMaterial]
+            bubble.simdPosition = lens + SIMD3(0, 0.04, 0)
+            bubble.simdScale = SIMD3(1, 0.7, 1)
+            node.addChildNode(bubble)
+            addLens(to: rig, at: -0.05, radius: 0.028)
+        }
         node.addChildNode(rig)
 
         // Floor marker: ring and center dot under the camera, as in the reference blueprint.
@@ -538,6 +606,44 @@ final class BlueprintSceneController {
             node.addChildNode(labelNode(lines: lines, at: BlueprintGeometry.scenePoint(camera.position, height: height + 0.75)))
         }
         return node
+    }
+
+    /// Lens disc and its additive glow, `distance` along the rig's -z.
+    private func addLens(to rig: SCNNode, at distance: CGFloat, radius: CGFloat) {
+        let lensDisc = SCNNode(geometry: SCNCylinder(radius: radius, height: 0.01))
+        lensDisc.geometry?.materials = [constantMaterial(BlueprintPalette.lensGlow)]
+        lensDisc.eulerAngles.x = .pi / 2
+        lensDisc.position.z = distance
+        rig.addChildNode(lensDisc)
+
+        let glow = SCNNode(geometry: SCNSphere(radius: radius * 1.3))
+        let glowMaterial = constantMaterial(BlueprintPalette.lensGlow.scaled(by: 0.5))
+        glowMaterial.blendMode = .add
+        glowMaterial.writesToDepthBuffer = false
+        glow.geometry?.materials = [glowMaterial]
+        glow.position.z = distance - 0.015
+        rig.addChildNode(glow)
+    }
+
+    /// The point on the nearest full wall's face that a wall-mounted camera's arm attaches to.
+    private func wallAnchor(for camera: CameraNode, walls: [WallSegment], height: Double) -> SIMD3<Float>? {
+        var best: (point: CGPoint, distance: CGFloat)?
+        for wall in walls where wall.kind == .fullWall {
+            let dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y
+            let lengthSquared = dx * dx + dy * dy
+            guard lengthSquared > 0 else { continue }
+            let p = camera.position
+            let t = min(max(((p.x - wall.start.x) * dx + (p.y - wall.start.y) * dy) / lengthSquared, 0), 1)
+            let foot = CGPoint(x: wall.start.x + dx * t, y: wall.start.y + dy * t)
+            let distance = hypot(p.x - foot.x, p.y - foot.y)
+            // Point on the wall face, toward the camera.
+            let half = CGFloat(wall.thicknessMeters / 2)
+            let face = distance > 0.0001
+                ? CGPoint(x: foot.x + (p.x - foot.x) / distance * half, y: foot.y + (p.y - foot.y) / distance * half)
+                : foot
+            if distance < 0.8, distance < (best?.distance ?? .infinity) { best = (face, distance) }
+        }
+        return best.map { BlueprintGeometry.scenePoint($0.point, height: height) }
     }
 
     private func recorderNode(_ recorder: RecorderNode, activeCount: Int, selected: Bool, showLabel: Bool) -> SCNNode {

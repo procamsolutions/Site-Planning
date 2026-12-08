@@ -29,6 +29,8 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     /// Geographic anchor for the meter grid in map mode: (0, 0) m sits here, +x east, +y south.
     var mapOrigin: GeoCoordinate?
     var floorPlanImageData: Data?
+    /// Clockwise rotation of the floor plan on screen, in degrees (the compass shows north).
+    var floorPlanRotationDegrees: Double = 0
 
     var cameras: [CameraNode] = []
     var recorders: [RecorderNode] = []
@@ -83,6 +85,16 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var defaultFloorID: UUID? { (floors.first { $0.level == 0 } ?? floors.first)?.id }
 
     func floor(id: UUID?) -> Floor? { floors.first { $0.id == id } }
+
+    /// Height of a floor's slab above ground level: the heights of the floors between it and the
+    /// ground floor added up (negative for basements).
+    func elevationMeters(ofFloor floorID: UUID?) -> Double {
+        guard let floor = floor(id: floorID ?? defaultFloorID) else { return 0 }
+        if floor.level >= 0 {
+            return floors.filter { $0.level >= 0 && $0.level < floor.level }.reduce(0) { $0 + $1.heightMeters }
+        }
+        return -floors.filter { $0.level < 0 && $0.level >= floor.level }.reduce(0) { $0 + $1.heightMeters }
+    }
 
     /// Gives every item an explicit floor (files from before floors existed have none), so items
     /// stay on their floor even if the default floor is later deleted.
@@ -177,6 +189,7 @@ extension ProjectModel {
             mapRegion: try c.decodeIfPresent(MapRegion.self, forKey: .mapRegion),
             mapOrigin: try c.decodeIfPresent(GeoCoordinate.self, forKey: .mapOrigin),
             floorPlanImageData: try c.decodeIfPresent(Data.self, forKey: .floorPlanImageData),
+            floorPlanRotationDegrees: try c.decode(.floorPlanRotationDegrees, default: 0),
             cameras: try c.decode(.cameras, default: []),
             recorders: try c.decode(.recorders, default: []),
             cableRuns: try c.decode(.cableRuns, default: []),

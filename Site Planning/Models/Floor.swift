@@ -6,6 +6,10 @@ nonisolated struct Floor: Identifiable, Codable, Hashable, Sendable {
     var name: String
     /// Vertical order: 0 is the ground floor, positive levels are above it, negative are basements.
     var level: Int
+    /// Floor-to-floor height, used to stack the floors in the 3D view.
+    var heightMeters: Double = Floor.defaultHeightMeters
+
+    static let defaultHeightMeters = 3.5
 
     /// Default label for a level, e.g. "Ground Floor", "Floor 3", "Basement", "Basement 2".
     static func defaultName(forLevel level: Int) -> String {
@@ -28,7 +32,8 @@ extension Floor {
         self.init(
             id: try c.decode(.id, default: UUID()),
             name: try c.decode(.name, default: Floor.defaultName(forLevel: level)),
-            level: level
+            level: level,
+            heightMeters: try c.decode(.heightMeters, default: Floor.defaultHeightMeters)
         )
     }
 }
