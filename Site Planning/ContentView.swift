@@ -14,6 +14,10 @@ struct ContentView: View {
         } detail: {
             // No navigationTitle: DocumentGroup titles the window with the file name.
             CanvasContainerView(store: store)
+                // The column takes whatever space the side panels leave. Without this, the
+                // status bar and Split View push their widths onto the window, and AppKit's
+                // constraint pass loops until the app crashes.
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .inspector(isPresented: $isInspectorPresented) {
             InspectorView(store: store)
