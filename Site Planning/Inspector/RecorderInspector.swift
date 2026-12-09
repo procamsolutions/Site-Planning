@@ -4,6 +4,12 @@ struct RecorderInspector: View {
     @Binding var recorder: RecorderNode
     var store: ProjectStore
 
+    /// Turns the rack in quarter turns, keeping the angle within 0–359°.
+    private func rotate(by degrees: Double) {
+        let turned = (recorder.rotationDegrees + degrees).truncatingRemainder(dividingBy: 360)
+        recorder.rotationDegrees = turned < 0 ? turned + 360 : turned
+    }
+
     var body: some View {
         let linkedCameras = store.project.cameras.filter { $0.assignedRecorderID == recorder.id }
 
@@ -42,6 +48,32 @@ struct RecorderInspector: View {
             Section("Placement") {
                 NumberField(title: "X", value: $recorder.position.x.asDouble, unit: "m")
                 NumberField(title: "Y", value: $recorder.position.y.asDouble, unit: "m")
+                VStack(alignment: .leading, spacing: 2) {
+                    LabeledContent("Rotation") {
+                        HStack(spacing: 6) {
+                            Text("\(recorder.rotationDegrees, format: .number.precision(.fractionLength(0)))°")
+                                .monospacedDigit()
+                            Button("Rotate Left 90°", systemImage: "rotate.left") { rotate(by: -90) }
+                            Button("Rotate Right 90°", systemImage: "rotate.right") { rotate(by: 90) }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                    }
+                    Slider(value: $recorder.rotationDegrees, in: 0...359, step: 1)
+                        .labelsHidden()
+                        .accessibilityLabel("Rotation")
+                }
+            }
+
+            Section {
+                SliderRow(title: "Width", value: $recorder.rackWidthMeters, range: RecorderNode.rackWidthRange, step: 0.05)
+                SliderRow(title: "Height", value: $recorder.rackHeightMeters, range: RecorderNode.rackHeightRange, step: 0.05)
+            } header: {
+                Text("3D Size")
+            } footer: {
+                Text("Drag the sliders to see the rack change in the 3D view.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Capacity") {

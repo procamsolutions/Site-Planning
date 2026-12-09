@@ -245,7 +245,8 @@ final class BlueprintSceneController {
             let ceiling = floor.walls.map(\.heightMeters).max().map { max($0 - 0.2, 2.2) } ?? BlueprintGeometry.defaultCeilingHeight
             for run in floor.cableRuns {
                 let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters ?? ceiling
-                parent.addChildNode(cableNode(run, cameraHeight: cameraHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
+                let rackHeight = project.recorders.first { $0.id == run.recorderID }?.rackHeightMeters ?? BlueprintGeometry.rackHeight
+                parent.addChildNode(cableNode(run, cameraHeight: cameraHeight, rackHeight: rackHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
             }
         }
         let showLabels = options.showLabels && isCurrent
@@ -580,10 +581,10 @@ final class BlueprintSceneController {
 
     // MARK: Cables
 
-    private func cableNode(_ run: CableRun, cameraHeight: Double, ceiling: Double, elevated: Bool) -> SCNNode {
+    private func cableNode(_ run: CableRun, cameraHeight: Double, rackHeight: Double, ceiling: Double, elevated: Bool) -> SCNNode {
         let node = SCNNode()
         node.name = "cable:\(run.id.uuidString)"
-        let path = BlueprintGeometry.cablePath(for: run, cameraHeight: cameraHeight, ceilingHeight: ceiling, elevated: elevated)
+        let path = BlueprintGeometry.cablePath(for: run, cameraHeight: cameraHeight, ceilingHeight: ceiling, elevated: elevated, rackHeight: rackHeight)
         let color = run.color?.nsColor ?? NSColor(run.cableType.color)
         let material = SCNMaterial()
         material.lightingModel = .blinn
@@ -760,28 +761,35 @@ final class BlueprintSceneController {
     private func recorderNode(_ recorder: RecorderNode, activeCount: Int, selected: Bool, showLabel: Bool) -> SCNNode {
         let node = SCNNode()
         node.name = "recorder:\(recorder.id.uuidString)"
-        let height = BlueprintGeometry.rackHeight
-        let base = BlueprintGeometry.scenePoint(recorder.position)
+        let height = recorder.rackHeightMeters
+        let width = recorder.rackWidthMeters
+        let depth = 0.6
+        node.simdPosition = BlueprintGeometry.scenePoint(recorder.position)
+        // Everything but the label turns with the rack; at 0° its front faces plan +y.
+        let body = SCNNode()
+        body.eulerAngles.y = CGFloat(-recorder.rotationDegrees * .pi / 180)
+        node.addChildNode(body)
 
-        let rack = SCNNode(geometry: SCNBox(width: 0.6, height: height, length: 0.6, chamferRadius: 0.03))
+        let rack = SCNNode(geometry: SCNBox(width: width, height: height, length: depth, chamferRadius: min(0.03, width / 10, height / 10)))
         rack.geometry?.materials = [litMaterial(selected ? BlueprintPalette.selection.scaled(by: 0.6) : BlueprintPalette.rack)]
-        rack.simdPosition = base + SIMD3(0, Float(height / 2), 0)
-        node.addChildNode(rack)
+        rack.simdPosition = SIMD3(0, Float(height / 2), 0)
+        body.addChildNode(rack)
 
-        // Equipment bays on the front face.
-        for index in 0..<4 {
-            let bay = SCNNode(geometry: SCNBox(width: 0.5, height: 0.02, length: 0.01, chamferRadius: 0))
+        // Equipment bays on the front face, spaced to fit the rack's height.
+        let bayCount = max(1, min(8, Int(height / 0.3)))
+        for index in 0..<bayCount {
+            let bay = SCNNode(geometry: SCNBox(width: width * 0.83, height: 0.02, length: 0.01, chamferRadius: 0))
             bay.geometry?.materials = [constantMaterial(BlueprintPalette.cyanTrim.withAlphaComponent(0.6))]
-            bay.simdPosition = base + SIMD3(0, Float(0.3 + Double(index) * 0.2), 0.305)
-            node.addChildNode(bay)
+            bay.simdPosition = SIMD3(0, Float(height * (Double(index) + 0.75) / Double(bayCount + 1)), Float(depth / 2 + 0.005))
+            body.addChildNode(bay)
         }
 
         let ledColor: NSColor = activeCount > recorder.totalChannels ? .systemRed
             : activeCount == recorder.totalChannels ? .systemOrange : .systemGreen
         let led = SCNNode(geometry: SCNSphere(radius: 0.035))
         led.geometry?.materials = [constantMaterial(ledColor)]
-        led.simdPosition = base + SIMD3(0.22, Float(height - 0.1), 0.31)
-        node.addChildNode(led)
+        led.simdPosition = SIMD3(Float(width / 2 - 0.08), Float(max(height - 0.1, height / 2)), Float(depth / 2 + 0.01))
+        body.addChildNode(led)
 
         if showLabel {
             let lines = [
@@ -789,7 +797,7 @@ final class BlueprintSceneController {
                 recorder.ipAddress.isEmpty ? "No IP" : recorder.ipAddress,
                 "\(activeCount)/\(recorder.totalChannels) Ch · \(recorder.storageCapacityTB.formatted()) TB",
             ]
-            node.addChildNode(labelNode(lines: lines, at: base + SIMD3(0, Float(height + 0.7), 0)))
+            node.addChildNode(labelNode(lines: lines, at: SIMD3(0, Float(height + 0.7), 0)))
         }
         return node
     }

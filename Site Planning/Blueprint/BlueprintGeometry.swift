@@ -85,7 +85,7 @@ nonisolated enum BlueprintGeometry {
     /// A cable's 3D path. Elevated routing rises from the rack to ceiling height, follows the
     /// waypoints overhead, then drops (or rises) to the camera mount; floor routing runs along
     /// the floor and up the camera's pole.
-    static func cablePath(for run: CableRun, cameraHeight: Double, ceilingHeight: Double, elevated: Bool) -> [SIMD3<Float>] {
+    static func cablePath(for run: CableRun, cameraHeight: Double, ceilingHeight: Double, elevated: Bool, rackHeight: Double = BlueprintGeometry.rackHeight) -> [SIMD3<Float>] {
         guard let first = run.waypoints.first, let last = run.waypoints.last, run.waypoints.count >= 2 else { return [] }
         let routeHeight = elevated ? ceilingHeight : 0.05
         var path = [scenePoint(first, height: rackHeight)]

@@ -1888,3 +1888,62 @@ struct FloorOutlineTests {
         #expect(store.project.walls.isEmpty)
     }
 }
+
+@Suite("Rack patching and recorder placement")
+@MainActor
+struct RackPatchingTests {
+    @Test("Switch ports patch to patch panel ports, and the link survives CSV export, import and merge")
+    func patchLinks() throws {
+        var panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 24)
+        panel.ports[11].connection = "Lobby Dome"
+        var networkSwitch = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 8)
+        networkSwitch.ports[2].patchPanelID = panel.id
+        networkSwitch.ports[2].patchPanelPort = 12
+        let rack = [networkSwitch, panel]
+        #expect(rack.patchLabel(for: networkSwitch.ports[2]) == "PP1 · 12")
+        let feed = try #require(rack.switchPort(patchedTo: panel.id, port: 12))
+        #expect(feed.device.name == "SW1" && feed.port == 3)
+        #expect(networkSwitch.usedPortCount == 1)
+
+        let csv = PortMapDocument.csv(for: rack, cameras: [])
+        #expect(csv.contains("PP1,12"))
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [])
+        // Merging into the existing rack keeps the existing IDs, so the link must follow them.
+        let merged = PortMapDocument.merge(imported, into: rack)
+        let mergedSwitch = try #require(merged.first { $0.kind == .networkSwitch })
+        #expect(mergedSwitch.ports[2].patchPanelID == panel.id)
+        #expect(mergedSwitch.ports[2].patchPanelPort == 12)
+        #expect(merged.first { $0.kind == .patchPanel }?.ports[11].connection == "Lobby Dome")
+    }
+
+    @Test("Recorder rotation and 3D size save with the project and shape the 3D rack")
+    func recorderRotationAndSize() throws {
+        var project = ProjectModel()
+        var recorder = RecorderNode(name: "NVR", position: CGPoint(x: 3, y: 4))
+        recorder.rotationDegrees = 90
+        recorder.rackWidthMeters = 1.0
+        recorder.rackHeightMeters = 0.5
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.recorders[0].rotationDegrees == 90)
+        #expect(reopened.recorders[0].rackWidthMeters == 1.0 && reopened.recorders[0].rackHeightMeters == 0.5)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: project, currentFloorID: nil, options: BlueprintOptions(), underlay: nil, selection: nil)
+        let node = try #require(controller.scene.rootNode.childNode(withName: "recorder:\(recorder.id.uuidString)", recursively: true))
+        var box: SCNNode?
+        node.enumerateHierarchy { child, stop in
+            if let geometry = child.geometry as? SCNBox, geometry.height > 0.1 { box = child; stop.pointee = true }
+        }
+        let rack = try #require(box)
+        let geometry = try #require(rack.geometry as? SCNBox)
+        #expect(abs(geometry.width - 1.0) < 0.001 && abs(geometry.height - 0.5) < 0.001)
+        // Turned 90°, the 1 m width runs along the plan's y (scene z).
+        let (minimum, maximum) = rack.boundingBox
+        let corner = rack.simdConvertPosition(SIMD3(Float(maximum.x), 0, Float(maximum.z)), to: nil)
+        let other = rack.simdConvertPosition(SIMD3(Float(minimum.x), 0, Float(maximum.z)), to: nil)
+        #expect(abs(abs(corner.z - other.z) - 1.0) < 0.01)
+        #expect(abs(corner.x - other.x) < 0.01)
+    }
+}
+

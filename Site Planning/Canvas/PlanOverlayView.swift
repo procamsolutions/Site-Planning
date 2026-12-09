@@ -77,7 +77,8 @@ struct PlanOverlayView: View {
                         activeCount: store.project.activeCameraCount(for: recorder),
                         isSelected: store.selection == .recorder(recorder.id),
                         showsBadge: store.showRecorderBadges,
-                        badgeAbove: point.y > canvasSize.height - Self.badgeClearance
+                        badgeAbove: point.y > canvasSize.height - Self.badgeClearance,
+                        frontAngle: RecorderMarker.frontAngle(of: recorder, at: point, projection: projection)
                     )
                     .modifier(ItemInteraction(store: store, item: .recorder(recorder.id), projection: projection))
                     .position(point)
@@ -747,6 +748,16 @@ struct RecorderMarker: View {
     var showsBadge = true
     /// Places the badge above the marker (used near the canvas's bottom edge).
     var badgeAbove = false
+    /// Direction the rack's front faces on screen; draws a pointer on that side.
+    var frontAngle: Angle?
+
+    /// Screen direction of the rack's front, following the plan's own rotation.
+    static func frontAngle(of recorder: RecorderNode, at point: CGPoint, projection: CanvasProjection) -> Angle? {
+        let radians = recorder.rotationDegrees * .pi / 180
+        let ahead = CGPoint(x: recorder.position.x - sin(radians), y: recorder.position.y + cos(radians))
+        guard let tip = projection.toView(ahead) else { return nil }
+        return .radians(atan2(tip.y - point.y, tip.x - point.x))
+    }
 
     var body: some View {
         Image(systemName: "server.rack")
@@ -756,6 +767,17 @@ struct RecorderMarker: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color.accentColor : Color.indigo))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2))
             .shadow(color: .black.opacity(0.4), radius: 2)
+            .background {
+                if let frontAngle {
+                    // A notch on the rack's front side.
+                    Image(systemName: "arrowtriangle.right.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.indigo)
+                        .shadow(color: .white, radius: 0.5)
+                        .offset(x: 21)
+                        .rotationEffect(frontAngle)
+                }
+            }
             .overlay(alignment: badgeAbove ? .bottom : .top) {
                 if showsBadge {
                     RecorderBadge(recorder: recorder, activeCount: activeCount, isSelected: isSelected)

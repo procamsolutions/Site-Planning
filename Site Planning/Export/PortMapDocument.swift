@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// The PDF is a printable port map; it also carries the same CSV in its metadata, so PDFs this
 /// app exported can be imported back. Other PDFs can't be read reliably — import their CSV.
 enum PortMapDocument {
-    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera"]
+    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera", "Patch Panel", "Patch Port"]
     /// Prefix of the PDF Subject that carries the port data for re-import.
     private static let pdfDataPrefix = "SitePlanningPortMap:v1:"
 
@@ -35,10 +35,12 @@ enum PortMapDocument {
         for device in devices {
             for (index, port) in device.ports.enumerated() {
                 let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
+                let panel = port.patchPanelID.flatMap { id in devices.first { $0.id == id } }
                 lines.append([
                     device.kind.rawValue, device.name, device.model,
                     device.kind == .networkSwitch ? (device.isPoE ? "Yes" : "No") : "",
                     String(index + 1), port.connection, camera?.name ?? "",
+                    panel?.name ?? "", panel == nil ? "" : port.patchPanelPort.map(String.init) ?? "",
                 ])
             }
         }
@@ -56,8 +58,11 @@ enum PortMapDocument {
         }
         let modelColumn = column("Model"), poeColumn = column("PoE")
         let connectionColumn = column("Connected To"), cameraColumn = column("Camera")
+        let patchPanelColumn = column("Patch Panel"), patchPortColumn = column("Patch Port")
 
         var devices: [RackDevice] = []
+        // Patch links name their panel, which may come later in the file; resolved at the end.
+        var patches: [(device: Int, port: Int, panel: String, panelPort: Int)] = []
         for row in rows.dropFirst() {
             func value(_ index: Int?) -> String {
                 guard let index, row.indices.contains(index) else { return "" }
@@ -86,6 +91,14 @@ enum PortMapDocument {
                 connection: value(connectionColumn),
                 cameraID: cameraName.isEmpty ? nil : cameras.first { $0.name == cameraName }?.id
             )
+            if kind == .networkSwitch, !value(patchPanelColumn).isEmpty, let panelPort = Int(value(patchPortColumn)), panelPort >= 1 {
+                patches.append((index, portNumber - 1, value(patchPanelColumn), panelPort))
+            }
+        }
+        for patch in patches {
+            guard let panel = devices.first(where: { $0.kind == .patchPanel && $0.name == patch.panel }) else { continue }
+            devices[patch.device].ports[patch.port].patchPanelID = panel.id
+            devices[patch.device].ports[patch.port].patchPanelPort = patch.panelPort
         }
         guard !devices.isEmpty else { throw ImportError.noDevices }
         return devices
@@ -138,12 +151,22 @@ enum PortMapDocument {
     /// Imported devices replace existing ones with the same type and name; the rest are added.
     static func merge(_ imported: [RackDevice], into existing: [RackDevice]) -> [RackDevice] {
         var result = existing
+        var renamedIDs: [UUID: UUID] = [:]
         for var device in imported {
             if let index = result.firstIndex(where: { $0.kind == device.kind && $0.name == device.name }) {
+                renamedIDs[device.id] = result[index].id
                 device.id = result[index].id
                 result[index] = device
             } else {
                 result.append(device)
+            }
+        }
+        // Keep imported patch links pointing at the panels they now replace.
+        for deviceIndex in result.indices {
+            for portIndex in result[deviceIndex].ports.indices {
+                if let id = result[deviceIndex].ports[portIndex].patchPanelID, let renamed = renamedIDs[id] {
+                    result[deviceIndex].ports[portIndex].patchPanelID = renamed
+                }
             }
         }
         return result
@@ -160,7 +183,13 @@ enum PortMapDocument {
             lines.append(.device(device))
             for (index, port) in device.ports.enumerated() {
                 let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
-                lines.append(.port(number: index + 1, connection: port.connection, camera: camera?.name ?? ""))
+                var connection = port.connection
+                if let patch = devices.patchLabel(for: port) {
+                    connection += connection.isEmpty ? "→ \(patch)" : "  → \(patch)"
+                } else if device.kind == .patchPanel, let feed = devices.switchPort(patchedTo: device.id, port: index + 1) {
+                    connection += connection.isEmpty ? "← \(feed.device.name) · \(feed.port)" : "  ← \(feed.device.name) · \(feed.port)"
+                }
+                lines.append(.port(number: index + 1, connection: connection, camera: camera?.name ?? ""))
             }
             lines.append(.spacer)
         }

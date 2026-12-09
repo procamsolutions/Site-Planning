@@ -17,6 +17,12 @@ nonisolated struct RackPort: Codable, Hashable, Sendable {
     var connection: String = ""
     /// The camera on this port, if it's one of the project's cameras.
     var cameraID: UUID?
+    /// Switch ports: the patch panel (in the same rack) this port is patched to.
+    var patchPanelID: UUID?
+    /// Switch ports: the 1-based port on `patchPanelID`.
+    var patchPanelPort: Int?
+
+    var isPatched: Bool { patchPanelID != nil && patchPanelPort != nil }
 }
 
 /// A network switch or patch panel in the recorder's rack, documented port by port.
@@ -51,7 +57,26 @@ nonisolated struct RackDevice: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
-    var usedPortCount: Int { ports.count { !$0.connection.isEmpty || $0.cameraID != nil } }
+    var usedPortCount: Int { ports.count { !$0.connection.isEmpty || $0.cameraID != nil || $0.isPatched } }
+}
+
+extension [RackDevice] {
+    /// The switch port patched to port `number` (1-based) of patch panel `panelID`.
+    func switchPort(patchedTo panelID: UUID, port number: Int) -> (device: RackDevice, port: Int)? {
+        for device in self where device.kind == .networkSwitch {
+            if let index = device.ports.firstIndex(where: { $0.patchPanelID == panelID && $0.patchPanelPort == number }) {
+                return (device, index + 1)
+            }
+        }
+        return nil
+    }
+
+    /// "Patch Panel 1 · 12" for a switch port's patch, or `nil` when unpatched.
+    func patchLabel(for port: RackPort) -> String? {
+        guard let id = port.patchPanelID, let number = port.patchPanelPort,
+              let panel = first(where: { $0.id == id }) else { return nil }
+        return "\(panel.name) · \(number)"
+    }
 }
 
 extension RackDevice {
@@ -82,6 +107,14 @@ nonisolated struct RecorderNode: Identifiable, Codable, Hashable, Sendable {
     var floorID: UUID?
     /// Network switches and patch panels in this recorder's rack.
     var rackDevices: [RackDevice] = []
+    /// Turns the rack clockwise on the plan, in degrees; at 0° its front faces down the plan.
+    var rotationDegrees: Double = 0
+    /// Rack size in the 3D view.
+    var rackWidthMeters: Double = 0.6
+    var rackHeightMeters: Double = 1.2
+
+    static let rackWidthRange: ClosedRange<Double> = 0.3...2.0
+    static let rackHeightRange: ClosedRange<Double> = 0.2...2.5
 
     static let channelPresets = [4, 8, 16, 32, 64, 128]
 
@@ -115,7 +148,10 @@ extension RecorderNode {
             totalChannels: try c.decode(.totalChannels, default: 8),
             storageCapacityTB: try c.decode(.storageCapacityTB, default: 4),
             floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID),
-            rackDevices: try c.decode(.rackDevices, default: [])
+            rackDevices: try c.decode(.rackDevices, default: []),
+            rotationDegrees: try c.decode(.rotationDegrees, default: 0),
+            rackWidthMeters: try c.decode(.rackWidthMeters, default: 0.6),
+            rackHeightMeters: try c.decode(.rackHeightMeters, default: 1.2)
         )
     }
 }
