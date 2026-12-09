@@ -111,22 +111,6 @@ struct DoorInspector: View {
                 )) {
                     ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                SliderRow(
-                    title: "Width",
-                    value: Binding(
-                        get: { door.widthMeters },
-                        set: { width in
-                            door.widthMeters = width
-                            // Keep the wider door fully on its wall.
-                            if let wall {
-                                let half = min(width, wall.lengthMeters) / 2
-                                door.centerOffsetMeters = min(max(door.centerOffsetMeters, half), max(half, wall.lengthMeters - half))
-                            }
-                        }
-                    ),
-                    range: 0.5...max(0.6, min(wall?.lengthMeters ?? 6, 6)),
-                    step: 0.05
-                )
                 Text(door.kind.occludesView ? "Drawn closed: blocks camera coverage." : "Cameras see through the opening.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -171,8 +155,23 @@ struct DoorInspector: View {
                     let half = min(door.widthMeters, wall.lengthMeters) / 2
                     let range = half...max(half, wall.lengthMeters - half)
                     SliderRow(title: "From Wall Start", value: $door.centerOffsetMeters, range: range, step: 0.05)
-                    LabeledContent("Wall Length", value: LengthFormatting.metersAndFeet(wall.lengthMeters))
                 }
+                SliderRow(
+                    title: "Width",
+                    value: Binding(
+                        get: { door.widthMeters },
+                        set: { width in
+                            door.widthMeters = width
+                            // Keep the wider door fully on its wall.
+                            if let wall {
+                                let half = min(width, wall.lengthMeters) / 2
+                                door.centerOffsetMeters = min(max(door.centerOffsetMeters, half), max(half, wall.lengthMeters - half))
+                            }
+                        }
+                    ),
+                    range: 0.5...max(0.6, min(wall?.lengthMeters ?? 6, 6)),
+                    step: 0.05
+                )
                 SliderRow(
                     title: "Height",
                     value: Binding(get: { door.effectiveHeightMeters }, set: { door.heightMeters = $0 }),
