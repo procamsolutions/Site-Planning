@@ -1609,6 +1609,35 @@ struct UIHostingTests {
         window.close()
     }
 
+    @Test("Editing a door in the inspector rebuilds the open 3D view")
+    func doorEditsRebuild3D() async throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        let wallID = try #require(store.project.walls.first?.id)
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        store.viewMode = .blueprint
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1200, height: 800))
+        func headerHeights() async throws -> [CGFloat] {
+            for _ in 0..<6 { try await Task.sleep(for: .milliseconds(50)); hosting.layoutSubtreeIfNeeded() }
+            var heights: [CGFloat] = []
+            store.blueprint.scene.rootNode.enumerateHierarchy { node, _ in
+                if node.name == "wall:\(wallID.uuidString)" {
+                    for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1, box.height < 2 { heights.append(box.height) } }
+                }
+            }
+            return heights
+        }
+        #expect(try await headerHeights().contains { abs($0 - 0.7) < 0.001 })   // 2.8 m wall, 2.1 m door.
+        store.project.doors[0].heightMeters = 2.5
+        #expect(try await headerHeights().contains { abs($0 - 0.3) < 0.001 })
+        window.close()
+    }
+
     @Test("Full workspace lays out in 2D, 3D and split modes")
     func workspaceModes() {
         let store = ProjectStore.preview

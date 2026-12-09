@@ -111,7 +111,22 @@ struct DoorInspector: View {
                 )) {
                     ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                NumberField(title: "Width", value: $door.widthMeters, unit: "m")
+                SliderRow(
+                    title: "Width",
+                    value: Binding(
+                        get: { door.widthMeters },
+                        set: { width in
+                            door.widthMeters = width
+                            // Keep the wider door fully on its wall.
+                            if let wall {
+                                let half = min(width, wall.lengthMeters) / 2
+                                door.centerOffsetMeters = min(max(door.centerOffsetMeters, half), max(half, wall.lengthMeters - half))
+                            }
+                        }
+                    ),
+                    range: 0.5...max(0.6, min(wall?.lengthMeters ?? 6, 6)),
+                    step: 0.05
+                )
                 Text(door.kind.occludesView ? "Drawn closed: blocks camera coverage." : "Cameras see through the opening.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -168,7 +183,7 @@ struct DoorInspector: View {
             } header: {
                 Text("Position & Size")
             } footer: {
-                Text("Drag the sliders to see the door move on the plan; height shows in 3D.")
+                Text("Drag the sliders to see the door change on the plan and in 3D.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

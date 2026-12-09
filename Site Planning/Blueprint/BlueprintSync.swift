@@ -8,6 +8,7 @@ private struct BlueprintInput: Equatable {
     var recorders: [RecorderNode]
     var cableRuns: [CableRun]
     var walls: [WallSegment]
+    var doors: [Door]
     var floors: [Floor]
     var currentFloorID: UUID?
     var options: BlueprintOptions
@@ -33,6 +34,7 @@ struct BlueprintSync: ViewModifier {
             recorders: store.project.recorders,
             cableRuns: store.project.cableRuns,
             walls: store.project.walls,
+            doors: store.project.doors,
             floors: store.project.floors,
             currentFloorID: store.currentFloorID,
             options: store.blueprintOptions,
