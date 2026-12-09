@@ -245,7 +245,7 @@ private struct WallView: View {
 
     var body: some View {
         let path = path
-        let isSelected = store.selection == .wall(wall.id)
+        let isSelected = store.selectedWallIDs.contains(wall.id)
         let color = wall.displayPlanColor(in: store.project.canvasMode)
         ZStack {
             if wall.kind == .fullWall {
@@ -255,7 +255,10 @@ private struct WallView: View {
             path.stroke(isSelected ? Color.accentColor : color.color, style: wall.kind.strokeStyle(selected: isSelected))
         }
         .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round)))
-        .onTapGesture { store.handleItemClick(.wall(wall.id)) }
+        .onTapGesture {
+            let extending = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+            store.handleItemClick(.wall(wall.id), extending: extending)
+        }
         .help(wall.kind.rawValue)
     }
 }

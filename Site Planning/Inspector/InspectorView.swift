@@ -19,6 +19,8 @@ struct InspectorView: View {
                 if let cable = store.binding(for: id, in: \.cableRuns) {
                     CableInspector(cable: cable, store: store)
                 }
+            case .wall where store.selectedWallIDs.count > 1:
+                MultiWallInspector(store: store)
             case .wall(let id):
                 if let wall = store.binding(for: id, in: \.walls) {
                     WallInspector(wall: wall, store: store)

@@ -195,8 +195,11 @@ final class BlueprintSceneController {
             if underlay.invertsForBlueprint { node.simdPosition.y += Float(currentElevation) }
             contentNode.addChildNode(node)
         }
+        // The ground stays at street level while editing upper floors so they stack above it; on a
+        // basement it drops to that level. Floors beneath it are hidden under the ground.
+        let groundElevation = min(currentElevation, 0)
         let slab = SCNNode()
-        slab.simdPosition.y = Float(currentElevation)
+        slab.simdPosition.y = Float(groundElevation)
         slab.addChildNode(floorNode(bounds: contentBounds))
         slab.addChildNode(gridNode(bounds: contentBounds))
         contentNode.addChildNode(slab)
@@ -211,6 +214,7 @@ final class BlueprintSceneController {
                 let walls = project.scoped(to: floor.id).walls
                 if let slab = slabNode(walls: walls, fallback: isCurrent ? contentBounds : nil) {
                     slab.simdPosition.y += level.simdPosition.y
+                    if level.simdPosition.y < Float(groundElevation) - 0.01 { slab.renderingOrder = -30 }
                     contentNode.addChildNode(slab)
                 }
             }
@@ -218,6 +222,10 @@ final class BlueprintSceneController {
                 level.opacity = 0.3
                 // Only the current floor's items can be picked.
                 level.enumerateHierarchy { node, _ in node.name = nil }
+                if level.simdPosition.y < Float(groundElevation) - 0.01 {
+                    // Drawn before the opaque ground so it covers them, the way soil hides a basement.
+                    level.enumerateHierarchy { node, _ in node.renderingOrder = -30 }
+                }
             }
             contentNode.addChildNode(level)
         }
@@ -318,9 +326,29 @@ final class BlueprintSceneController {
         return node
     }
 
-    /// An opaque floor slab under a level's walls (padded by 1 m), or under `fallback` when the
-    /// level has no walls. Its top sits just under the level's floor so the grid stays visible.
+    /// An opaque floor slab shaped like the outline of a level's walls. Without a closed outline it
+    /// covers the walls' bounds (padded by 1 m), or `fallback` when the level has no walls. Its top
+    /// sits just under the level's floor so the grid stays visible.
     private func slabNode(walls: [WallSegment], fallback: CGRect?) -> SCNNode? {
+        let thickness: CGFloat = 0.2
+        let outlines = FloorOutline.polygons(walls: walls)
+        if !outlines.isEmpty {
+            let path = NSBezierPath()
+            path.windingRule = .nonZero
+            for outline in outlines {
+                path.move(to: outline[0])
+                outline.dropFirst().forEach { path.line(to: $0) }
+                path.close()
+            }
+            let shape = SCNShape(path: path, extrusionDepth: thickness)
+            shape.materials = [litMaterial(BlueprintPalette.floor.scaled(by: 1.25))]
+            let node = SCNNode(geometry: shape)
+            // The path's (x, y) is plan (x, y); tipping it over maps plan y onto the scene's z.
+            node.eulerAngles.x = .pi / 2
+            node.simdPosition.y = Float(-0.04 - Double(thickness) / 2)
+            node.name = "slab"
+            return node
+        }
         let points = walls.flatMap { [$0.start, $0.end] }
         var bounds: CGRect
         if let first = points.first {
@@ -331,7 +359,6 @@ final class BlueprintSceneController {
         } else {
             return nil
         }
-        let thickness: CGFloat = 0.2
         let box = SCNBox(width: bounds.width, height: thickness, length: bounds.height, chamferRadius: 0)
         box.materials = [litMaterial(BlueprintPalette.floor.scaled(by: 1.25))]
         let node = SCNNode(geometry: box)

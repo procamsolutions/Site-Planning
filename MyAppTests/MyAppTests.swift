@@ -1804,3 +1804,87 @@ struct RecorderAndValidationTests {
         #expect(decoded == project)
     }
 }
+
+@Suite("Floor outlines")
+@MainActor
+struct FloorOutlineTests {
+    private func walls(_ points: [(CGFloat, CGFloat)], closed: Bool = true) -> [WallSegment] {
+        let corners = points.map { CGPoint(x: $0.0, y: $0.1) }
+        let ends = closed ? corners + [corners[0]] : corners
+        return zip(ends, ends.dropFirst()).map { WallSegment(start: $0, end: $1) }
+    }
+
+    @Test("An L-shaped building with interior walls outlines just the outside")
+    func lShapeWithInteriorWalls() throws {
+        var all = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)])
+        all.append(WallSegment(start: CGPoint(x: 0, y: 6), end: CGPoint(x: 20, y: 6)))   // Corner to corner across.
+        all.append(WallSegment(start: CGPoint(x: 4, y: 6), end: CGPoint(x: 4, y: 3)))    // Dead end inside.
+        let outlines = FloorOutline.polygons(walls: all)
+        let outline = try #require(outlines.first)
+        #expect(outlines.count == 1)
+        #expect(abs(abs(FloorOutline.area(of: outline)) - (20 * 10 + 8 * 15)) < 0.01)
+    }
+
+    @Test("Open wall chains give no outline; separate buildings give one each")
+    func openAndSeparate() {
+        #expect(FloorOutline.polygons(walls: walls([(0, 0), (10, 0), (10, 10)], closed: false)).isEmpty)
+        let two = walls([(0, 0), (5, 0), (5, 5), (0, 5)]) + walls([(10, 0), (14, 0), (14, 3), (10, 3)])
+        let areas = FloorOutline.polygons(walls: two).map { abs(FloorOutline.area(of: $0)) }.sorted()
+        #expect(areas.count == 2 && abs(areas[0] - 12) < 0.01 && abs(areas[1] - 25) < 0.01)
+    }
+
+    @Test("Solid floors follow the wall outline; floors above stack over the ground, basements under it")
+    func solidFloorsAndStacking() throws {
+        let store = ProjectStore(project: ProjectModel())
+        let ground = store.currentFloorID
+        store.project.walls = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)]).map { var w = $0; w.floorID = ground; return w }
+        store.addFloor(below: false)
+        let upper = try #require(store.currentFloorID)
+        store.currentFloorID = ground
+        store.addFloor(below: true)
+        let basement = try #require(store.currentFloorID)
+        #expect(store.project.elevationMeters(ofFloor: upper) > 0)
+        #expect(store.project.elevationMeters(ofFloor: basement) < 0)
+        #expect(store.project.floorsTopDown.map(\.id) == [upper, ground, basement].compactMap { $0 })
+
+        var options = BlueprintOptions()
+        options.solidFloors = true
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: upper, options: options, underlay: nil, selection: nil)
+        var slabs: [SCNNode] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in if node.geometry is SCNShape { slabs.append(node) } }
+        #expect(slabs.count == 3)
+        // L-shaped, not the padded bounding box.
+        let (minimum, maximum) = try #require(slabs.first).boundingBox
+        #expect(abs(CGFloat(maximum.x - minimum.x) - 20) < 0.01)
+        #expect(abs(CGFloat(maximum.y - minimum.y) - 25) < 0.01)
+        // The ground grid stays at street level while an upper floor is edited.
+        let gridPlane = try #require(controller.scene.rootNode.childNodes(passingTest: { node, _ in node.geometry is SCNPlane }).first)
+        #expect(abs(gridPlane.worldPosition.y) < 0.1)
+    }
+
+    @Test("⇧-clicking walls builds a multi-selection whose dimensions change together")
+    func multiWallSelection() throws {
+        let store = ProjectStore(project: ProjectModel())
+        store.project.walls = walls([(0, 0), (10, 0), (10, 5), (0, 5)]).map { var w = $0; w.floorID = store.currentFloorID; return w }
+        let ids = store.project.walls.map(\.id)
+        store.handleItemClick(.wall(ids[0]))
+        store.handleItemClick(.wall(ids[1]), extending: true)
+        store.handleItemClick(.wall(ids[2]), extending: true)
+        #expect(store.selectedWallIDs == Set(ids[0...2]))
+        store.setSelectedWalls(\.thicknessMeters, to: 0.25)
+        store.setSelectedWalls(\.heightMeters, to: 4)
+        #expect(store.project.walls.filter { $0.thicknessMeters == 0.25 && $0.heightMeters == 4 }.count == 3)
+        #expect(store.project.walls[3].heightMeters == 2.8)
+        // ⇧-clicking the main wall again drops it but keeps the rest.
+        store.handleItemClick(.wall(ids[0]), extending: true)
+        #expect(store.selectedWallIDs == Set(ids[1...2]))
+        // A plain click goes back to one wall; Select All takes the whole floor.
+        store.handleItemClick(.wall(ids[3]))
+        #expect(store.selectedWallIDs == [ids[3]])
+        store.selectAllWalls()
+        #expect(store.selectedWallIDs == Set(ids))
+        store.deleteSelection()
+        #expect(store.project.walls.isEmpty)
+    }
+}

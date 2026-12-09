@@ -111,7 +111,19 @@ final class ProjectStore {
     /// Presents the Export Installation Package sheet.
     var isExportSheetPresented = false
 
-    var selection: CanvasSelection?
+    var selection: CanvasSelection? {
+        didSet {
+            if case .wall = selection {} else { extraSelectedWallIDs.removeAll() }
+        }
+    }
+    /// Walls ⇧- or ⌘-clicked in addition to the selected wall, so several can be edited at once.
+    private(set) var extraSelectedWallIDs: Set<UUID> = []
+
+    /// Every selected wall: the selected one plus any added with ⇧ or ⌘.
+    var selectedWallIDs: Set<UUID> {
+        guard case .wall(let id) = selection else { return [] }
+        return extraSelectedWallIDs.union([id])
+    }
     var tool: CanvasTool = .select {
         didSet {
             cancelInProgressDrawing()
@@ -199,6 +211,7 @@ final class ProjectStore {
             cancelInProgressDrawing()
             // Keep the selection only if it's still visible (photos are listed for all floors).
             if let selection, !floorProject.contains(selection), !isPhoto(selection) { self.selection = nil }
+            extraSelectedWallIDs.removeAll()
         }
     }
 
@@ -451,12 +464,46 @@ final class ProjectStore {
     }
 
     /// Handles a click on an existing item. The cable tool uses items as endpoints.
-    func handleItemClick(_ item: CanvasSelection) {
+    /// With `extending` (⇧/⌘-click), walls are added to or removed from a multi-wall selection.
+    func handleItemClick(_ item: CanvasSelection, extending: Bool = false) {
         if tool == .cable {
             handleCableEndpointClick(item)
             return
         }
+        if extending, case .wall(let id) = item, case .wall(let primary) = selection {
+            if id == primary {
+                // Hand the selection to another wall, or clear it if this was the only one.
+                if let next = extraSelectedWallIDs.first {
+                    extraSelectedWallIDs.remove(next)
+                    let remaining = extraSelectedWallIDs
+                    selection = .wall(next)
+                    extraSelectedWallIDs = remaining
+                } else {
+                    selection = nil
+                }
+            } else if extraSelectedWallIDs.remove(id) == nil {
+                extraSelectedWallIDs.insert(id)
+            }
+            return
+        }
+        extraSelectedWallIDs.removeAll()
         selection = item
+    }
+
+    /// Selects every wall on the current floor.
+    func selectAllWalls() {
+        let ids = floorProject.walls.map(\.id)
+        guard let first = ids.first else { return }
+        selection = .wall(first)
+        extraSelectedWallIDs = Set(ids.dropFirst())
+    }
+
+    /// Sets a dimension on every selected wall.
+    func setSelectedWalls(_ keyPath: WritableKeyPath<WallSegment, Double>, to value: Double) {
+        let ids = selectedWallIDs
+        for index in project.walls.indices where ids.contains(project.walls[index].id) {
+            project.walls[index][keyPath: keyPath] = value
+        }
     }
 
     /// Route Cable works in either direction: click a camera or a recorder to start, then the
@@ -672,9 +719,10 @@ final class ProjectStore {
             }
         case .cable(let id):
             project.cableRuns.removeAll { $0.id == id }
-        case .wall(let id):
-            project.walls.removeAll { $0.id == id }
-            project.doors.removeAll { $0.wallID == id }
+        case .wall:
+            let ids = selectedWallIDs
+            project.walls.removeAll { ids.contains($0.id) }
+            project.doors.removeAll { ids.contains($0.wallID) }
         case .photo(let id):
             project.photos.removeAll { $0.id == id }
             thumbnailCache[id] = nil
