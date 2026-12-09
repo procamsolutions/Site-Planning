@@ -80,9 +80,15 @@ struct WallInspector: View {
                 LabeledContent("Length", value: "\(wall.lengthMeters.formatted(.number.precision(.fractionLength(2)))) m")
             }
 
-            Section("Dimensions") {
-                NumberField(title: "Height", value: $wall.heightMeters, unit: "m")
-                NumberField(title: "Thickness", value: $wall.thicknessMeters, unit: "m")
+            Section {
+                SliderRow(title: "Thickness", value: $wall.thicknessMeters, range: ProjectStore.wallThicknessRange, step: 0.01)
+                SliderRow(title: "Height", value: $wall.heightMeters, range: 0.5...10, step: 0.05)
+            } header: {
+                Text("Dimensions")
+            } footer: {
+                Text("Drag the sliders to see the wall change in 3D.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
