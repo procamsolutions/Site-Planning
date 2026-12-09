@@ -86,12 +86,18 @@ struct WallInspector: View {
             } header: {
                 Text("Dimensions")
             } footer: {
-                Text("Drag the sliders to see the wall change in 3D. ⇧-click more walls to adjust them together.")
+                Text(PlatformInfo.isTouchDevice
+                     ? "Drag the sliders to see the wall change in 3D. Turn on Tap Walls to Add Them to adjust several together."
+                     : "Drag the sliders to see the wall change in 3D. ⇧-click more walls to adjust them together.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section {
+                if PlatformInfo.isTouchDevice {
+                    // No ⇧ key without a keyboard: tapping walls adds them while this is on.
+                    Toggle("Tap Walls to Add Them", isOn: Bindable(store).isMultiSelecting)
+                }
                 Button("Select All Walls on This Floor", systemImage: "square.dashed") { store.selectAllWalls() }
                 DeleteSelectionButton(title: "Delete Wall", store: store)
             }
@@ -254,12 +260,17 @@ struct MultiWallInspector: View {
             } header: {
                 Text("Dimensions")
             } footer: {
-                Text("Changes apply to all \(walls.count) selected walls. ⇧-click a wall to add or remove it.")
+                Text(PlatformInfo.isTouchDevice
+                     ? "Changes apply to all \(walls.count) selected walls. With Tap Walls to Add Them on, tap a wall to add or remove it."
+                     : "Changes apply to all \(walls.count) selected walls. ⇧-click a wall to add or remove it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section {
+                if PlatformInfo.isTouchDevice {
+                    Toggle("Tap Walls to Add Them", isOn: Bindable(store).isMultiSelecting)
+                }
                 Button("Select All Walls on This Floor", systemImage: "square.dashed") { store.selectAllWalls() }
                 DeleteSelectionButton(title: "Delete \(walls.count) Walls", store: store)
             }

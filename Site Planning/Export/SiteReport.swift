@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct SiteReportOptions: Equatable {
     var title: String
@@ -316,7 +315,7 @@ struct SiteLayoutDrawing: View {
             ZStack(alignment: .topLeading) {
                 Color(white: 0.97)
                 if let underlay {
-                    Image(nsImage: underlay.image)
+                    Image(platformImage: underlay.image)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: underlay.planRect.width * scale, height: underlay.planRect.height * scale)

@@ -73,25 +73,24 @@ struct MapCanvasView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 6) {
+            #if os(macOS)
             HStack(spacing: 8) {
                 searchField
-                Picker("Map Style", selection: $style) {
-                    ForEach(SatelliteStyle.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-
-                Toggle(isOn: lockBinding) {
-                    Label(
-                        store.isMapLocked ? "Map Locked" : "Lock Map & Calibrate",
-                        systemImage: store.isMapLocked ? "lock.fill" : "lock.open"
-                    )
-                }
-                .toggleStyle(.button)
-                .disabled(store.mapVisibleRegion == nil)
-                .help("Freeze pan and zoom so items can be placed at true scale")
+                styleAndLock
             }
+            #else
+            // One row when there's room; otherwise the style and lock controls go underneath.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    searchField
+                    styleAndLock
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    searchField
+                    HStack(spacing: 8) { styleAndLock }
+                }
+            }
+            #endif
 
             if !results.isEmpty {
                 searchResults
@@ -104,6 +103,26 @@ struct MapCanvasView: View {
             }
         }
         .padding(12)
+    }
+
+    @ViewBuilder private var styleAndLock: some View {
+            Picker("Map Style", selection: $style) {
+                ForEach(SatelliteStyle.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+
+            Toggle(isOn: lockBinding) {
+                Label(
+                    store.isMapLocked ? "Map Locked" : "Lock Map & Calibrate",
+                    systemImage: store.isMapLocked ? "lock.fill" : "lock.open"
+                )
+            }
+            .toggleStyle(.button)
+            .fixedSize()
+            .disabled(store.mapVisibleRegion == nil)
+            .help("Freeze pan and zoom so items can be placed at true scale")
     }
 
     private var searchField: some View {
@@ -172,15 +191,15 @@ struct MapCanvasView: View {
 
     // MARK: Search
 
-    // macOS 26 replaced MKMapItem's placemark with `location`/`address`; use whichever exists.
+    // macOS/iPadOS 26 replaced MKMapItem's placemark with `location`/`address`; use whichever exists.
 
     static func coordinate(of item: MKMapItem) -> CLLocationCoordinate2D {
-        if #available(macOS 26, *) { return item.location.coordinate }
+        if #available(macOS 26, iOS 26, *) { return item.location.coordinate }
         return item.placemark.coordinate
     }
 
     static func addressText(for item: MKMapItem) -> String? {
-        if #available(macOS 26, *) { return item.address?.shortAddress ?? item.address?.fullAddress }
+        if #available(macOS 26, iOS 26, *) { return item.address?.shortAddress ?? item.address?.fullAddress }
         return item.placemark.title
     }
 
@@ -266,9 +285,13 @@ extension CanvasProjection {
 
 private extension MKMapView {
     /// Converts between the view's own coordinates and top-down (SwiftUI-style) coordinates;
-    /// flipping is its own inverse.
+    /// flipping is its own inverse. UIKit views are always top-down.
     func topDownPoint(_ point: CGPoint) -> CGPoint {
+        #if os(macOS)
         isFlipped ? point : CGPoint(x: point.x, y: bounds.height - point.y)
+        #else
+        point
+        #endif
     }
 }
 
@@ -276,7 +299,7 @@ private extension MKMapView {
 
 /// A flat, north-up satellite `MKMapView`. Hosting it directly (rather than SwiftUI's `Map`)
 /// means its bounds are exactly the overlay's frame, so its own conversions are exact.
-struct SatelliteMapView: NSViewRepresentable {
+struct SatelliteMapView {
     /// Gives the canvas the map view for coordinate conversion, plus a revision that changes
     /// whenever the map moves or resizes so the overlay redraws. Shared by reference, so MapKit
     /// callbacks reach the canvas no matter when SwiftUI last updated this representable.
@@ -292,6 +315,7 @@ struct SatelliteMapView: NSViewRepresentable {
         }
     }
 
+#if os(macOS)
     /// Reports size changes (which move every point without a camera change) and the pointer.
     ///
     /// The pointer is tracked here rather than with SwiftUI's hover: over this AppKit view,
@@ -339,6 +363,42 @@ struct SatelliteMapView: NSViewRepresentable {
             onPointerMove?(topDownPoint(convert(event.locationInWindow, from: nil)))
         }
     }
+    #else
+    /// Reports size changes (which move every point without a camera change) and the pointer:
+    /// Apple Pencil hover (on iPads that support it) and a trackpad or mouse pointer, so the wall
+    /// and cable previews follow them before anything is placed.
+    final class TrackingMapView: MKMapView {
+        var onResize: (() -> Void)?
+        /// Pointer location in top-down view coordinates, or `nil` when it leaves the map.
+        var onPointerMove: ((CGPoint?) -> Void)?
+        private var lastSize: CGSize = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size != lastSize {
+                lastSize = bounds.size
+                onResize?()
+            }
+        }
+
+        @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+            switch gesture.state {
+            case .began, .changed: onPointerMove?(gesture.location(in: self))
+            default: onPointerMove?(nil)
+            }
+        }
+    }
+    #endif
 
     struct RegionRequest: Equatable {
         let id = UUID()
@@ -358,13 +418,13 @@ struct SatelliteMapView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(handle: handle) }
 
-    func makeNSView(context: Context) -> MKMapView {
+    fileprivate func makeMapView(coordinator: Coordinator) -> MKMapView {
         let mapView = TrackingMapView()
-        mapView.onResize = { [weak mapView, coordinator = context.coordinator] in
+        mapView.onResize = { [weak mapView, coordinator] in
             guard let mapView else { return }
             coordinator.mapViewDidResize(mapView)
         }
-        mapView.delegate = context.coordinator
+        mapView.delegate = coordinator
         mapView.isRotateEnabled = false
         mapView.isPitchEnabled = false
         mapView.showsCompass = false
@@ -375,8 +435,7 @@ struct SatelliteMapView: NSViewRepresentable {
         return mapView
     }
 
-    func updateNSView(_ mapView: MKMapView, context: Context) {
-        let coordinator = context.coordinator
+    fileprivate func updateMapView(_ mapView: MKMapView, coordinator: Coordinator) {
         coordinator.parent = self
         (mapView as? TrackingMapView)?.onPointerMove = onPointerMove
         if coordinator.appliedStyle != style {
@@ -410,7 +469,11 @@ struct SatelliteMapView: NSViewRepresentable {
             }
             pendingRegion = nil
             mapView.setRegion(region, animated: false)
+            #if os(macOS)
             mapView.layoutSubtreeIfNeeded()
+            #else
+            mapView.layoutIfNeeded()
+            #endif
             // MapKit applies the jump lazily and doesn't always report it through its delegate,
             // which left the overlay drawn for the previous camera: redraw now and once more
             // after MapKit has settled.
@@ -439,6 +502,18 @@ struct SatelliteMapView: NSViewRepresentable {
         }
     }
 }
+
+#if os(macOS)
+extension SatelliteMapView: NSViewRepresentable {
+    func makeNSView(context: Context) -> MKMapView { makeMapView(coordinator: context.coordinator) }
+    func updateNSView(_ mapView: MKMapView, context: Context) { updateMapView(mapView, coordinator: context.coordinator) }
+}
+#else
+extension SatelliteMapView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MKMapView { makeMapView(coordinator: context.coordinator) }
+    func updateUIView(_ mapView: MKMapView, context: Context) { updateMapView(mapView, coordinator: context.coordinator) }
+}
+#endif
 
 extension MapRegion {
     init(_ region: MKCoordinateRegion) {

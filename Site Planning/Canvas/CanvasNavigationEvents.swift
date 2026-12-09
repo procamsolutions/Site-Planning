@@ -1,6 +1,10 @@
 import SwiftUI
-import AppKit
 import CoreGraphics
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Callbacks from the AppKit event layer, in the canvas's top-left-origin view coordinates.
 struct CanvasNavigationHandlers {
@@ -10,6 +14,7 @@ struct CanvasNavigationHandlers {
     var pan: (CGSize) -> Void = { _ in }
 }
 
+#if os(macOS)
 /// Adds mouse/trackpad navigation to a SwiftUI canvas:
 /// - Mouse scroll wheel: zoom toward the pointer. Shift-scroll / horizontal wheel pans.
 /// - Trackpad pinch: zoom toward the pointer. Two-finger scroll: pan (⌘/⌥ + scroll zooms).
@@ -220,3 +225,114 @@ final class CanvasNavigationNSView: NSView {
         CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(spaceKeyCode))
     }
 }
+#else
+
+/// Adds touch navigation to a SwiftUI canvas on iPad:
+/// - Pinch: zoom around the fingers.
+/// - Two-finger drag, or trackpad / Magic Keyboard scroll: pan.
+/// - One-finger drag pans too while "Only Draw with Apple Pencil" is on, since fingers then
+///   navigate and the Pencil draws.
+///
+/// Place it in the canvas's `.background`. Like the Mac version it never takes part in
+/// hit-testing: its recognizers live on the window and only act on touches inside its bounds,
+/// so SwiftUI taps and drags on the canvas keep working.
+struct CanvasNavigationEventView: UIViewRepresentable {
+    var handlers: CanvasNavigationHandlers
+
+    func makeUIView(context: Context) -> CanvasNavigationUIView {
+        let view = CanvasNavigationUIView()
+        view.handlers = handlers
+        return view
+    }
+
+    func updateUIView(_ uiView: CanvasNavigationUIView, context: Context) {
+        uiView.handlers = handlers
+    }
+
+    static func dismantleUIView(_ uiView: CanvasNavigationUIView, coordinator: ()) {
+        uiView.removeRecognizers()
+    }
+}
+
+final class CanvasNavigationUIView: UIView, UIGestureRecognizerDelegate {
+    var handlers = CanvasNavigationHandlers()
+
+    private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+    private lazy var twoFingerPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.minimumNumberOfTouches = 2
+        pan.allowedScrollTypesMask = .continuous
+        return pan
+    }()
+    private lazy var fingerPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        return pan
+    }()
+    private var lastPinchScale: CGFloat = 1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false  // Invisible to hit-testing.
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        isUserInteractionEnabled = false
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        removeRecognizers()
+        guard let window else { return }
+        for recognizer in [pinch, twoFingerPan, fingerPan] as [UIGestureRecognizer] {
+            recognizer.delegate = self
+            window.addGestureRecognizer(recognizer)
+        }
+    }
+
+    func removeRecognizers() {
+        for recognizer in [pinch, twoFingerPan, fingerPan] as [UIGestureRecognizer] {
+            recognizer.view?.removeGestureRecognizer(recognizer)
+        }
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began { lastPinchScale = 1 }
+        guard gesture.state == .changed || gesture.state == .began else { return }
+        let step = gesture.scale / lastPinchScale
+        lastPinchScale = gesture.scale
+        handlers.zoom(step, gesture.location(in: self))
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        handlers.pan(CGSize(width: delta.x, height: delta.y))
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    /// Only touches that land on this canvas (and aren't covered by another view) count.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard !isHidden, bounds.contains(touch.location(in: self)) else { return false }
+        if gestureRecognizer === fingerPan { return PencilSettings.fingersNavigate }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        // Trackpad scrolls carry no touches; accept them when the pointer is over the canvas.
+        if event.type == .scroll, let window {
+            let location = gestureRecognizer.location(in: window)
+            return bounds.contains(convert(location, from: window))
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Pinch and two-finger pan together, like Maps.
+        (gestureRecognizer === pinch && other === twoFingerPan) || (gestureRecognizer === twoFingerPan && other === pinch)
+    }
+}
+#endif

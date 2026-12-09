@@ -137,7 +137,12 @@ private struct FloorControls: View {
                     Button("Floor Above", systemImage: "arrow.up.square") { store.addFloor(below: false) }
                     Button("Basement Below", systemImage: "arrow.down.square") { store.addFloor(below: true) }
                 }
+                #if os(macOS)
                 .fixedSize()
+                #else
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxHeight: 36)
+                #endif
                 .help("New floors start with a copy of this floor's walls")
                 Spacer()
                 Button("Delete Floor", systemImage: "trash", role: .destructive) {
@@ -167,11 +172,10 @@ private struct PhotoControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button("Add Photos…", systemImage: "photo.badge.plus") {
-                store.presentPhotoImporter(linkedTo: store.selectedPhotoSubject)
-            }
-            .help("Add photos; if a camera or recorder is selected they're linked to it")
-            Text("To take one with your iPhone, choose File › Import from iPhone.")
+            AddPhotosButton(store: store, subject: store.selectedPhotoSubject)
+            Text(PlatformInfo.isTouchDevice
+                 ? "Photos taken or added while a camera or recorder is selected are linked to it."
+                 : "To take one with your iPhone, choose File › Import from iPhone.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

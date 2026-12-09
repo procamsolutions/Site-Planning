@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import Observation
 
 /// The active canvas editing tool.
@@ -76,6 +75,14 @@ enum CanvasSelection: Hashable {
     case wall(UUID)
     case photo(UUID)
     case door(UUID)
+
+    /// Items that can be dragged to a new spot on the plan.
+    var isMovable: Bool {
+        switch self {
+        case .camera, .recorder, .door: true
+        case .cable, .wall, .photo: false
+        }
+    }
 }
 
 enum LengthUnit: String, CaseIterable, Identifiable {
@@ -113,9 +120,14 @@ final class ProjectStore {
 
     var selection: CanvasSelection? {
         didSet {
-            if case .wall = selection {} else { extraSelectedWallIDs.removeAll() }
+            if case .wall = selection {} else {
+                extraSelectedWallIDs.removeAll()
+                isMultiSelecting = false
+            }
         }
     }
+    /// Touch-friendly ⇧: while on, tapping walls adds them to (or removes them from) the selection.
+    var isMultiSelecting = false
     /// Walls ⇧- or ⌘-clicked in addition to the selected wall, so several can be edited at once.
     private(set) var extraSelectedWallIDs: Set<UUID> = []
 
@@ -126,6 +138,7 @@ final class ProjectStore {
     }
     var tool: CanvasTool = .select {
         didSet {
+            if oldValue != tool { previousTool = oldValue }
             cancelInProgressDrawing()
             // The plan is view-only while the satellite map is unlocked, so picking an editing
             // tool locks the map at its current view — otherwise its clicks would do nothing.
@@ -133,6 +146,14 @@ final class ProjectStore {
                 lockMap()
             }
         }
+    }
+
+    /// The tool used before the current one, for Apple Pencil's "switch to last used tool".
+    private(set) var previousTool: CanvasTool = .select
+
+    /// Flips between the current and previous tool (Apple Pencil double-tap or squeeze).
+    func switchToPreviousTool() {
+        tool = previousTool == tool ? .select : previousTool
     }
 
     /// Last cursor location over the canvas, in meters.
@@ -191,7 +212,7 @@ final class ProjectStore {
     var referenceUnit: LengthUnit = .meters
 
     // MARK: Floor plan
-    private(set) var floorPlanImage: NSImage?
+    private(set) var floorPlanImage: PlatformImage?
     /// Floor-plan size in image pixels (PDF pages use their point size).
     private(set) var floorPlanPixelSize: CGSize = .zero
     /// Changes whenever a different floor-plan image is loaded.
@@ -221,7 +242,7 @@ final class ProjectStore {
     var photoImportSubject: PhotoSubject?
     /// Photo waiting to be pinned by the next canvas click.
     var pendingPhotoPinID: UUID?
-    @ObservationIgnored private var thumbnailCache: [UUID: NSImage] = [:]
+    @ObservationIgnored private var thumbnailCache: [UUID: PlatformImage] = [:]
 
     init(project: ProjectModel = ProjectModel()) {
         var project = project
@@ -282,7 +303,26 @@ final class ProjectStore {
         project.canvasMode == .floorPlan && (referenceLengthMeters ?? 0) > 0 && referenceLength > 0
     }
 
+    /// Hint for the status bar, in the wording of the current device (click vs. tap).
     var statusHint: String {
+        PlatformInfo.isTouchDevice ? Self.touchWording(pointerHint) : pointerHint
+    }
+
+    /// Rewrites a mouse-and-keyboard hint for touch: tap instead of click, and the Done button
+    /// in place of Return/Esc.
+    static func touchWording(_ hint: String) -> String {
+        hint.replacingOccurrences(of: "Return or Esc to finish", with: "Done to finish")
+            .replacingOccurrences(of: "Return or click the last point to end here", with: "Done or tap the last point to end here")
+            .replacingOccurrences(of: " · Esc cancels", with: " · Cancel stops")
+            .replacingOccurrences(of: " · Esc to cancel", with: "")
+            .replacingOccurrences(of: " · hold ⇧ to snap to 45°", with: "")
+            .replacingOccurrences(of: " (⇧ 45°)", with: "")
+            .replacingOccurrences(of: " (⌥ to place freely)", with: "")
+            .replacingOccurrences(of: "Click", with: "Tap")
+            .replacingOccurrences(of: "click", with: "tap")
+    }
+
+    private var pointerHint: String {
         if pendingPhotoPinID != nil {
             return canPlaceItems ? "Click the plan where the photo was taken · Esc to cancel" : "Lock the map, then click where the photo was taken"
         }
@@ -448,6 +488,43 @@ final class ProjectStore {
         return best.map { ($0.wall, $0.offset) }
     }
 
+    /// What a tap at `point` lands on, for touch screens where a background tap can win over a
+    /// thin line's own tap: the nearest camera or recorder within `deviceRadius`, otherwise a
+    /// cable or wall within `lineRadius` (all in meters, current floor only).
+    func item(at point: CGPoint, deviceRadius: Double, lineRadius: Double) -> CanvasSelection? {
+        func distance(_ a: CGPoint, _ b: CGPoint) -> Double { Double(hypot(a.x - b.x, a.y - b.y)) }
+        let plan = floorProject
+        let devices: [(CanvasSelection, Double)] =
+            plan.cameras.map { (.camera($0.id), distance($0.position, point)) } +
+            plan.recorders.map { (.recorder($0.id), distance($0.position, point)) }
+        if let device = devices.filter({ $0.1 <= deviceRadius }).min(by: { $0.1 < $1.1 }) { return device.0 }
+
+        let doors: [(CanvasSelection, Double)] = plan.doors.compactMap { door in
+            guard let wall = plan.walls.first(where: { $0.id == door.wallID }),
+                  let geometry = DoorGeometry(door: door, wall: wall) else { return nil }
+            let center = CGPoint(x: (geometry.jambStart.x + geometry.jambEnd.x) / 2, y: (geometry.jambStart.y + geometry.jambEnd.y) / 2)
+            let reach = max(deviceRadius, door.widthMeters / 2)
+            let d = distance(center, point)
+            return d <= reach ? (.door(door.id), d) : nil
+        }
+        if let door = doors.min(by: { $0.1 < $1.1 }) { return door.0 }
+
+        func segmentDistance(_ a: CGPoint, _ b: CGPoint) -> Double {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let lengthSquared = dx * dx + dy * dy
+            guard lengthSquared > 0 else { return distance(a, point) }
+            let t = min(max(((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared, 0), 1)
+            return distance(CGPoint(x: a.x + dx * t, y: a.y + dy * t), point)
+        }
+        let cable = plan.cableRuns
+            .map { run in (run, zip(run.waypoints, run.waypoints.dropFirst()).map { segmentDistance($0, $1) }.min() ?? .infinity) }
+            .filter { $0.1 <= lineRadius }
+            .min { $0.1 < $1.1 }
+        if let cable { return .cable(cable.0.id) }
+        if let (wall, _) = nearestWall(to: point, radius: lineRadius) { return .wall(wall.id) }
+        return nil
+    }
+
     /// Puts a new door of `newDoorKind` on the nearest wall within `radius` meters, centered where
     /// the wall was clicked. Returns `false` (and adds nothing) when no wall is that close.
     @discardableResult
@@ -472,14 +549,12 @@ final class ProjectStore {
         }
         if extending, case .wall(let id) = item, case .wall(let primary) = selection {
             if id == primary {
-                // Hand the selection to another wall, or clear it if this was the only one.
+                // Hand the selection to another wall; the only selected wall stays selected.
                 if let next = extraSelectedWallIDs.first {
                     extraSelectedWallIDs.remove(next)
                     let remaining = extraSelectedWallIDs
                     selection = .wall(next)
                     extraSelectedWallIDs = remaining
-                } else {
-                    selection = nil
                 }
             } else if extraSelectedWallIDs.remove(id) == nil {
                 extraSelectedWallIDs.insert(id)
@@ -836,7 +911,7 @@ final class ProjectStore {
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            guard NSImage(data: data) != nil else {
+            guard PlatformImage.load(data: data) != nil else {
                 importErrorMessage = "“\(url.lastPathComponent)” isn’t a readable PNG, JPEG, or PDF."
                 return
             }
@@ -849,19 +924,15 @@ final class ProjectStore {
     }
 
     func reloadFloorPlanImage() {
-        guard let data = project.floorPlanImageData, let image = NSImage(data: data) else {
+        guard let data = project.floorPlanImageData, let loaded = PlatformImage.load(data: data) else {
             floorPlanImage = nil
             floorPlanPixelSize = .zero
             return
         }
-        floorPlanImage = image
+        floorPlanImage = loaded.image
         floorPlanImageID = UUID()
-        // Use true pixel dimensions for bitmaps so DPI metadata doesn't skew the scale.
-        if let bitmap = image.representations.first as? NSBitmapImageRep {
-            floorPlanPixelSize = CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
-        } else {
-            floorPlanPixelSize = image.size
-        }
+        // True pixel dimensions for bitmaps, so DPI metadata doesn't skew the scale.
+        floorPlanPixelSize = loaded.pixelSize
         floorPlanNeedsFit = true
     }
 
@@ -1044,10 +1115,10 @@ final class ProjectStore {
     }
 
     /// A cached small preview for lists and inspectors.
-    func thumbnail(for photo: SitePhoto) -> NSImage? {
+    func thumbnail(for photo: SitePhoto) -> PlatformImage? {
         if let cached = thumbnailCache[photo.id] { return cached }
         guard let cgImage = photo.thumbnail(maxPixelSize: 480) else { return nil }
-        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        let image = PlatformImage.make(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height))
         thumbnailCache[photo.id] = image
         return image
     }

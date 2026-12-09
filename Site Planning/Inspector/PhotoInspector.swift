@@ -1,10 +1,15 @@
 import SwiftUI
+import QuickLook
+#if os(macOS)
 import AppKit
+#endif
 
 /// Editor for a site photo: preview, caption, linked device and pin on the plan.
 struct PhotoInspector: View {
     @Binding var photo: SitePhoto
     var store: ProjectStore
+    /// The full-size photo shown in Quick Look on iPad.
+    @State private var previewURL: URL?
 
     var body: some View {
         Form {
@@ -13,7 +18,7 @@ struct PhotoInspector: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 220)
                     .onTapGesture(count: 2) { openInPreview() }
-                Button("Open in Preview", systemImage: "arrow.up.forward.square") { openInPreview() }
+                Button(PlatformInfo.isTouchDevice ? "View Full Size" : "Open in Preview", systemImage: "arrow.up.forward.square") { openInPreview() }
                     .help("Open the full-size photo (or double-click the preview)")
             }
 
@@ -75,6 +80,7 @@ struct PhotoInspector: View {
             }
         }
         .formStyle(.grouped)
+        .quickLookPreview($previewURL)
     }
 
     private func label(_ name: String, floorID: UUID?) -> String {
@@ -90,7 +96,11 @@ struct PhotoInspector: View {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try photo.imageData.write(to: url)
+            #if os(macOS)
             NSWorkspace.shared.open(url)
+            #else
+            previewURL = url
+            #endif
         } catch {
             store.importErrorMessage = "Couldn’t open the photo: \(error.localizedDescription)"
         }
@@ -118,13 +128,13 @@ struct DevicePhotosSection: View {
                     }
                 }
             }
-            Button("Add Photos…", systemImage: "photo.badge.plus") {
-                store.presentPhotoImporter(linkedTo: subject)
-            }
+            AddPhotosButton(store: store, subject: subject)
         } header: {
             Text("Photos")
         } footer: {
-            Text("With this device selected, File › Import from iPhone › Take Photo links the picture here.")
+            Text(PlatformInfo.isTouchDevice
+                 ? "Take Photo saves the picture here, linked to this device."
+                 : "With this device selected, File › Import from iPhone › Take Photo links the picture here.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -138,7 +148,7 @@ struct PhotoThumbnail: View {
 
     var body: some View {
         if let image = store.thumbnail(for: photo) {
-            Image(nsImage: image)
+            Image(platformImage: image)
                 .resizable()
                 .scaledToFit()
                 .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -183,8 +193,7 @@ extension ProjectStore {
 
 #Preview("Inspector – Photo") {
     let store = ProjectStore.preview
-    let image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)!
-    let data = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) } ?? Data()
+    let data = PlatformImage.symbol("server.rack")?.pngRepresentation ?? Data()
     store.addPhotos([data], linkedTo: store.project.recorders.first.map { .recorder($0.id) })
     return InspectorView(store: store)
         .frame(width: 320, height: 760)

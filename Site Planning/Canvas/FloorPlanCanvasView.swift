@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// Floor-plan background: the imported image drawn through a zoom/pan viewport, with the plan
 /// overlay on top. Navigation input comes from `CanvasNavigationEventView`.
@@ -35,20 +34,20 @@ struct FloorPlanCanvasView: View {
         }
     }
 
-    private func canvas(image: NSImage) -> some View {
+    private func canvas(image: PlatformImage) -> some View {
         let viewport = store.floorPlanViewport
         let pixelSize = store.floorPlanPixelSize
         let projection = CanvasProjection.floorPlan(pixelsPerMeter: store.project.pixelsPerMeter, viewport: viewport)
 
         return ZStack(alignment: .topLeading) {
-            Color(nsColor: .underPageBackgroundColor)
+            Color.canvasBackground
 
             // Canvas draws only the visible region at view resolution, so deep zoom stays cheap
             // and PDF plans stay sharp (they're drawn as vectors).
             Canvas { context, _ in
                 // Drawn in image pixels through the viewport's zoom, pan and rotation.
                 context.concatenate(viewport.transform)
-                context.draw(Image(nsImage: image).interpolation(.high), in: CGRect(origin: .zero, size: pixelSize))
+                context.draw(Image(platformImage: image).interpolation(.high), in: CGRect(origin: .zero, size: pixelSize))
             }
             .accessibilityLabel("Floor plan")
 

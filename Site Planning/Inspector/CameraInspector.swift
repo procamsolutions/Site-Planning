@@ -100,12 +100,14 @@ struct CameraInspector: View {
             }
             .pickerStyle(.segmented)
             LabeledContent("3D Color") {
-                PlanColorControl(title: "Camera Color", color: $camera.color, automaticColor: Color(nsColor: BlueprintPalette.cameraBody))
+                PlanColorControl(title: "Camera Color", color: $camera.color, automaticColor: Color(platformColor: BlueprintPalette.cameraBody))
             }
         } header: {
             Text("Housing")
         } footer: {
-            Text("Shape and color of the camera in 3D. Cameras dropped near a wall mount on it (hold ⌥ to place freely).")
+            Text(PlatformInfo.isTouchDevice
+                 ? "Shape and color of the camera in 3D. Cameras dropped near a wall mount on it."
+                 : "Shape and color of the camera in 3D. Cameras dropped near a wall mount on it (hold ⌥ to place freely).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

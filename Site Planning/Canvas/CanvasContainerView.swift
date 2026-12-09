@@ -14,10 +14,26 @@ struct CanvasContainerView: View {
             case .blueprint:
                 BlueprintPane(store: store)
             case .split:
+                #if os(macOS)
                 HSplitView {
                     planCanvas.frame(minWidth: 320)
                     BlueprintPane(store: store).frame(minWidth: 320)
                 }
+                #else
+                // Side by side in landscape, stacked in portrait.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        planCanvas.frame(minWidth: 320)
+                        Divider()
+                        BlueprintPane(store: store).frame(minWidth: 320)
+                    }
+                    VStack(spacing: 0) {
+                        planCanvas
+                        Divider()
+                        BlueprintPane(store: store)
+                    }
+                }
+                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -31,7 +47,14 @@ struct CanvasContainerView: View {
         .onChange(of: store.pendingWallStart != nil || store.isRoutingCable) { _, isDrawing in
             if isDrawing { isFocused = true }
         }
+        #if os(macOS)
         .onExitCommand { store.cancelInProgressDrawing() }
+        #else
+        .onKeyPress(.escape) {
+            store.cancelInProgressDrawing()
+            return .handled
+        }
+        #endif
         // Return finishes what's being drawn: the walls placed so far, or a cable at its last point.
         .onKeyPress(.return) {
             if store.tool == .wall, store.pendingWallStart != nil {
@@ -42,7 +65,15 @@ struct CanvasContainerView: View {
             store.finishOpenCable()
             return .handled
         }
+        #if os(macOS)
         .onDeleteCommand { store.deleteSelection() }
+        #else
+        .onKeyPress(.delete) {
+            guard store.selection != nil else { return .ignored }
+            store.deleteSelection()
+            return .handled
+        }
+        #endif
     }
 
     private var planCanvas: some View {
@@ -96,9 +127,12 @@ struct CanvasStatusBar: View {
 
             Spacer(minLength: 12)
 
+            #if os(macOS)
+            // On iPad the hint is in the tool bar above the canvas.
             Text(store.statusHint)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            #endif
 
             if project.canvasMode == .floorPlan {
                 Text("\(project.pixelsPerMeter, format: .number.precision(.fractionLength(1))) px/m")
@@ -110,6 +144,12 @@ struct CanvasStatusBar: View {
         .lineLimit(1)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        #if !os(macOS)
+        // A narrow iPad canvas scrolls the totals sideways instead of clipping them.
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(HorizontalScrollOnTouch())
+        #endif
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
     }
@@ -119,3 +159,13 @@ struct CanvasStatusBar: View {
     CanvasStatusBar(store: .preview)
         .frame(width: 1000)
 }
+
+#if !os(macOS)
+private struct HorizontalScrollOnTouch: ViewModifier {
+    func body(content: Content) -> some View {
+        ScrollView(.horizontal) { content }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif

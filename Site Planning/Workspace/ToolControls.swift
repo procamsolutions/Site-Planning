@@ -1,0 +1,188 @@
+import SwiftUI
+
+extension CanvasTool {
+    /// Tools with settings for the next item placed (type, color, mount).
+    var hasOptions: Bool { self == .wall || self == .camera || self == .door || self == .cable }
+}
+
+/// 2D Plan · 3D Blueprint · Split View.
+struct ViewModePicker: View {
+    @Bindable var store: ProjectStore
+
+    var body: some View {
+        Picker("View", selection: $store.viewMode) {
+            ForEach(WorkspaceViewMode.allCases) { mode in
+                // iPad segmented controls show a label's text, so give them just the icon.
+                SegmentLabel(title: mode.rawValue, systemImage: mode.systemImage)
+                    .tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        #if !os(macOS)
+        .fixedSize()
+        #endif
+        .help("2D Plan · 3D Blueprint · Split View")
+    }
+}
+
+/// Select, place cameras and recorders, route cables, draw walls and doors, calibrate.
+struct ToolPicker: View {
+    @Bindable var store: ProjectStore
+
+    var body: some View {
+        Picker("Tool", selection: $store.tool) {
+            ForEach(CanvasTool.allCases) { tool in
+                SegmentLabel(title: tool.title, systemImage: tool.systemImage)
+                    .help(tool.title)
+                    .tag(tool)
+            }
+        }
+        .pickerStyle(.segmented)
+        #if !os(macOS)
+        .fixedSize()
+        #endif
+    }
+}
+
+/// Settings for the next wall, camera, door or cable.
+struct ToolOptions: View {
+    @Bindable var store: ProjectStore
+
+    var body: some View {
+        switch store.tool {
+        case .wall:
+            HStack(spacing: 8) {
+                Picker("Wall Type", selection: $store.newWallKind) {
+                    ForEach(WallKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .help("Full walls block camera coverage; doorways and low fences don't")
+                PlanColorControl(
+                    title: "Wall Color",
+                    color: $store.newWallColor,
+                    automaticColor: WallSegment.automaticColor(for: store.project.canvasMode, kind: store.newWallKind).color
+                )
+                .help("Color for new walls — pick a dark color on white floor plans")
+            }
+        case .camera:
+            Picker("Mount", selection: $store.newCameraMount) {
+                ForEach(NewCameraMount.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            #if !os(macOS)
+            .fixedSize()
+            #endif
+            .help("Auto: on a wall when placed near one, otherwise on a pole · Ceiling: hangs from the ceiling")
+        case .door:
+            Picker("Door Type", selection: $store.newDoorKind) {
+                ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .help("Kind of door to put on a wall")
+        case .cable:
+            HStack(spacing: 8) {
+                Picker("Cable Type", selection: $store.newCableType) {
+                    ForEach(CableType.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .help("Cable type for new runs")
+                PlanColorControl(
+                    title: "Cable Color",
+                    color: $store.newCableColor,
+                    automaticColor: store.newCableType.color,
+                    automaticTitle: "Type Color"
+                )
+                .help("Color for new cable runs")
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// An icon-only segment with a spoken name (the Mac toolbar shows icons for labels already).
+private struct SegmentLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        #if os(macOS)
+        Label(title, systemImage: systemImage)
+        #else
+        Image(systemName: systemImage)
+            .accessibilityLabel(title)
+        #endif
+    }
+}
+
+#if !os(macOS)
+/// iPad: view mode, tools and tool options in a bar across the top of the canvas. Wraps the
+/// options onto a second row when the canvas is narrow (portrait, or both side panels open),
+/// and shows Done / Cancel while a wall chain or cable is being drawn (there's no Return key
+/// without a keyboard).
+struct TouchToolBar: View {
+    var store: ProjectStore
+
+    var body: some View {
+        // Always two rows (tools, then options or the current hint) so the canvas below doesn't
+        // jump when switching tools; scrolls sideways only if a row can't fit.
+        VStack(alignment: .leading, spacing: 8) {
+            row { tools }
+            row {
+                options
+                if !store.tool.hasOptions && !isDrawing && store.viewMode != .blueprint {
+                    Text(store.statusHint)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(minHeight: 34)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                content()
+                Spacer(minLength: 0)
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) { content() }
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    @ViewBuilder private var tools: some View {
+        ViewModePicker(store: store)
+        Divider().frame(height: 24)
+        ToolPicker(store: store)
+    }
+
+    @ViewBuilder private var options: some View {
+        if store.tool.hasOptions {
+            ToolOptions(store: store)
+        }
+        if isDrawing {
+            Button("Done", systemImage: "checkmark") { finishDrawing() }
+                .buttonStyle(.borderedProminent)
+            Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
+                .buttonStyle(.bordered)
+        }
+    }
+
+    private var isDrawing: Bool {
+        (store.tool == .wall && store.pendingWallStart != nil) || store.isRoutingCable
+    }
+
+    private func finishDrawing() {
+        if store.tool == .wall, store.pendingWallStart != nil {
+            store.finishWallChain()
+        } else if store.isRoutingCable {
+            store.finishOpenCable()
+        }
+    }
+}
+#endif

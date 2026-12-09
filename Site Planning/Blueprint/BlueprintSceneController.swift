@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import SceneKit
 import CoreImage
 import simd
@@ -7,7 +6,7 @@ import simd
 /// Image (floor plan or satellite snapshot) drawn under the blueprint grid.
 struct BlueprintUnderlay: Equatable {
     var id = UUID()
-    var image: NSImage
+    var image: PlatformImage
     /// Where the image sits on the plan, in meters.
     var planRect: CGRect
     /// Invert to light-on-dark (for paper floor plans) so they read as a blueprint.
@@ -17,22 +16,22 @@ struct BlueprintUnderlay: Equatable {
 }
 
 enum BlueprintPalette {
-    static let background = NSColor(hex: 0x0E1722)
+    static let background = PlatformColor(hex: 0x0E1722)
     /// Slab under the grid; slightly lighter than the background so the site reads as a floor.
-    static let floor = NSColor(hex: 0x1E2E42)
-    static let gridMinor = NSColor(hex: 0x2E4462)
-    static let gridMajor = NSColor(hex: 0x47668F)
-    static let wallSide = NSColor(hex: 0x223042)
-    static let wallCap = NSColor(hex: 0xE6F2FF)
-    static let cyanTrim = NSColor(hex: 0x6FD8FF)
-    static let fovSector = NSColor(hex: 0x3898EC)
-    static let lensGlow = NSColor(hex: 0x5FE3FF)
-    static let cameraBody = NSColor(hex: 0xE9EFF6)
-    static let pole = NSColor(hex: 0x8FA3B8)
-    static let rack = NSColor(hex: 0x1A2533)
-    static let selection = NSColor(hex: 0xFFC94A)
-    static let doorLeaf = NSColor(hex: 0x9CB9DA)
-    static let garageDoor = NSColor(hex: 0x7F95B0)
+    static let floor = PlatformColor(hex: 0x1E2E42)
+    static let gridMinor = PlatformColor(hex: 0x2E4462)
+    static let gridMajor = PlatformColor(hex: 0x47668F)
+    static let wallSide = PlatformColor(hex: 0x223042)
+    static let wallCap = PlatformColor(hex: 0xE6F2FF)
+    static let cyanTrim = PlatformColor(hex: 0x6FD8FF)
+    static let fovSector = PlatformColor(hex: 0x3898EC)
+    static let lensGlow = PlatformColor(hex: 0x5FE3FF)
+    static let cameraBody = PlatformColor(hex: 0xE9EFF6)
+    static let pole = PlatformColor(hex: 0x8FA3B8)
+    static let rack = PlatformColor(hex: 0x1A2533)
+    static let selection = PlatformColor(hex: 0xFFC94A)
+    static let doorLeaf = PlatformColor(hex: 0x9CB9DA)
+    static let garageDoor = PlatformColor(hex: 0x7F95B0)
 }
 
 /// Render categories. The camera-feed preview only renders `world`, so labels, rings and
@@ -55,8 +54,8 @@ final class BlueprintSceneController {
     private(set) var orbit = OrbitCamera()
     private var hasFramedContent = false
     private var contentBounds = CGRect(x: -15, y: -15, width: 30, height: 30)
-    private var labelImageCache: [String: NSImage] = [:]
-    private var invertedUnderlay: (id: UUID, image: NSImage)?
+    private var labelImageCache: [String: PlatformImage] = [:]
+    private var invertedUnderlay: (id: UUID, image: PlatformImage)?
     /// Billboard labels, rescaled with zoom so they stay readable at any distance.
     private var labelNodes: [SCNNode] = []
     private static let labelReferenceDistance = 18.0
@@ -90,7 +89,7 @@ final class BlueprintSceneController {
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
         ambient.light?.intensity = 380
-        ambient.light?.color = NSColor(hex: 0xA8C4E8)
+        ambient.light?.color = PlatformColor(hex: 0xA8C4E8)
         scene.rootNode.addChildNode(ambient)
 
         // Key + cool fill: wall faces turned toward the key read light slate, faces turned away
@@ -99,7 +98,7 @@ final class BlueprintSceneController {
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.intensity = 1100
-        key.light?.color = NSColor(hex: 0xDCE8F7)
+        key.light?.color = PlatformColor(hex: 0xDCE8F7)
         key.eulerAngles = SCNVector3(-0.9, 0.7, 0)
         scene.rootNode.addChildNode(key)
 
@@ -107,7 +106,7 @@ final class BlueprintSceneController {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.intensity = 350
-        fill.light?.color = NSColor(hex: 0x7FA3D1)
+        fill.light?.color = PlatformColor(hex: 0x7FA3D1)
         fill.eulerAngles = SCNVector3(-0.6, -2.4, 0)
         scene.rootNode.addChildNode(fill)
 
@@ -282,7 +281,7 @@ final class BlueprintSceneController {
         let material = constantMaterial(.white)
         material.diffuse.contents = underlay.invertsForBlueprint ? invertedImage(for: underlay) : underlay.image
         // Cool tint keeps the imagery in the blueprint palette.
-        material.multiply.contents = NSColor(hex: underlay.invertsForBlueprint ? 0x8FC3F0 : 0x9DB8DD)
+        material.multiply.contents = PlatformColor(hex: underlay.invertsForBlueprint ? 0x8FC3F0 : 0x9DB8DD)
         material.transparency = CGFloat(opacity)
         material.writesToDepthBuffer = false
         plane.materials = [material]
@@ -294,14 +293,15 @@ final class BlueprintSceneController {
     }
 
     /// White paper → dark, dark linework → light. Cached per underlay.
-    private func invertedImage(for underlay: BlueprintUnderlay) -> NSImage {
+    private func invertedImage(for underlay: BlueprintUnderlay) -> PlatformImage {
         if let cached = invertedUnderlay, cached.id == underlay.id { return cached.image }
-        guard let tiff = underlay.image.tiffRepresentation, let input = CIImage(data: tiff),
+        guard let source = underlay.image.cgImageValue,
               let filter = CIFilter(name: "CIColorInvert") else { return underlay.image }
+        let input = CIImage(cgImage: source)
         filter.setValue(input, forKey: kCIInputImageKey)
         guard let output = filter.outputImage,
               let cgImage = CIContext().createCGImage(output, from: output.extent) else { return underlay.image }
-        let image = NSImage(cgImage: cgImage, size: underlay.image.size)
+        let image = PlatformImage.make(cgImage: cgImage, size: underlay.image.size)
         invertedUnderlay = (underlay.id, image)
         return image
     }
@@ -328,8 +328,12 @@ final class BlueprintSceneController {
         let thickness: CGFloat = 0.2
         let outlines = FloorOutline.polygons(walls: walls)
         if !outlines.isEmpty {
-            let path = NSBezierPath()
+            let path = PlatformBezierPath()
+            #if os(macOS)
             path.windingRule = .nonZero
+            #else
+            path.usesEvenOddFillRule = false
+            #endif
             for outline in outlines {
                 path.move(to: outline[0])
                 outline.dropFirst().forEach { path.line(to: $0) }
@@ -435,7 +439,7 @@ final class BlueprintSceneController {
                 strip.materials = [material]
                 let stripNode = SCNNode(geometry: strip)
                 stripNode.simdPosition = BlueprintGeometry.scenePoint(center, height: 0.012)
-                stripNode.eulerAngles.y = CGFloat(angle)
+                stripNode.eulerAngles.y = SCNFloat(angle)
                 node.addChildNode(stripNode)
                 offset += dash + gap
             }
@@ -483,7 +487,7 @@ final class BlueprintSceneController {
         geometry.materials = materials
         let node = SCNNode(geometry: geometry)
         node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), height: (bottom + top) / 2)
-        node.eulerAngles.y = CGFloat(atan2(-Double(b.y - a.y), Double(b.x - a.x)))
+        node.eulerAngles.y = SCNFloat(atan2(-Double(b.y - a.y), Double(b.x - a.x)))
         return node
     }
 
@@ -579,12 +583,12 @@ final class BlueprintSceneController {
         let node = SCNNode()
         node.name = "cable:\(run.id.uuidString)"
         let path = BlueprintGeometry.cablePath(for: run, cameraHeight: cameraHeight, ceilingHeight: ceiling, elevated: elevated, rackHeight: rackHeight)
-        let color = run.color?.nsColor ?? NSColor(run.cableType.color)
+        let color = run.color?.platformColor ?? PlatformColor(run.cableType.color)
         let material = SCNMaterial()
         material.lightingModel = .blinn
         material.diffuse.contents = color
         material.emission.contents = color.scaled(by: 0.45)
-        material.specular.contents = NSColor.white
+        material.specular.contents = PlatformColor.white
         let radius: CGFloat = 0.03
         for (a, b) in zip(path, path.dropFirst()) {
             if let segment = cylinder(from: a, to: b, radius: radius, material: material) { node.addChildNode(segment) }
@@ -622,7 +626,7 @@ final class BlueprintSceneController {
         let height = max(camera.mountingHeightMeters, 0.3)
         let lens = BlueprintGeometry.scenePoint(camera.position, height: height)
         let basis = BlueprintGeometry.cameraBasis(panDegrees: camera.panDegrees, tiltDegrees: camera.tiltDegrees)
-        let bodyColor = selected ? BlueprintPalette.selection : camera.color.map { NSColor($0.color) } ?? BlueprintPalette.cameraBody
+        let bodyColor = selected ? BlueprintPalette.selection : camera.color.map { PlatformColor($0.color) } ?? BlueprintPalette.cameraBody
         let bodyMaterial = litMaterial(bodyColor)
         let supportMaterial = litMaterial(BlueprintPalette.pole)
 
@@ -681,7 +685,7 @@ final class BlueprintSceneController {
             base.geometry?.materials = [bodyMaterial]
             base.simdPosition = lens + SIMD3(0, 0.06, 0)
             node.addChildNode(base)
-            let bubbleMaterial = litMaterial(NSColor(white: 0.42, alpha: 1))
+            let bubbleMaterial = litMaterial(PlatformColor(white: 0.42, alpha: 1))
             bubbleMaterial.transparency = 0.6
             let bubble = SCNNode(geometry: SCNSphere(radius: 0.105))
             bubble.geometry?.materials = [bubbleMaterial]
@@ -719,7 +723,7 @@ final class BlueprintSceneController {
         let lensDisc = SCNNode(geometry: SCNCylinder(radius: radius, height: 0.01))
         lensDisc.geometry?.materials = [constantMaterial(BlueprintPalette.lensGlow)]
         lensDisc.eulerAngles.x = .pi / 2
-        lensDisc.position.z = distance
+        lensDisc.position.z = SCNFloat(distance)
         rig.addChildNode(lensDisc)
 
         let glow = SCNNode(geometry: SCNSphere(radius: radius * 1.3))
@@ -727,7 +731,7 @@ final class BlueprintSceneController {
         glowMaterial.blendMode = .add
         glowMaterial.writesToDepthBuffer = false
         glow.geometry?.materials = [glowMaterial]
-        glow.position.z = distance - 0.015
+        glow.position.z = SCNFloat(distance - 0.015)
         rig.addChildNode(glow)
     }
 
@@ -761,7 +765,7 @@ final class BlueprintSceneController {
         node.simdPosition = BlueprintGeometry.scenePoint(recorder.position)
         // Everything but the label turns with the rack; at 0° its front faces plan +y.
         let body = SCNNode()
-        body.eulerAngles.y = CGFloat(-recorder.rotationDegrees * .pi / 180)
+        body.eulerAngles.y = SCNFloat(-recorder.rotationDegrees * .pi / 180)
         node.addChildNode(body)
 
         let rack = SCNNode(geometry: SCNBox(width: width, height: height, length: depth, chamferRadius: min(0.03, width / 10, height / 10)))
@@ -778,7 +782,7 @@ final class BlueprintSceneController {
             body.addChildNode(bay)
         }
 
-        let ledColor: NSColor = activeCount > recorder.totalChannels ? .systemRed
+        let ledColor: PlatformColor = activeCount > recorder.totalChannels ? .systemRed
             : activeCount == recorder.totalChannels ? .systemOrange : .systemGreen
         let led = SCNNode(geometry: SCNSphere(radius: 0.035))
         led.geometry?.materials = [constantMaterial(ledColor)]
@@ -805,7 +809,7 @@ final class BlueprintSceneController {
         let image = labelImageCache[key] ?? {
             let renderer = ImageRenderer(content: BlueprintLabel(lines: lines))
             renderer.scale = 3
-            let image = renderer.nsImage ?? NSImage()
+            let image = renderer.platformImage ?? PlatformImage()
             labelImageCache[key] = image
             return image
         }()
@@ -832,7 +836,7 @@ final class BlueprintSceneController {
 
     // MARK: Helpers
 
-    private func lineNode(_ segments: [(SIMD3<Float>, SIMD3<Float>)], color: NSColor) -> SCNNode {
+    private func lineNode(_ segments: [(SIMD3<Float>, SIMD3<Float>)], color: PlatformColor) -> SCNNode {
         guard !segments.isEmpty else { return SCNNode() }
         var vertices: [SCNVector3] = []
         vertices.reserveCapacity(segments.count * 2)
@@ -855,18 +859,18 @@ final class BlueprintSceneController {
         Array(zip(points, points.dropFirst()))
     }
 
-    private func constantMaterial(_ color: NSColor) -> SCNMaterial {
+    private func constantMaterial(_ color: PlatformColor) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .constant
         material.diffuse.contents = color
         return material
     }
 
-    private func litMaterial(_ color: NSColor) -> SCNMaterial {
+    private func litMaterial(_ color: PlatformColor) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .blinn
         material.diffuse.contents = color
-        material.specular.contents = NSColor(white: 0.25, alpha: 1)
+        material.specular.contents = PlatformColor(white: 0.25, alpha: 1)
         // A little self-illumination keeps faces turned away from both lights from going black.
         material.emission.contents = color.scaled(by: 0.35)
         return material
@@ -889,31 +893,14 @@ private struct BlueprintLabel: View {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 Text(line)
                     .font(index == 0 ? .system(size: 12, weight: .semibold) : .system(size: 10, design: index == lines.count - 1 ? .monospaced : .default))
-                    .foregroundStyle(Color(nsColor: index == 0 ? BlueprintPalette.wallCap : BlueprintPalette.cyanTrim))
+                    .foregroundStyle(Color(platformColor: index == 0 ? BlueprintPalette.wallCap : BlueprintPalette.cyanTrim))
             }
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(Color(nsColor: BlueprintPalette.background).opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.6), lineWidth: 1))
+        .background(Color(platformColor: BlueprintPalette.background).opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(platformColor: BlueprintPalette.cyanTrim).opacity(0.6), lineWidth: 1))
         .fixedSize()
     }
 }
 
-extension NSColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
-        self.init(
-            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha
-        )
-    }
-
-    /// Multiplies RGB by `factor` (for additive-blend intensities and dimmed emissions).
-    func scaled(by factor: CGFloat) -> NSColor {
-        guard let rgb = usingColorSpace(.sRGB) else { return self }
-        return NSColor(srgbRed: rgb.redComponent * factor, green: rgb.greenComponent * factor,
-                       blue: rgb.blueComponent * factor, alpha: rgb.alphaComponent)
-    }
-}

@@ -29,81 +29,31 @@ struct ContentView: View {
                 // status bar and Split View push their widths onto the window, and AppKit's
                 // constraint pass loops until the app crashes.
                 .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                #if !os(macOS)
+                // On iPad the document's title bar holds the window controls, so the view
+                // mode, tools and their options get their own bar above the canvas.
+                .safeAreaInset(edge: .top, spacing: 0) { TouchToolBar(store: store) }
+                .toolbar(.hidden, for: .navigationBar)
+                #endif
         }
         .inspector(isPresented: $isInspectorPresented) {
             InspectorView(store: store)
                 .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
         .toolbar {
+            #if os(macOS)
             ToolbarItem(placement: .navigation) {
-                Picker("View", selection: $store.viewMode) {
-                    ForEach(WorkspaceViewMode.allCases) { mode in
-                        Label(mode.rawValue, systemImage: mode.systemImage).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .help("2D Plan · 3D Blueprint · Split View")
+                ViewModePicker(store: store)
             }
             ToolbarItem(placement: .principal) {
-                Picker("Tool", selection: $store.tool) {
-                    ForEach(CanvasTool.allCases) { tool in
-                        Label(tool.title, systemImage: tool.systemImage)
-                            .help(tool.title)
-                            .tag(tool)
-                    }
-                }
-                .pickerStyle(.segmented)
+                ToolPicker(store: store)
             }
-            if store.tool == .wall {
+            if store.tool.hasOptions {
                 ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        Picker("Wall Type", selection: $store.newWallKind) {
-                            ForEach(WallKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .help("Full walls block camera coverage; doorways and low fences don't")
-                        PlanColorControl(
-                            title: "Wall Color",
-                            color: $store.newWallColor,
-                            automaticColor: WallSegment.automaticColor(for: store.project.canvasMode, kind: store.newWallKind).color
-                        )
-                        .help("Color for new walls — pick a dark color on white floor plans")
-                    }
+                    ToolOptions(store: store)
                 }
             }
-            if store.tool == .camera {
-                ToolbarItem(placement: .principal) {
-                    Picker("Mount", selection: $store.newCameraMount) {
-                        ForEach(NewCameraMount.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .help("Auto: on a wall when placed near one, otherwise on a pole · Ceiling: hangs from the ceiling")
-                }
-            }
-            if store.tool == .door {
-                ToolbarItem(placement: .principal) {
-                    Picker("Door Type", selection: $store.newDoorKind) {
-                        ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .help("Kind of door to put on a wall")
-                }
-            }
-            if store.tool == .cable {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        Picker("Cable Type", selection: $store.newCableType) {
-                            ForEach(CableType.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .help("Cable type for new runs")
-                        PlanColorControl(
-                            title: "Cable Color",
-                            color: $store.newCableColor,
-                            automaticColor: store.newCableType.color,
-                            automaticTitle: "Type Color"
-                        )
-                        .help("Color for new cable runs")
-                    }
-                }
-            }
+            #endif
             ToolbarItem {
                 Menu("Display", systemImage: "eye") {
                     Toggle("Coverage Cones", systemImage: "camera.metering.center.weighted", isOn: $store.showCoverage)
@@ -123,6 +73,13 @@ struct ContentView: View {
                     store.isImporterPresented = true
                 }
             }
+            #if !os(macOS)
+            ToolbarItem {
+                Toggle("Draw with Apple Pencil Only", systemImage: "applepencil", isOn: Bindable(PencilSettings.shared).pencilOnlyDrawing)
+                    .toggleStyle(.button)
+                    .help("On: Apple Pencil places and draws, fingers pan, zoom and select. Off: fingers draw too.")
+            }
+            #endif
             ToolbarItem {
                 Button("Toggle Inspector", systemImage: "sidebar.trailing") {
                     isInspectorPresented.toggle()
@@ -143,12 +100,16 @@ struct ContentView: View {
         .onChange(of: store.selection) { _, selection in
             if selection != nil { isInspectorPresented = true }
         }
+        #if os(macOS)
         // File › Import from iPhone (Continuity Camera): photos taken now go into Site Photos,
         // linked to the selected camera or recorder.
         .importsItemProviders([.image]) { providers in
             importPhotos(from: providers)
             return !providers.isEmpty
         }
+        #endif
+        .trackKeyModifiers()
+        .pencilToolShortcuts(store: store)
         .blueprintSync(store)
         .sheet(isPresented: $store.isExportSheetPresented) {
             ExportPackageSheet(store: store)

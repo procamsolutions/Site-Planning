@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import UniformTypeIdentifiers
 
 /// Network switches and patch panels in a recorder's rack, with what's connected to each port.
@@ -9,6 +8,8 @@ struct RackEquipmentSection: View {
 
     /// Result of the last import or export, shown under the buttons.
     @State private var message: (text: String, isError: Bool)?
+    @State private var pendingFile: ExportedFile?
+    @State private var isImporting = false
 
     var body: some View {
         Section {
@@ -27,7 +28,7 @@ struct RackEquipmentSection: View {
                 }
                 .disabled(recorder.rackDevices.isEmpty)
                 .fixedSize()
-                Button("Import…", systemImage: "square.and.arrow.down") { importPortMap() }
+                Button("Import…", systemImage: "square.and.arrow.down") { isImporting = true }
                     .help("Import a port-map CSV, or a PDF exported by this app")
             }
             if let message {
@@ -42,6 +43,19 @@ struct RackEquipmentSection: View {
             Text("Document each port of the rack's switches and patch panels. Imported devices replace ones with the same name.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .fileExporter(file: $pendingFile) { result in
+            switch result {
+            case .success(let url): message = ("Saved \(url.lastPathComponent)", false)
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled { message = (error.localizedDescription, true) }
+            }
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.commaSeparatedText, .pdf, .plainText]) { result in
+            switch result {
+            case .success(let url): importPortMap(from: url)
+            case .failure(let error): message = (error.localizedDescription, true)
+            }
         }
 
         ForEach($recorder.rackDevices) { $device in
@@ -72,24 +86,13 @@ struct RackEquipmentSection: View {
     }
 
     private func save(_ data: Data, type: UTType) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [type]
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = fileBaseName
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-            message = ("Saved \(url.lastPathComponent)", false)
-        } catch {
-            message = (error.localizedDescription, true)
-        }
+        pendingFile = ExportedFile(data: data, contentType: type,
+                                   filename: "\(fileBaseName).\(type.preferredFilenameExtension ?? "dat")")
     }
 
-    private func importPortMap() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText, .pdf, .plainText]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    private func importPortMap(from url: URL) {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
             let imported = try PortMapDocument.devices(fromFileAt: url, cameras: store.project.cameras)
             recorder.rackDevices = PortMapDocument.merge(imported, into: recorder.rackDevices)

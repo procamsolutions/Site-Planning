@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// Draws and edits walls, cables, cameras and recorders on top of either canvas background.
 ///
@@ -13,6 +12,9 @@ struct PlanOverlayView: View {
 
     /// Canvas size, so labels near an edge can flip to the side with room.
     @State private var canvasSize: CGSize = .zero
+    #if !os(macOS)
+    @State private var touchDrag: TouchDrag = .undecided
+    #endif
 
     var body: some View {
         // Only the current floor is drawn and edited.
@@ -21,21 +23,22 @@ struct PlanOverlayView: View {
             if acceptsCanvasClicks {
                 Color.clear
                     .contentShape(Rectangle())
+                    #if os(macOS)
                     .gesture(
                         SpatialTapGesture(coordinateSpace: CanvasProjection.coordinateSpace).onEnded { value in
-                            if let meters = projection.toMeters(value.location) {
-                                let flags = NSEvent.modifierFlags
-                                // Cameras and doors find walls from a little farther away; ⌥ turns
-                                // camera snapping off.
-                                let snapDistance = store.tool == .camera || store.tool == .door ? Self.cameraWallSnapDistance : Self.wallJoinDistance
-                                store.handleCanvasClick(
-                                    at: meters,
-                                    snapAngle: flags.contains(.shift),
-                                    joinRadius: flags.contains(.option) ? 0 : projection.meters(forViewDistance: snapDistance) ?? 0
-                                )
-                            }
+                            handleBackgroundTap(at: value.location)
                         }
                     )
+                    #else
+                    // On iPad the canvas's own gesture wins over the items drawn on it, so it
+                    // finds what was touched itself: a tap selects or places, and a drag with
+                    // the Select tool moves the camera, recorder or door under the finger.
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: CanvasProjection.coordinateSpace)
+                            .onChanged { value in touchDragChanged(value) }
+                            .onEnded { value in touchDragEnded(value) }
+                    )
+                    #endif
             }
 
             if store.showCoverage {
@@ -108,9 +111,71 @@ struct PlanOverlayView: View {
     /// Room a recorder badge needs below its marker before it flips above.
     static let badgeClearance: CGFloat = 100
     /// Screen distance within which a new wall point joins an existing wall.
+    /// A tap on the canvas background: selects what's under it with the Select tool, otherwise
+    /// places or draws with the current tool.
+    private func handleBackgroundTap(at location: CGPoint) {
+        // In Pencil mode a finger tap only navigates; the Pencil places.
+        if store.tool != .select, PencilSettings.shared.ignoresFingerPlacement { return }
+        guard let meters = projection.toMeters(location) else { return }
+        // A background tap can win over a wall's or cable's own tap (always on iPad), so with
+        // the Select tool find what was tapped here.
+        if store.tool == .select, let item = item(at: meters) {
+            let extending = KeyModifiers.shift || KeyModifiers.command || store.isMultiSelecting
+            store.handleItemClick(item, extending: extending)
+            return
+        }
+        // Cameras and doors find walls from a little farther away; ⌥ turns camera snapping off.
+        let snapDistance = store.tool == .camera || store.tool == .door ? Self.cameraWallSnapDistance : Self.wallJoinDistance
+        store.handleCanvasClick(
+            at: meters,
+            snapAngle: KeyModifiers.shift,
+            joinRadius: KeyModifiers.option ? 0 : projection.meters(forViewDistance: snapDistance) ?? 0
+        )
+    }
+
+    private func item(at meters: CGPoint) -> CanvasSelection? {
+        store.item(at: meters,
+                   deviceRadius: projection.meters(forViewDistance: Self.deviceTapDistance) ?? 0,
+                   lineRadius: projection.meters(forViewDistance: Self.lineTapDistance) ?? 0)
+    }
+
+    #if !os(macOS)
+    /// What a one-finger touch on the iPad canvas is doing once it starts moving.
+    private enum TouchDrag: Equatable { case undecided, moving(CanvasSelection), ignored }
+
+    private func touchDragChanged(_ value: DragGesture.Value) {
+        let distance = hypot(value.translation.width, value.translation.height)
+        if touchDrag == .undecided {
+            guard distance >= 6 else { return }  // Still a tap.
+            // Only the Select tool drags items; other tools act on lift (a tap).
+            if store.tool == .select,
+               let start = projection.toMeters(value.startLocation),
+               let item = item(at: start), item.isMovable {
+                store.selection = item
+                touchDrag = .moving(item)
+            } else {
+                touchDrag = .ignored
+            }
+        }
+        if case .moving(let item) = touchDrag, let meters = projection.toMeters(value.location) {
+            let snap = KeyModifiers.option ? 0 : projection.meters(forViewDistance: Self.cameraWallSnapDistance) ?? 0
+            store.move(item, to: meters, wallSnapRadius: snap)
+        }
+    }
+
+    private func touchDragEnded(_ value: DragGesture.Value) {
+        defer { touchDrag = .undecided }
+        if touchDrag == .undecided { handleBackgroundTap(at: value.location) }
+    }
+    #endif
+
     static let wallJoinDistance: CGFloat = 12
     /// Screen distance within which a placed or dragged camera mounts on a wall.
     static let cameraWallSnapDistance: CGFloat = 20
+    /// How close (in view points) a Select tap must be to a device marker or to a line. Wider on
+    /// iPad, where a fingertip covers more than a mouse pointer.
+    static let deviceTapDistance: CGFloat = PlatformInfo.isTouchDevice ? 26 : 18
+    static let lineTapDistance: CGFloat = PlatformInfo.isTouchDevice ? 14 : 6
     /// Room a camera callout needs to the right of its marker before it flips left.
     static let calloutClearance: CGFloat = 170
 }
@@ -257,7 +322,7 @@ private struct WallView: View {
         }
         .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round)))
         .onTapGesture {
-            let extending = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+            let extending = KeyModifiers.shift || KeyModifiers.command || store.isMultiSelecting
             store.handleItemClick(.wall(wall.id), extending: extending)
         }
         .help(wall.kind.rawValue)
@@ -504,7 +569,7 @@ private struct DraftLayer: View {
     let projection: CanvasProjection
 
     var body: some View {
-        let snap = NSEvent.modifierFlags.contains(.shift)
+        let snap = KeyModifiers.shift
         let joinRadius = projection.meters(forViewDistance: PlanOverlayView.wallJoinDistance) ?? 0
         let cursor = store.cursorMeters.map { store.snappedDraftPoint($0, snap: snap, joinRadius: joinRadius) }
 
@@ -611,7 +676,7 @@ private struct CameraNodeView: View {
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
                             guard let target = projection.toMeters(value.location) else { return }
-                            let snap: Double? = NSEvent.modifierFlags.contains(.shift) ? 15 : nil
+                            let snap: Double? = KeyModifiers.shift ? 15 : nil
                             store.aimCamera(camera.id, toward: target, snapDegrees: snap)
                         }
                     )
@@ -656,7 +721,7 @@ private struct ItemInteraction: ViewModifier {
                     store.selection = item
                     if let meters = projection.toMeters(value.location) {
                         // ⌥ places a camera freely instead of snapping it onto a wall.
-                        let snap = NSEvent.modifierFlags.contains(.option)
+                        let snap = KeyModifiers.option
                             ? 0 : projection.meters(forViewDistance: PlanOverlayView.cameraWallSnapDistance) ?? 0
                         store.move(item, to: meters, wallSnapRadius: snap)
                     }
@@ -915,3 +980,4 @@ private func polyline(_ points: [CGPoint], _ projection: CanvasProjection) -> Pa
     .frame(width: 800, height: 560)
     .background(Color.gray)
 }
+

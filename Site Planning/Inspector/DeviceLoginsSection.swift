@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// User accounts on a camera or recorder. The count field sets how many login slots there are.
 struct DeviceLoginsSection: View {
@@ -85,8 +84,7 @@ private struct LoginRow: View {
                     .buttonStyle(.borderless)
                     .help(showsPassword ? "Hide password" : "Show password")
                 Button("Copy Password", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(login.password, forType: .string)
+                    PlatformPasteboard.copy(login.password)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)

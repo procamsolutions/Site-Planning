@@ -1,7 +1,6 @@
 // Not wrapped in `#if DEBUG`: #Preview blocks are compiled in Release builds too, and they
 // reference this sample data.
 import SwiftUI
-import AppKit
 
 extension ProjectStore {
     /// A populated sample project with a generated floor plan, for SwiftUI previews.
@@ -72,6 +71,6 @@ extension ProjectStore {
         let renderer = ImageRenderer(content: plan)
         renderer.scale = 1
         guard let cgImage = renderer.cgImage else { return nil }
-        return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+        return PlatformImage.make(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height)).pngRepresentation
     }
 }

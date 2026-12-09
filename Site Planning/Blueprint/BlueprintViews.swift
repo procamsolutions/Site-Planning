@@ -1,8 +1,14 @@
 import SwiftUI
-import AppKit
 import SceneKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - SceneKit view
+
+#if os(macOS)
 
 /// SCNView with blueprint navigation that matches the 2D canvas:
 /// drag to orbit · ⌥-drag, right-drag, middle-drag or two-finger scroll to pan ·
@@ -135,6 +141,127 @@ struct CameraFeedView: NSViewRepresentable {
     }
 }
 
+#else
+
+/// SCNView with touch navigation for iPad: drag (finger or Apple Pencil) to orbit ·
+/// two-finger drag or trackpad scroll to pan · pinch to zoom · tap to select.
+final class BlueprintSCNView: SCNView, UIGestureRecognizerDelegate {
+    var controller: BlueprintSceneController?
+    var onSelect: ((CanvasSelection?) -> Void)?
+
+    private static let orbitDegreesPerPoint = 0.35
+    private var lastPinchScale: CGFloat = 1
+
+    override init(frame: CGRect, options: [String: Any]? = nil) {
+        super.init(frame: frame, options: options)
+        installGestures()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        installGestures()
+    }
+
+    private func installGestures() {
+        let orbit = UIPanGestureRecognizer(target: self, action: #selector(handleOrbit(_:)))
+        orbit.maximumNumberOfTouches = 1
+        orbit.allowedScrollTypesMask = []
+        orbit.delegate = self
+        addGestureRecognizer(orbit)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.minimumNumberOfTouches = 2
+        pan.allowedScrollTypesMask = .continuous  // Trackpad / Magic Keyboard two-finger scroll.
+        pan.delegate = self
+        addGestureRecognizer(pan)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func handleOrbit(_ gesture: UIPanGestureRecognizer) {
+        guard let controller else { return }
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        controller.orbit(deltaYawDegrees: Double(delta.x) * Self.orbitDegreesPerPoint,
+                         deltaPitchDegrees: Double(delta.y) * Self.orbitDegreesPerPoint)
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let controller else { return }
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        controller.pan(screenDelta: CGSize(width: delta.x, height: delta.y), viewHeight: bounds.height)
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        guard let controller else { return }
+        if gesture.state == .began { lastPinchScale = 1 }
+        let step = gesture.scale / lastPinchScale
+        lastPinchScale = gesture.scale
+        controller.zoom(by: Double(step))
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        let hits = hitTest(gesture.location(in: self), options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
+        onSelect?(hits.lazy.compactMap { BlueprintSceneController.selection(for: $0.node) }.first)
+    }
+
+    // Pinch and two-finger pan work together, like Maps.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        !(gestureRecognizer is UIPanGestureRecognizer && (gestureRecognizer as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 1)
+    }
+}
+
+/// The 3D blueprint viewport.
+struct BlueprintSceneView: UIViewRepresentable {
+    let controller: BlueprintSceneController
+    var onSelect: (CanvasSelection?) -> Void
+
+    func makeUIView(context: Context) -> BlueprintSCNView {
+        let view = BlueprintSCNView(frame: .zero)
+        view.scene = controller.scene
+        view.pointOfView = controller.orbitCameraNode
+        view.antialiasingMode = .multisampling4X
+        view.isJitteringEnabled = true
+        view.backgroundColor = BlueprintPalette.background
+        view.allowsCameraControl = false  // Navigation is handled by BlueprintSCNView.
+        view.controller = controller
+        view.onSelect = onSelect
+        return view
+    }
+
+    func updateUIView(_ view: BlueprintSCNView, context: Context) {
+        view.controller = controller
+        view.onSelect = onSelect
+    }
+}
+
+/// First-person preview through a camera's exact position, orientation and lens.
+struct CameraFeedView: UIViewRepresentable {
+    let controller: BlueprintSceneController
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView(frame: .zero)
+        view.scene = controller.scene
+        view.pointOfView = controller.feedCameraNode
+        view.antialiasingMode = .multisampling4X
+        view.isJitteringEnabled = true
+        view.backgroundColor = BlueprintPalette.background
+        view.allowsCameraControl = false
+        return view
+    }
+
+    func updateUIView(_ view: SCNView, context: Context) {
+        view.pointOfView = controller.feedCameraNode
+    }
+}
+#endif
+
 // MARK: - Pane
 
 /// Center-pane 3D view with its display toolbar.
@@ -145,14 +272,21 @@ struct BlueprintPane: View {
         BlueprintSceneView(controller: store.blueprint) { selection in
             store.selection = selection
         }
-        .overlay(alignment: .top) { toolbar }
+        .accessibilityLabel("3D blueprint view")
+        .overlay(alignment: .top) {
+            // Scrolls sideways when the pane is narrower than the controls.
+            ScrollView(.horizontal) { toolbar }
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         .overlay(alignment: .bottomTrailing) {
-            Text("Drag to orbit · ⌥/right-drag or two-finger scroll to pan · wheel or pinch to zoom")
+            Text(PlatformInfo.isTouchDevice
+                 ? "Drag to orbit · two fingers to pan · pinch to zoom · tap to select"
+                 : "Drag to orbit · ⌥/right-drag or two-finger scroll to pan · wheel or pinch to zoom")
                 .font(.caption2)
-                .foregroundStyle(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.8))
+                .foregroundStyle(Color(platformColor: BlueprintPalette.cyanTrim).opacity(0.8))
                 .padding(8)
         }
-        .accessibilityLabel("3D blueprint view")
     }
 
     /// Thickness for every wall on the current floor (and new walls). Single walls can still be
@@ -169,7 +303,7 @@ struct BlueprintPane: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 48)
+                .frame(width: PlatformInfo.isTouchDevice ? 64 : 48)
             Text("m").foregroundStyle(.secondary)
             Stepper("Wall Thickness", value: thickness, in: ProjectStore.wallThicknessRange, step: 0.05)
                 .labelsHidden()
@@ -248,7 +382,7 @@ struct CameraFeedPreview: View {
             }
             .foregroundStyle(.white)
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: BlueprintPalette.cyanTrim).opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(platformColor: BlueprintPalette.cyanTrim).opacity(0.5)))
             .accessibilityLabel("Simulated feed from \(camera.name)")
     }
 }
