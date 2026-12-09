@@ -303,21 +303,29 @@ struct CameraMountAndRotationTests {
         #expect(camera.bodyStyle == .bullet)
     }
 
-    @Test("Floors stack by their heights; basements go below ground")
+    @Test("Floors stack right on top of the walls below (no gap); basements go below ground")
     func floorElevations() throws {
         let store = roomStore()
         let ground = try #require(store.currentFloorID)
+        let wallHeight = try #require(store.project.walls.first).heightMeters
         store.addFloor(below: false)
         let second = try #require(store.currentFloorID)
+        // The next floor starts at the top of the walls, not at the default 3.5 m floor height.
+        #expect(store.project.elevationMeters(ofFloor: second) == wallHeight)
+        // Setting a floor's height raises its walls to match.
         store.setFloorHeight(ground, to: 4)
+        #expect(store.project.walls.filter { $0.floorID == ground }.allSatisfy { $0.heightMeters == 4 })
+        #expect(store.project.elevationMeters(ofFloor: second) == 4)
         store.addFloor(below: false)
         let third = try #require(store.currentFloorID)
         store.addFloor(below: true)
         let basement = try #require(store.currentFloorID)
         #expect(store.project.elevationMeters(ofFloor: ground) == 0)
-        #expect(store.project.elevationMeters(ofFloor: second) == 4)
+        #expect(store.project.elevationMeters(ofFloor: third) == 4 + wallHeight)
+        #expect(store.project.elevationMeters(ofFloor: basement) == -wallHeight)
+        // A floor with no walls stacks by its Floor Height.
+        store.project.walls.removeAll { $0.floorID == second }
         #expect(store.project.elevationMeters(ofFloor: third) == 4 + Floor.defaultHeightMeters)
-        #expect(store.project.elevationMeters(ofFloor: basement) == -Floor.defaultHeightMeters)
     }
 
     @Test("Rotated plans convert exactly, keep the pivot fixed, and zoom about the pointer")

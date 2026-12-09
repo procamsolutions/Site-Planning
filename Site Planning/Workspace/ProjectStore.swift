@@ -943,9 +943,16 @@ final class ProjectStore {
         project.walls = walls
     }
 
+    /// Sets a floor's height and raises or lowers its full walls to match, so the floor above
+    /// sits directly on them.
     func setFloorHeight(_ floorID: UUID, to meters: Double) {
         guard meters > 0, let index = project.floors.firstIndex(where: { $0.id == floorID }) else { return }
         project.floors[index].heightMeters = meters
+        let defaultID = project.defaultFloorID
+        for wallIndex in project.walls.indices
+        where project.walls[wallIndex].kind == .fullWall && (project.walls[wallIndex].floorID ?? defaultID) == floorID {
+            project.walls[wallIndex].heightMeters = meters
+        }
     }
 
     func renameFloor(_ floorID: UUID, to name: String) {

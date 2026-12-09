@@ -119,7 +119,7 @@ private struct FloorControls: View {
                 LabeledContent("Floor Height") {
                     HStack(spacing: 4) {
                         TextField("Floor Height", value: Binding(
-                            get: { floor.heightMeters },
+                            get: { store.project.storeyHeight(of: floor) },
                             set: { store.setFloorHeight(floor.id, to: $0) }
                         ), format: .number.precision(.fractionLength(0...2)))
                         .labelsHidden()
@@ -129,7 +129,7 @@ private struct FloorControls: View {
                         Text("m").foregroundStyle(.secondary)
                     }
                 }
-                .help("Floor-to-floor height; floors stack by this much in 3D")
+                .help("Height of this floor's walls; the floor above sits right on top of them in 3D")
             }
 
             HStack {
