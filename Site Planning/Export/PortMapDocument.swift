@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// The PDF is a printable port map; it also carries the same CSV in its metadata, so PDFs this
 /// app exported can be imported back. Other PDFs can't be read reliably — import their CSV.
 enum PortMapDocument {
-    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera", "Patch Panel", "Patch Port"]
+    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera", "Patch Panel", "Patch Port", "IP Address", "MAC Address", "Location"]
     /// Prefix of the PDF Subject that carries the port data for re-import.
     private static let pdfDataPrefix = "SitePlanningPortMap:v1:"
 
@@ -41,6 +41,7 @@ enum PortMapDocument {
                     device.kind == .networkSwitch ? (device.isPoE ? "Yes" : "No") : "",
                     String(index + 1), port.connection, camera?.name ?? "",
                     panel?.name ?? "", panel == nil ? "" : port.patchPanelPort.map(String.init) ?? "",
+                    port.deviceAddress, port.macAddress, port.location,
                 ])
             }
         }
@@ -59,6 +60,7 @@ enum PortMapDocument {
         let modelColumn = column("Model"), poeColumn = column("PoE")
         let connectionColumn = column("Connected To"), cameraColumn = column("Camera")
         let patchPanelColumn = column("Patch Panel"), patchPortColumn = column("Patch Port")
+        let addressColumn = column("IP Address"), macColumn = column("MAC Address"), locationColumn = column("Location")
 
         var devices: [RackDevice] = []
         // Patch links name their panel, which may come later in the file; resolved at the end.
@@ -89,7 +91,10 @@ enum PortMapDocument {
             let cameraName = value(cameraColumn)
             devices[index].ports[portNumber - 1] = RackPort(
                 connection: value(connectionColumn),
-                cameraID: cameraName.isEmpty ? nil : cameras.first { $0.name == cameraName }?.id
+                cameraID: cameraName.isEmpty ? nil : cameras.first { $0.name == cameraName }?.id,
+                deviceAddress: value(addressColumn),
+                macAddress: value(macColumn),
+                location: value(locationColumn)
             )
             if kind == .networkSwitch, !value(patchPanelColumn).isEmpty, let panelPort = Int(value(patchPortColumn)), panelPort >= 1 {
                 patches.append((index, portNumber - 1, value(patchPanelColumn), panelPort))
@@ -182,14 +187,18 @@ enum PortMapDocument {
         for device in devices {
             lines.append(.device(device))
             for (index, port) in device.ports.enumerated() {
-                let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
-                var connection = port.connection
-                if let patch = devices.patchLabel(for: port) {
-                    connection += connection.isEmpty ? "→ \(patch)" : "  → \(patch)"
-                } else if device.kind == .patchPanel, let feed = devices.switchPort(patchedTo: device.id, port: index + 1) {
-                    connection += connection.isEmpty ? "← \(feed.device.name) · \(feed.port)" : "  ← \(feed.device.name) · \(feed.port)"
+                let number = index + 1
+                if device.kind == .networkSwitch {
+                    lines.append(.port(device.kind, cells: ["\(number)", devices.patchLabel(for: port) ?? "—", port.connection]))
+                } else {
+                    let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
+                    let feed = devices.switchPort(patchedTo: device.id, port: number)
+                    lines.append(.port(device.kind, cells: [
+                        "\(number)", port.connection.isEmpty ? (camera?.name ?? "—") : port.connection,
+                        feed.map { "\($0.device.name) · \($0.port)" } ?? "",
+                        port.deviceAddress, port.macAddress, port.location,
+                    ]))
                 }
-                lines.append(.port(number: index + 1, connection: connection, camera: camera?.name ?? ""))
             }
             lines.append(.spacer)
         }
@@ -226,7 +235,7 @@ enum PortMapDocument {
 
 private enum PortMapLine {
     case device(RackDevice)
-    case port(number: Int, connection: String, camera: String)
+    case port(RackDeviceKind, cells: [String])
     case spacer
 }
 
@@ -257,16 +266,16 @@ private struct PortMapPage: View {
                     }
                     .frame(height: 20, alignment: .bottom)
                     HStack(spacing: 0) {
-                        cell("Port", width: 40, bold: true)
-                        cell("Connected To", width: 300, bold: true)
-                        cell("Camera", width: 170, bold: true)
+                        ForEach(Array(PortMapPage.columns(for: device.kind).enumerated()), id: \.offset) { _, column in
+                            cell(column.title, width: column.width, bold: true)
+                        }
                     }
                     .background(Color(white: 0.9))
-                case .port(let number, let connection, let camera):
+                case .port(let kind, let cells):
                     HStack(spacing: 0) {
-                        cell("\(number)", width: 40)
-                        cell(connection.isEmpty ? "—" : connection, width: 300)
-                        cell(camera, width: 170)
+                        ForEach(Array(zip(PortMapPage.columns(for: kind), cells).enumerated()), id: \.offset) { _, pair in
+                            cell(pair.1, width: pair.0.width)
+                        }
                     }
                     .overlay(alignment: .bottom) { Rectangle().fill(Color(white: 0.85)).frame(height: 0.5) }
                 case .spacer:
@@ -282,6 +291,16 @@ private struct PortMapPage: View {
         .foregroundStyle(.black)
         .padding(48)
         .background(.white)
+    }
+
+    /// Table columns (title, width) for a device's ports; each kind's widths total 516 pt.
+    static func columns(for kind: RackDeviceKind) -> [(title: String, width: CGFloat)] {
+        switch kind {
+        case .networkSwitch:
+            [("Port", 36), ("Patch Panel Port", 170), ("Note", 310)]
+        case .patchPanel:
+            [("Port", 30), ("Device", 130), ("Switch Port", 80), ("IP Address", 80), ("MAC Address", 98), ("Location", 98)]
+        }
     }
 
     private func cell(_ text: String, width: CGFloat, bold: Bool = false) -> some View {

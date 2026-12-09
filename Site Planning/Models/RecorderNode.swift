@@ -13,16 +13,41 @@ nonisolated enum RackDeviceKind: String, Codable, CaseIterable, Sendable {
 
 /// What one port of a switch or patch panel is connected to.
 nonisolated struct RackPort: Codable, Hashable, Sendable {
-    /// Free-text documentation, e.g. "Cam 3 – Loading Bay" or "Uplink to NVR".
+    /// Patch panel ports: the device plugged in, e.g. "Cam 3 – Loading Bay".
+    /// Switch ports: a note for anything that isn't patched, e.g. "Uplink to NVR".
     var connection: String = ""
-    /// The camera on this port, if it's one of the project's cameras.
+    /// Patch panel ports: the camera on this port, if it's one of the project's cameras.
     var cameraID: UUID?
     /// Switch ports: the patch panel (in the same rack) this port is patched to.
     var patchPanelID: UUID?
     /// Switch ports: the 1-based port on `patchPanelID`.
     var patchPanelPort: Int?
+    /// Patch panel ports: the connected device's IP address.
+    var deviceAddress: String = ""
+    /// Patch panel ports: the connected device's MAC address.
+    var macAddress: String = ""
+    /// Patch panel ports: where the device is in the facility, e.g. "Warehouse NE corner".
+    var location: String = ""
 
     var isPatched: Bool { patchPanelID != nil && patchPanelPort != nil }
+
+    var isEmpty: Bool {
+        connection.isEmpty && cameraID == nil && !isPatched && deviceAddress.isEmpty && macAddress.isEmpty && location.isEmpty
+    }
+}
+
+extension RackPort {
+    /// Tolerant decoding: keys added in later versions fall back to their defaults.
+    nonisolated init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        connection = try c.decode(.connection, default: "")
+        cameraID = try c.decodeIfPresent(UUID.self, forKey: .cameraID)
+        patchPanelID = try c.decodeIfPresent(UUID.self, forKey: .patchPanelID)
+        patchPanelPort = try c.decodeIfPresent(Int.self, forKey: .patchPanelPort)
+        deviceAddress = try c.decode(.deviceAddress, default: "")
+        macAddress = try c.decode(.macAddress, default: "")
+        location = try c.decode(.location, default: "")
+    }
 }
 
 /// A network switch or patch panel in the recorder's rack, documented port by port.
@@ -57,7 +82,7 @@ nonisolated struct RackDevice: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
-    var usedPortCount: Int { ports.count { !$0.connection.isEmpty || $0.cameraID != nil || $0.isPatched } }
+    var usedPortCount: Int { ports.count { !$0.isEmpty } }
 }
 
 extension [RackDevice] {
@@ -69,6 +94,27 @@ extension [RackDevice] {
             }
         }
         return nil
+    }
+
+    /// Patches switch port `switchPort` (1-based) of `switchID` to a patch panel port, first
+    /// freeing that panel port from any other switch port.
+    mutating func patch(switchID: UUID, switchPort: Int, toPanel panelID: UUID, port panelPort: Int) {
+        unpatch(panel: panelID, port: panelPort)
+        guard let deviceIndex = firstIndex(where: { $0.id == switchID }),
+              self[deviceIndex].ports.indices.contains(switchPort - 1) else { return }
+        self[deviceIndex].ports[switchPort - 1].patchPanelID = panelID
+        self[deviceIndex].ports[switchPort - 1].patchPanelPort = panelPort
+    }
+
+    /// Unpatches whichever switch port feeds port `panelPort` of patch panel `panelID`.
+    mutating func unpatch(panel panelID: UUID, port panelPort: Int) {
+        for deviceIndex in indices where self[deviceIndex].kind == .networkSwitch {
+            for portIndex in self[deviceIndex].ports.indices
+            where self[deviceIndex].ports[portIndex].patchPanelID == panelID && self[deviceIndex].ports[portIndex].patchPanelPort == panelPort {
+                self[deviceIndex].ports[portIndex].patchPanelID = nil
+                self[deviceIndex].ports[portIndex].patchPanelPort = nil
+            }
+        }
     }
 
     /// "Patch Panel 1 · 12" for a switch port's patch, or `nil` when unpatched.

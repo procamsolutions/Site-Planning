@@ -45,7 +45,7 @@ struct RackEquipmentSection: View {
         }
 
         ForEach($recorder.rackDevices) { $device in
-            RackDeviceSection(device: $device, rack: recorder.rackDevices, store: store) {
+            RackDeviceSection(device: $device, rack: $recorder.rackDevices, store: store) {
                 recorder.rackDevices.removeAll { $0.id == device.id }
             }
         }
@@ -111,7 +111,7 @@ struct RackEquipmentSection: View {
 private struct RackDeviceSection: View {
     @Binding var device: RackDevice
     /// Every device in the same rack, for patching switch ports to patch panels.
-    let rack: [RackDevice]
+    @Binding var rack: [RackDevice]
     var store: ProjectStore
     let onDelete: () -> Void
 
@@ -136,7 +136,11 @@ private struct RackDeviceSection: View {
             }
             DisclosureGroup(isExpanded: $showsPorts) {
                 ForEach(device.ports.indices, id: \.self) { index in
-                    PortRow(number: index + 1, port: $device.ports[index], device: device, rack: rack, store: store)
+                    if device.kind == .networkSwitch {
+                        SwitchPortRow(number: index + 1, port: $device.ports[index], device: device, rack: $rack)
+                    } else {
+                        PatchPanelPortRow(number: index + 1, port: $device.ports[index], device: device, rack: $rack, store: store)
+                    }
                 }
             } label: {
                 Text("Port Map · \(device.usedPortCount) of \(device.portCount) used")
@@ -149,66 +153,29 @@ private struct RackDeviceSection: View {
     }
 }
 
-/// One port: what it's connected to, optionally linked to a camera. Switch ports also pick the
-/// patch panel port they're patched to; patch panel ports show which switch port feeds them.
-private struct PortRow: View {
+/// A switch port: the patch panel port it's patched to, and a note for anything else plugged in.
+private struct SwitchPortRow: View {
     let number: Int
     @Binding var port: RackPort
     let device: RackDevice
-    let rack: [RackDevice]
-    var store: ProjectStore
+    @Binding var rack: [RackDevice]
 
     private var patchPanels: [RackDevice] { rack.filter { $0.kind == .patchPanel } }
 
     var body: some View {
-        let camera = port.cameraID.flatMap(store.project.camera(id:))
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("\(number)")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, alignment: .trailing)
-                TextField("Port \(number)", text: $port.connection, prompt: Text(prompt(camera: camera)))
-                    .labelsHidden()
-                    .help(device.kind == .patchPanel ? "Type the device plugged into this patch panel port" : "What's plugged into this switch port")
-                cameraMenu(camera)
-            }
-            if device.kind == .networkSwitch {
+                PortNumber(number: number)
                 patchMenu
-                    .padding(.leading, 30)
-            } else if let feed = rack.switchPort(patchedTo: device.id, port: number) {
-                Label("\(feed.device.name) · port \(feed.port)", systemImage: "arrow.left.arrow.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 30)
+                Spacer(minLength: 0)
             }
+            TextField("Note", text: $port.connection, prompt: Text("Other device, e.g. Uplink"))
+                .padding(.leading, 30)
         }
+        .padding(.vertical, 2)
     }
 
-    private func prompt(camera: CameraNode?) -> String {
-        if let camera { return camera.name }
-        return device.kind == .patchPanel ? "Connected device" : "Not connected"
-    }
-
-    private func cameraMenu(_ camera: CameraNode?) -> some View {
-        Menu {
-            Button("No Camera") { port.cameraID = nil }
-            if !store.project.cameras.isEmpty { Divider() }
-            ForEach(store.project.cameras) { camera in
-                Button(camera.name) {
-                    port.cameraID = camera.id
-                    if port.connection.isEmpty { port.connection = camera.name }
-                }
-            }
-        } label: {
-            Image(systemName: camera == nil ? "video" : "video.fill")
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(camera.map { "Linked to \($0.name)" } ?? "Link this port to a camera")
-    }
-
-    /// "Patch Panel ▸ port" picker for a switch port.
+    /// Picks the patch panel port this switch port is patched to.
     private var patchMenu: some View {
         Menu {
             Button("Not Patched") {
@@ -216,28 +183,28 @@ private struct PortRow: View {
                 port.patchPanelPort = nil
             }
             if patchPanels.isEmpty {
+                Divider()
                 Text("Add a patch panel to this rack first")
             }
             ForEach(patchPanels) { panel in
                 Menu(panel.name.isEmpty ? panel.kind.rawValue : panel.name) {
                     ForEach(1...max(1, panel.portCount), id: \.self) { panelPort in
                         Button(portTitle(panel: panel, port: panelPort)) {
-                            port.patchPanelID = panel.id
-                            port.patchPanelPort = panelPort
+                            rack.patch(switchID: device.id, switchPort: number, toPanel: panel.id, port: panelPort)
                         }
                     }
                 }
             }
         } label: {
-            Label(rack.patchLabel(for: port).map { "Patched to \($0)" } ?? "Patch Panel Port…", systemImage: "cable.connector")
-                .font(.caption)
+            Label(rack.patchLabel(for: port).map { "Patch Panel Port: \($0)" } ?? "Patch Panel Port: Not patched",
+                  systemImage: "cable.connector")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Pick the patch panel port this switch port is patched to")
     }
 
-    /// "12 · Lobby Cam", noting ports already patched from another switch port.
+    /// "Port 12 · Lobby Dome", noting ports already patched from another switch port.
     private func portTitle(panel: RackDevice, port panelPort: Int) -> String {
         var title = "Port \(panelPort)"
         let connection = panel.ports.indices.contains(panelPort - 1) ? panel.ports[panelPort - 1].connection : ""
@@ -249,4 +216,110 @@ private struct PortRow: View {
         if port.patchPanelID == panel.id && port.patchPanelPort == panelPort { title = "✓ " + title }
         return title
     }
+}
+
+/// A patch panel port: the switch port feeding it, and the device it's wired to.
+private struct PatchPanelPortRow: View {
+    let number: Int
+    @Binding var port: RackPort
+    let device: RackDevice
+    @Binding var rack: [RackDevice]
+    var store: ProjectStore
+
+    private var switches: [RackDevice] { rack.filter { $0.kind == .networkSwitch } }
+
+    var body: some View {
+        let camera = port.cameraID.flatMap(store.project.camera(id:))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                PortNumber(number: number)
+                switchMenu
+                Spacer(minLength: 0)
+                cameraMenu(camera)
+            }
+            Group {
+                TextField("Device", text: $port.connection, prompt: Text(camera?.name ?? "e.g. Lobby Dome"))
+                TextField("IP Address", text: $port.deviceAddress, prompt: Text(camera?.ipAddress.nilIfEmpty ?? "e.g. 192.168.1.20"))
+                    .autocorrectionDisabled()
+                TextField("MAC Address", text: $port.macAddress, prompt: Text(camera?.macAddress.nilIfEmpty ?? "e.g. 00:11:22:33:44:55"))
+                    .autocorrectionDisabled()
+                TextField("Location", text: $port.location, prompt: Text(camera?.coverageAreaLabel.nilIfEmpty ?? "e.g. Warehouse, NE corner"))
+            }
+            .padding(.leading, 30)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Links this panel port to a switch port; the link is the same one set from the switch.
+    private var switchMenu: some View {
+        let feed = rack.switchPort(patchedTo: device.id, port: number)
+        return Menu {
+            Button("Not Linked") { rack.unpatch(panel: device.id, port: number) }
+            if switches.isEmpty {
+                Divider()
+                Text("Add a switch to this rack first")
+            }
+            ForEach(switches) { networkSwitch in
+                Menu(networkSwitch.name.isEmpty ? networkSwitch.kind.rawValue : networkSwitch.name) {
+                    ForEach(1...max(1, networkSwitch.portCount), id: \.self) { switchPort in
+                        Button(switchPortTitle(networkSwitch, port: switchPort, current: feed)) {
+                            rack.patch(switchID: networkSwitch.id, switchPort: switchPort, toPanel: device.id, port: number)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label(feed.map { "Switch Port: \($0.device.name) · \($0.port)" } ?? "Switch Port: Not linked",
+                  systemImage: "arrow.left.arrow.right")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("The switch port patched to this panel port")
+    }
+
+    private func switchPortTitle(_ networkSwitch: RackDevice, port switchPort: Int, current: (device: RackDevice, port: Int)?) -> String {
+        var title = "Port \(switchPort)"
+        if networkSwitch.ports.indices.contains(switchPort - 1), let patch = rack.patchLabel(for: networkSwitch.ports[switchPort - 1]) {
+            title += " (patched to \(patch))"
+        }
+        if current?.device.id == networkSwitch.id && current?.port == switchPort { title = "✓ " + title }
+        return title
+    }
+
+    /// Links a project camera; fills in its name, address, MAC and area where those are blank.
+    private func cameraMenu(_ camera: CameraNode?) -> some View {
+        Menu {
+            Button("No Camera") { port.cameraID = nil }
+            if !store.project.cameras.isEmpty { Divider() }
+            ForEach(store.project.cameras) { camera in
+                Button(camera.name) {
+                    port.cameraID = camera.id
+                    if port.connection.isEmpty { port.connection = camera.name }
+                    if port.deviceAddress.isEmpty { port.deviceAddress = camera.ipAddress }
+                    if port.macAddress.isEmpty { port.macAddress = camera.macAddress }
+                    if port.location.isEmpty { port.location = camera.coverageAreaLabel }
+                }
+            }
+        } label: {
+            Image(systemName: camera == nil ? "video" : "video.fill")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(camera.map { "Linked to \($0.name)" } ?? "Link this port to a camera and fill in its details")
+    }
+}
+
+private struct PortNumber: View {
+    let number: Int
+
+    var body: some View {
+        Text("\(number)")
+            .font(.callout.monospacedDigit().weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, alignment: .trailing)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

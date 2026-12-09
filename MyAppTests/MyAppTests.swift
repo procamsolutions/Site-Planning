@@ -1916,6 +1916,39 @@ struct RackPatchingTests {
         #expect(merged.first { $0.kind == .patchPanel }?.ports[11].connection == "Lobby Dome")
     }
 
+    @Test("Linking from the patch panel sets the switch port, and a panel port has only one switch port")
+    func linkFromPanelSide() throws {
+        let panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 24)
+        let sw = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 8)
+        var rack = [sw, panel]
+        rack.patch(switchID: sw.id, switchPort: 2, toPanel: panel.id, port: 5)
+        #expect(rack[0].ports[1].patchPanelPort == 5)
+        // Picking another switch port for the same panel port moves the link.
+        rack.patch(switchID: sw.id, switchPort: 7, toPanel: panel.id, port: 5)
+        #expect(!rack[0].ports[1].isPatched)
+        #expect(rack.switchPort(patchedTo: panel.id, port: 5)?.port == 7)
+        rack.unpatch(panel: panel.id, port: 5)
+        #expect(rack.switchPort(patchedTo: panel.id, port: 5) == nil)
+    }
+
+    @Test("Patch panel ports keep device address, MAC and location through CSV and old files")
+    func patchPanelDetails() throws {
+        var panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 2)
+        panel.ports[0] = RackPort(connection: "Lobby Dome", deviceAddress: "192.168.1.20", macAddress: "00:11:22:33:44:55", location: "Lobby, east wall")
+        var sw = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 2)
+        sw.ports[1].connection = "Uplink to NVR"
+        let csv = PortMapDocument.csv(for: [sw, panel], cameras: [])
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [])
+        let port = try #require(imported.first { $0.kind == .patchPanel }?.ports.first)
+        #expect(port.deviceAddress == "192.168.1.20" && port.macAddress == "00:11:22:33:44:55" && port.location == "Lobby, east wall")
+        #expect(imported.first { $0.kind == .networkSwitch }?.ports[1].connection == "Uplink to NVR")
+        let pdf = PortMapDocument.pdf(for: [sw, panel], recorderName: "NVR", projectName: "Test", cameras: [])
+        #expect(!pdf.isEmpty)
+
+        let legacy = try JSONDecoder().decode(RackPort.self, from: Data(#"{"connection":"Cam 1"}"#.utf8))
+        #expect(legacy.connection == "Cam 1" && legacy.macAddress.isEmpty && legacy.location.isEmpty)
+    }
+
     @Test("Recorder rotation and 3D size save with the project and shape the 3D rack")
     func recorderRotationAndSize() throws {
         var project = ProjectModel()
