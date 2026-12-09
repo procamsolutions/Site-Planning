@@ -112,6 +112,8 @@ nonisolated struct RecorderNode: Identifiable, Codable, Hashable, Sendable {
     /// Rack size in the 3D view.
     var rackWidthMeters: Double = 0.6
     var rackHeightMeters: Double = 1.2
+    /// User accounts on the recorder.
+    var logins: [DeviceLogin] = []
 
     static let rackWidthRange: ClosedRange<Double> = 0.3...2.0
     static let rackHeightRange: ClosedRange<Double> = 0.2...2.5
@@ -151,7 +153,8 @@ extension RecorderNode {
             rackDevices: try c.decode(.rackDevices, default: []),
             rotationDegrees: try c.decode(.rotationDegrees, default: 0),
             rackWidthMeters: try c.decode(.rackWidthMeters, default: 0.6),
-            rackHeightMeters: try c.decode(.rackHeightMeters, default: 1.2)
+            rackHeightMeters: try c.decode(.rackHeightMeters, default: 1.2),
+            logins: try c.decode(.logins, default: [])
         )
     }
 }

@@ -99,6 +99,8 @@ struct RecorderInspector: View {
                 TextField("Model Number", text: $recorder.modelNumber)
             }
 
+            DeviceLoginsSection(logins: $recorder.logins)
+
             Section("Connected Cameras") {
                 if linkedCameras.isEmpty {
                     Text("No cameras linked").foregroundStyle(.secondary)

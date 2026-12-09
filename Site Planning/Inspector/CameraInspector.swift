@@ -205,6 +205,8 @@ struct CameraInspector: View {
             TextField("Model Number", text: $camera.modelNumber)
         }
 
+        DeviceLoginsSection(logins: $camera.logins)
+
         Section("Recording") {
             Picker("Assigned NVR", selection: $camera.assignedRecorderID) {
                 Text("None").tag(UUID?.none)

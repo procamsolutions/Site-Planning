@@ -1947,3 +1947,38 @@ struct RackPatchingTests {
     }
 }
 
+
+@Suite("Device logins")
+@MainActor
+struct DeviceLoginTests {
+    @Test("Setting the login count adds blank logins or drops the last ones, within 0–50")
+    func resize() {
+        var logins: [DeviceLogin] = []
+        logins.loginCount = 3
+        #expect(logins.count == 3 && logins.allSatisfy(\.isEmpty))
+        logins[0].username = "admin"
+        logins.loginCount = 1
+        #expect(logins.count == 1 && logins[0].username == "admin")
+        logins.loginCount = 500
+        #expect(logins.count == DeviceLogin.countRange.upperBound)
+        logins.loginCount = -2
+        #expect(logins.isEmpty)
+    }
+
+    @Test("Camera and recorder logins save with the project; older files open with none")
+    func persistence() throws {
+        var project = ProjectModel()
+        var camera = CameraNode(name: "Lobby", position: .zero)
+        camera.logins = [DeviceLogin(role: "Admin", username: "admin", password: "s3cret"), DeviceLogin(role: "Viewer", username: "guard")]
+        var recorder = RecorderNode(name: "NVR", position: .zero)
+        recorder.logins = [DeviceLogin(role: "Owner", username: "owner", password: "pw")]
+        project.cameras = [camera]
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.cameras[0].logins == camera.logins)
+        #expect(reopened.recorders[0].logins == recorder.logins)
+
+        let legacy = try JSONDecoder().decode(CameraNode.self, from: Data(#"{"name":"Old","position":[0,0]}"#.utf8))
+        #expect(legacy.logins.isEmpty)
+    }
+}
