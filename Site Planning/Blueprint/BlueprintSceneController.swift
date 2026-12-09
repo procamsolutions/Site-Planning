@@ -54,8 +54,6 @@ final class BlueprintSceneController {
     private let contentNode = SCNNode()
     private(set) var orbit = OrbitCamera()
     private var hasFramedContent = false
-    /// Floor the orbit target was last moved to.
-    private var framedFloorID: UUID?
     private var contentBounds = CGRect(x: -15, y: -15, width: 30, height: 30)
     private var labelImageCache: [String: NSImage] = [:]
     private var invertedUnderlay: (id: UUID, image: NSImage)?
@@ -175,11 +173,6 @@ final class BlueprintSceneController {
             orbit.frame(contentBounds, verticalFOVDegrees: Self.orbitFieldOfView)
             hasFramedContent = true
         }
-        // Follow the current floor up and down so it stays in view.
-        if currentFloorID != framedFloorID {
-            orbit.target.y = Float(currentElevation)
-            framedFloorID = currentFloorID
-        }
         orbitCameraNode.camera?.usesOrthographicProjection = options.isometric
         applyOrbit()
 
@@ -189,15 +182,16 @@ final class BlueprintSceneController {
 
         contentNode.childNodes.forEach { $0.removeFromParentNode() }
         labelNodes.removeAll()
-        if let underlay, options.underlayOpacity > 0 {
-            // Satellite imagery is the ground; a floor-plan drawing belongs to the current floor.
-            let node = underlayNode(underlay, opacity: options.underlayOpacity)
-            if underlay.invertsForBlueprint { node.simdPosition.y += Float(currentElevation) }
-            contentNode.addChildNode(node)
-        }
         // The ground stays at street level while editing upper floors so they stack above it; on a
         // basement it drops to that level. Floors beneath it are hidden under the ground.
         let groundElevation = min(currentElevation, 0)
+        if let underlay, options.underlayOpacity > 0 {
+            // Satellite imagery is the ground. A floor-plan drawing stays with the ground floor too,
+            // so adding floors builds upward from it instead of lifting the drawing with them.
+            let node = underlayNode(underlay, opacity: options.underlayOpacity)
+            if underlay.invertsForBlueprint { node.simdPosition.y += Float(groundElevation) }
+            contentNode.addChildNode(node)
+        }
         let slab = SCNNode()
         slab.simdPosition.y = Float(groundElevation)
         slab.addChildNode(floorNode(bounds: contentBounds))
@@ -219,7 +213,7 @@ final class BlueprintSceneController {
                 }
             }
             if !isCurrent {
-                level.opacity = 0.3
+                level.opacity = 0.6
                 // Only the current floor's items can be picked.
                 level.enumerateHierarchy { node, _ in node.name = nil }
                 if level.simdPosition.y < Float(groundElevation) - 0.01 {

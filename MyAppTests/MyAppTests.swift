@@ -1825,6 +1825,28 @@ struct FloorOutlineTests {
         #expect(abs(abs(FloorOutline.area(of: outline)) - (20 * 10 + 8 * 15)) < 0.01)
     }
 
+    @Test("Adding a floor builds upward: the drawing, ground and camera stay with the original floor")
+    func addFloorBuildsUpward() throws {
+        let store = ProjectStore(project: ProjectModel())
+        let ground = store.currentFloorID
+        store.project.walls = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)]).map { var w = $0; w.floorID = ground; return w }
+        let size = NSSize(width: 200, height: 250)
+        let image = NSImage(size: size, flipped: false) { rect in NSColor.white.setFill(); rect.fill(); return true }
+        let underlay = BlueprintUnderlay(image: image, planRect: CGRect(x: 0, y: 0, width: 20, height: 25), invertsForBlueprint: true)
+        var options = BlueprintOptions()
+        options.solidFloors = true
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: ground, options: options, underlay: underlay, selection: nil)
+        let eyeBefore = controller.orbitCameraNode.simdWorldPosition
+        store.addFloor(below: false)
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: options, underlay: underlay, selection: nil)
+        #expect(simd_distance(controller.orbitCameraNode.simdWorldPosition, eyeBefore) < 0.001)
+        let planes = controller.scene.rootNode.childNodes { node, _ in node.geometry is SCNPlane }
+        #expect(!planes.isEmpty)
+        #expect(planes.allSatisfy { abs($0.simdWorldPosition.y) < 0.1 })
+    }
+
     @Test("Open wall chains give no outline; separate buildings give one each")
     func openAndSeparate() {
         #expect(FloorOutline.polygons(walls: walls([(0, 0), (10, 0), (10, 10)], closed: false)).isEmpty)
