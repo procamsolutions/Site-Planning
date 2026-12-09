@@ -542,9 +542,9 @@ struct PortMapAndCeilingTests {
         store.addFloor(below: false)
         store.currentFloorID = ground
 
-        store.setWallThickness(0.08)
+        store.setWallThickness(0.08)  // Differs from the 0.03 m default.
         #expect(store.floorProject.walls.allSatisfy { $0.thicknessMeters == 0.08 })
-        #expect(store.project.walls.filter { $0.floorID != ground }.allSatisfy { $0.thicknessMeters == 0.15 })
+        #expect(store.project.walls.filter { $0.floorID != ground }.allSatisfy { $0.thicknessMeters == WallSegment.defaultThicknessMeters })
         #expect(store.currentFloorWallThickness == 0.08)
         store.tool = .wall
         store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
@@ -582,6 +582,149 @@ struct PortMapAndCeilingTests {
         }
         #expect(slabCount(solid: false) == 0)
         #expect(slabCount(solid: true) == 2)
+    }
+}
+
+@Suite("Doors, doorways and wall thickness")
+@MainActor
+struct DoorTests {
+    /// A locked satellite project with one 10 m wall along +x on the current floor.
+    private func storeWithWall() throws -> (ProjectStore, WallSegment) {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        return (store, try #require(store.project.walls.first))
+    }
+
+    @Test("New walls default to 0.03 m thick")
+    func defaultThickness() throws {
+        let (_, wall) = try storeWithWall()
+        #expect(wall.thicknessMeters == 0.03)
+        #expect(WallSegment(start: .zero, end: CGPoint(x: 1, y: 0)).thicknessMeters == 0.03)
+    }
+
+    @Test("Add Door puts a door on the clicked wall, and only near a wall")
+    func placeDoor() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.newDoorKind = .garage
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 3), joinRadius: 0.4)   // Too far from the wall.
+        #expect(store.project.doors.isEmpty)
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 0.2), joinRadius: 0.4)
+        let door = try #require(store.project.doors.first)
+        #expect(door.wallID == wall.id && door.kind == .garage)
+        #expect(door.widthMeters == DoorKind.garage.defaultWidthMeters)
+        #expect(abs(door.centerOffsetMeters - 6) < 0.001)
+        #expect(store.selection == .door(door.id))
+        // Near the wall's end the door is kept fully on the wall.
+        store.newDoorKind = .single
+        store.handleCanvasClick(at: CGPoint(x: 9.9, y: 0), joinRadius: 0.4)
+        #expect(abs(store.project.doors[1].centerOffsetMeters - (10 - 0.45)) < 0.001)
+    }
+
+    @Test("Doors slide along their wall and are removed with it")
+    func moveAndDelete() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 0), joinRadius: 0.4)
+        let id = try #require(store.project.doors.first?.id)
+        store.move(.door(id), to: CGPoint(x: 7, y: 2))      // Projected onto the wall.
+        #expect(abs(store.project.doors[0].centerOffsetMeters - 7) < 0.001)
+        store.move(.door(id), to: CGPoint(x: -5, y: 0))     // Clamped to the wall.
+        #expect(abs(store.project.doors[0].centerOffsetMeters - 0.45) < 0.001)
+        #expect(store.floorProject.doors.count == 1)
+        store.selection = .wall(wall.id)
+        store.deleteSelection()
+        #expect(store.project.doors.isEmpty)
+    }
+
+    @Test("Walls get a gap at each door; cameras see through doorways but not garage doors")
+    func gapsAndCoverage() throws {
+        let wall = WallSegment(start: CGPoint(x: 0, y: 0), end: CGPoint(x: 10, y: 0))
+        let door = Door(wallID: wall.id, kind: .single, widthMeters: 1, centerOffsetMeters: 5)
+        let pieces = wall.pieces(cutBy: [door])
+        #expect(pieces.count == 2)
+        #expect(pieces[0].end == CGPoint(x: 4.5, y: 0) && pieces[1].start == CGPoint(x: 5.5, y: 0))
+
+        var project = ProjectModel()
+        project.walls = [wall]
+        project.doors = [door]
+        // Looking straight through the door from the south: no wall in the way.
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) == nil)
+        project.doors[0].kind = .garage
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) != nil)
+        project.doors[0].kind = .opening
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) == nil)
+    }
+
+    @Test("The swing side and hinge set where the open leaf and its arc are drawn")
+    func swingDirection() throws {
+        let wall = WallSegment(start: CGPoint(x: 0, y: 0), end: CGPoint(x: 10, y: 0))
+        var door = Door(wallID: wall.id, kind: .single, widthMeters: 1, centerOffsetMeters: 5)
+        var leaf = try #require(DoorGeometry(door: door, wall: wall)?.leaves(for: door).first)
+        #expect(leaf.hinge == CGPoint(x: 4.5, y: 0) && leaf.closedTip == CGPoint(x: 5.5, y: 0))
+        #expect(abs(leaf.tip.x - 4.5) < 1e-9 && abs(leaf.tip.y + 1) < 1e-9)   // Left of +x is -y (north).
+
+        door.opensLeft = false
+        door.hingeAtStart = false
+        leaf = try #require(DoorGeometry(door: door, wall: wall)?.leaves(for: door).first)
+        #expect(leaf.hinge == CGPoint(x: 5.5, y: 0))
+        #expect(abs(leaf.tip.y - 1) < 1e-9)
+
+        let arc = DoorGeometry.swingArc(hinge: leaf.hinge, tip: leaf.tip, closedTip: leaf.closedTip)
+        #expect(abs(arc.first!.x - leaf.tip.x) < 1e-9 && abs(arc.last!.x - leaf.closedTip.x) < 1e-9)
+        #expect(arc.allSatisfy { abs(hypot($0.x - leaf.hinge.x, $0.y - leaf.hinge.y) - 1) < 1e-9 })
+
+        door.kind = .double
+        #expect(DoorGeometry(door: door, wall: wall)?.leaves(for: door).count == 2)
+        door.kind = .garage
+        #expect(DoorGeometry(door: door, wall: wall)?.leaves(for: door).isEmpty == true)
+    }
+
+    @Test("3D cuts the opening with a header and draws the door")
+    func doorIn3D() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        let door = try #require(store.project.doors.first)
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var wallHeights: [CGFloat] = [], doorNodes = 0
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(wall.id.uuidString)" {
+                for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1 { wallHeights.append(box.height) } }
+            }
+            if node.name == "door:\(door.id.uuidString)" { doorNodes += 1 }
+        }
+        // Two full-height pieces either side plus the header above the 2.1 m door.
+        #expect(wallHeights.filter { abs($0 - 2.8) < 0.001 }.count == 2)
+        #expect(wallHeights.contains { abs($0 - 0.7) < 0.001 })
+        #expect(doorNodes == 1)
+    }
+
+    @Test("Doorway walls drawn with Draw Wall don't block coverage and draw a floor threshold in 3D")
+    func doorwayWallKind() throws {
+        let (store, _) = try storeWithWall()
+        store.newWallKind = .doorway
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 5))
+        let doorway = try #require(store.project.walls.last)
+        #expect(doorway.kind == .doorway && !doorway.kind.occludesView)
+        // Through the doorway (y = 5) only the full wall at y = 0 stops the ray.
+        let hit = CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 8), angle: -.pi / 2, walls: store.project.wallsForCoverage)
+        #expect(abs((hit ?? 0) - 8) < 0.001)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var strips = 0
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(doorway.id.uuidString)" { strips = node.childNodes.count }
+        }
+        #expect(strips > 5)
     }
 }
 

@@ -25,8 +25,9 @@ struct PlanOverlayView: View {
                         SpatialTapGesture(coordinateSpace: CanvasProjection.coordinateSpace).onEnded { value in
                             if let meters = projection.toMeters(value.location) {
                                 let flags = NSEvent.modifierFlags
-                                // Cameras snap to walls from a little farther away; ⌥ turns it off.
-                                let snapDistance = store.tool == .camera ? Self.cameraWallSnapDistance : Self.wallJoinDistance
+                                // Cameras and doors find walls from a little farther away; ⌥ turns
+                                // camera snapping off.
+                                let snapDistance = store.tool == .camera || store.tool == .door ? Self.cameraWallSnapDistance : Self.wallJoinDistance
                                 store.handleCanvasClick(
                                     at: meters,
                                     snapAngle: flags.contains(.shift),
@@ -47,10 +48,16 @@ struct PlanOverlayView: View {
                 .allowsHitTesting(false)
 
             ForEach(plan.walls) { wall in
-                WallView(store: store, wall: wall, projection: projection)
-                    // While drawing, clicks on an existing wall must reach the canvas so a new
-                    // point can join it (and close the shape) instead of selecting the wall.
-                    .allowsHitTesting(store.tool != .wall)
+                WallView(store: store, wall: wall, doors: plan.doors(onWall: wall.id), projection: projection)
+                    // While drawing walls or placing doors, clicks on a wall must reach the canvas
+                    // (to join it, or to put a door on it) instead of selecting the wall.
+                    .allowsHitTesting(store.tool != .wall && store.tool != .door)
+            }
+
+            ForEach(plan.doors) { door in
+                if let wall = plan.walls.first(where: { $0.id == door.wallID }) {
+                    DoorView(store: store, door: door, wall: wall, projection: projection)
+                }
             }
 
             ForEach(plan.cableRuns) { run in
@@ -116,7 +123,8 @@ private struct CoverageLayer: View {
 
     var body: some View {
         let plan = store.floorProject
-        let walls = plan.walls
+        // Cameras see through doorways and openings.
+        let walls = plan.wallsForCoverage
         ZStack(alignment: .topLeading) {
             ForEach(plan.cameras) { camera in
                 let isSelected = store.selection == .camera(camera.id)
@@ -222,10 +230,21 @@ private struct OtherFloorsLayer: View {
 private struct WallView: View {
     var store: ProjectStore
     let wall: WallSegment
+    /// Doors on this wall; the wall is drawn with gaps where they are.
+    var doors: [Door] = []
     let projection: CanvasProjection
 
+    /// The wall's line, with gaps at its doors.
+    private var path: Path {
+        var path = Path()
+        for piece in wall.pieces(cutBy: doors) {
+            if let segment = polyline([piece.start, piece.end], projection) { path.addPath(segment) }
+        }
+        return path
+    }
+
     var body: some View {
-        let path = polyline([wall.start, wall.end], projection) ?? Path()
+        let path = path
         let isSelected = store.selection == .wall(wall.id)
         let color = wall.displayPlanColor(in: store.project.canvasMode)
         ZStack {
@@ -249,6 +268,80 @@ extension WallKind {
         case .doorway: return StrokeStyle(lineWidth: width - 1, lineCap: .butt, dash: [10, 6])
         case .lowFence: return StrokeStyle(lineWidth: width - 1, lineCap: .round, dash: [0.5, 7])
         }
+    }
+}
+
+// MARK: - Doors
+
+/// Plan symbol for a door on its wall: jambs, the open leaf and its swing arc (hinged doors),
+/// a dashed panel (garage doors), or just the jambs (openings).
+private struct DoorView: View {
+    var store: ProjectStore
+    let door: Door
+    let wall: WallSegment
+    let projection: CanvasProjection
+
+    var body: some View {
+        if let geometry = DoorGeometry(door: door, wall: wall) {
+            let isSelected = store.selection == .door(door.id)
+            let color = isSelected ? Color.accentColor : wall.displayPlanColor(in: store.project.canvasMode).color
+            let symbol = symbolPath(geometry)
+            ZStack {
+                symbol.solid.stroke(color, style: StrokeStyle(lineWidth: isSelected ? 3 : 2, lineCap: .round))
+                symbol.dashed.stroke(color.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            }
+            .contentShape(symbol.hitArea)
+            .onTapGesture { store.handleItemClick(.door(door.id)) }
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
+                    store.selection = .door(door.id)
+                    if let meters = projection.toMeters(value.location) { store.move(.door(door.id), to: meters) }
+                },
+                isEnabled: store.tool == .select
+            )
+            .help(door.kind.rawValue)
+            .accessibilityLabel(door.kind.rawValue)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+    }
+
+    private func symbolPath(_ geometry: DoorGeometry) -> (solid: Path, dashed: Path, hitArea: Path) {
+        var solid = Path(), dashed = Path()
+        func line(_ a: CGPoint, _ b: CGPoint, into path: inout Path) {
+            if let p = projection.toView([a, b]) { path.move(to: p[0]); path.addLine(to: p[1]) }
+        }
+        // Jamb ticks across the wall at both ends of the opening.
+        let tick = max(wall.thicknessMeters, 0.08) / 2 + 0.12
+        let n = geometry.swingNormal
+        for jamb in [geometry.jambStart, geometry.jambEnd] {
+            line(CGPoint(x: jamb.x - n.x * tick, y: jamb.y - n.y * tick), CGPoint(x: jamb.x + n.x * tick, y: jamb.y + n.y * tick), into: &solid)
+        }
+        switch door.kind {
+        case .single, .double:
+            for leaf in geometry.leaves(for: door) {
+                line(leaf.hinge, leaf.tip, into: &solid)
+                if let arc = projection.toView(DoorGeometry.swingArc(hinge: leaf.hinge, tip: leaf.tip, closedTip: leaf.closedTip)) {
+                    dashed.addLines(arc)
+                }
+            }
+        case .garage:
+            // Closed door across the opening, with its overhead track drawn dashed inside.
+            line(geometry.jambStart, geometry.jambEnd, into: &solid)
+            let depth = 0.6
+            let a = CGPoint(x: geometry.jambStart.x + n.x * depth, y: geometry.jambStart.y + n.y * depth)
+            let b = CGPoint(x: geometry.jambEnd.x + n.x * depth, y: geometry.jambEnd.y + n.y * depth)
+            line(geometry.jambStart, a, into: &dashed)
+            line(a, b, into: &dashed)
+            line(b, geometry.jambEnd, into: &dashed)
+        case .opening:
+            break
+        }
+        var hitArea = solid.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round))
+        hitArea.addPath(dashed.strokedPath(StrokeStyle(lineWidth: 10)))
+        if let opening = projection.toView([geometry.jambStart, geometry.jambEnd]) {
+            hitArea.addPath(Path { $0.addLines(opening) }.strokedPath(StrokeStyle(lineWidth: 14)))
+        }
+        return (solid, dashed, hitArea)
     }
 }
 

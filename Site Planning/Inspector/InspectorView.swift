@@ -23,6 +23,10 @@ struct InspectorView: View {
                 if let wall = store.binding(for: id, in: \.walls) {
                     WallInspector(wall: wall, store: store)
                 }
+            case .door(let id):
+                if let door = store.binding(for: id, in: \.doors) {
+                    DoorInspector(door: door, store: store)
+                }
             case .photo(let id):
                 if let photo = store.binding(for: id, in: \.photos) {
                     PhotoInspector(photo: photo, store: store)

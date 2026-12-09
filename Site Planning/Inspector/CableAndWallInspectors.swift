@@ -92,3 +92,76 @@ struct WallInspector: View {
         .formStyle(.grouped)
     }
 }
+
+struct DoorInspector: View {
+    @Binding var door: Door
+    var store: ProjectStore
+
+    var body: some View {
+        let wall = store.project.walls.first { $0.id == door.wallID }
+        Form {
+            Section("Door") {
+                Picker("Type", selection: Binding(
+                    get: { door.kind },
+                    set: { kind in
+                        // Switching type adopts that type's standard width.
+                        if door.widthMeters == door.kind.defaultWidthMeters { door.widthMeters = kind.defaultWidthMeters }
+                        door.kind = kind
+                    }
+                )) {
+                    ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                NumberField(title: "Width", value: $door.widthMeters, unit: "m")
+                Text(door.kind.occludesView ? "Drawn closed: blocks camera coverage." : "Cameras see through the opening.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if door.kind.swings {
+                Section {
+                    Picker("Opens", selection: $door.opensLeft) {
+                        Text("Left Side").tag(true)
+                        Text("Right Side").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if door.kind == .single {
+                        Picker("Hinge", selection: $door.hingeAtStart) {
+                            Text("Start End").tag(true)
+                            Text("Far End").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    HStack {
+                        Button("Flip Swing", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
+                            door.opensLeft.toggle()
+                        }
+                        if door.kind == .single {
+                            Button("Swap Hinge", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                                door.hingeAtStart.toggle()
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Swing")
+                } footer: {
+                    Text("The arc on the plan shows which way the door opens.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Position") {
+                if let wall {
+                    LabeledContent("Wall Length", value: LengthFormatting.metersAndFeet(wall.lengthMeters))
+                }
+                NumberField(title: "From Wall Start", value: $door.centerOffsetMeters, unit: "m")
+                Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(door.wallID) }
+            }
+
+            Section {
+                DeleteSelectionButton(title: "Delete Door", store: store)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

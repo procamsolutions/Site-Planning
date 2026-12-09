@@ -31,6 +31,8 @@ enum BlueprintPalette {
     static let pole = NSColor(hex: 0x8FA3B8)
     static let rack = NSColor(hex: 0x1A2533)
     static let selection = NSColor(hex: 0xFFC94A)
+    static let doorLeaf = NSColor(hex: 0x9CB9DA)
+    static let garageDoor = NSColor(hex: 0x7F95B0)
 }
 
 /// Render categories. The camera-feed preview only renders `world`, so labels, rings and
@@ -223,10 +225,12 @@ final class BlueprintSceneController {
     }
 
     private func buildFloor(_ floor: ProjectModel, in project: ProjectModel, into parent: SCNNode, isCurrent: Bool, options: BlueprintOptions, selection: CanvasSelection?) {
-        for wall in floor.walls { parent.addChildNode(wallNode(wall)) }
+        for wall in floor.walls { parent.addChildNode(wallNode(wall, doors: floor.doors(onWall: wall.id))) }
         if isCurrent {
+            // Cameras see through doorways and openings.
+            let coverageWalls = floor.wallsForCoverage
             for camera in floor.cameras {
-                parent.addChildNode(coverageNode(for: camera, walls: floor.walls, options: options))
+                parent.addChildNode(coverageNode(for: camera, walls: coverageWalls, options: options))
             }
         }
         if options.showWiring {
@@ -259,6 +263,7 @@ final class BlueprintSceneController {
                 case "recorder": return .recorder(id)
                 case "wall": return .wall(id)
                 case "cable": return .cable(id)
+                case "door": return .door(id)
                 default: break
                 }
             }
@@ -356,41 +361,46 @@ final class BlueprintSceneController {
 
     // MARK: Walls
 
-    private func wallNode(_ wall: WallSegment) -> SCNNode {
+    private func wallNode(_ wall: WallSegment, doors: [Door] = []) -> SCNNode {
         let node = SCNNode()
         node.name = "wall:\(wall.id.uuidString)"
         let length = wall.lengthMeters
         guard length > 0.01 else { return node }
-        let angle = Float(atan2(-Double(wall.end.y - wall.start.y), Double(wall.end.x - wall.start.x)))
-        let mid = CGPoint(x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2)
 
         switch wall.kind {
         case .fullWall, .lowFence:
             let isFence = wall.kind == .lowFence
             let height = isFence ? min(wall.heightMeters, 2.8) / 2 : wall.heightMeters
-            // Drawn at least 20 cm thick so walls read as solid extrusions at overview distance.
             // The wall's own thickness (just kept from vanishing), so thickness edits show in 3D.
             let thickness = max(wall.thicknessMeters, 0.02)
-            let box = SCNBox(width: length, height: height, length: thickness, chamferRadius: 0)
             let side = litMaterial(BlueprintPalette.wallSide)
-            let cap = constantMaterial(isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap)
-            // SCNBox material order: front, right, back, left, top, bottom.
-            box.materials = [side, side, side, side, cap, side]
-            let body = SCNNode(geometry: box)
-            body.simdPosition = BlueprintGeometry.scenePoint(mid, height: height / 2)
-            body.eulerAngles.y = CGFloat(angle)
-            node.addChildNode(body)
+            let capColor = isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap
+            let cap = constantMaterial(capColor)
+            let trimMaterial = constantMaterial(capColor.withAlphaComponent(0.9))
 
-            // A slightly proud trim strip so the top edge reads as a crisp glowing line.
-            let trim = SCNBox(width: length + 0.01, height: 0.025, length: thickness + 0.02, chamferRadius: 0)
-            trim.materials = [constantMaterial((isFence ? BlueprintPalette.cyanTrim : BlueprintPalette.wallCap).withAlphaComponent(0.9))]
-            let trimNode = SCNNode(geometry: trim)
-            trimNode.simdPosition = BlueprintGeometry.scenePoint(mid, height: height)
-            trimNode.eulerAngles.y = CGFloat(angle)
-            node.addChildNode(trimNode)
+            /// A solid block of wall from `a` to `b` between two heights, with a glowing top edge.
+            func addBlock(_ a: CGPoint, _ b: CGPoint, bottom: Double, top: Double) {
+                // SCNBox material order: front, right, back, left, top, bottom.
+                if let block = box(from: a, to: b, bottom: bottom, top: top, thickness: thickness, materials: [side, side, side, side, cap, side]) {
+                    node.addChildNode(block)
+                }
+                if let trim = box(from: a, to: b, bottom: top - 0.0125, top: top + 0.0125, thickness: thickness + 0.02, lengthPadding: 0.01, materials: [trimMaterial]) {
+                    node.addChildNode(trim)
+                }
+            }
+
+            // Wall left standing around the doors, plus a header over each opening.
+            for piece in wall.pieces(cutBy: doors) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
+            for door in doors {
+                guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
+                let doorHeight = min(door.kind.heightMeters, height)
+                if height > doorHeight + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: doorHeight, top: height) }
+                node.addChildNode(doorNode(door, geometry: geometry, height: doorHeight))
+            }
 
         case .doorway:
             // Bold dashed threshold on the floor (flat strips, not hairlines); never occludes.
+            let angle = Float(atan2(-Double(wall.end.y - wall.start.y), Double(wall.end.x - wall.start.x)))
             let dash = 0.35, gap = 0.22
             let material = constantMaterial(BlueprintPalette.wallCap)
             var offset = 0.0
@@ -408,6 +418,50 @@ final class BlueprintSceneController {
                 offset += dash + gap
             }
         }
+        return node
+    }
+
+    /// The door itself: hinged leaves standing open on their swing side, or a closed garage panel.
+    private func doorNode(_ door: Door, geometry: DoorGeometry, height: Double) -> SCNNode {
+        let node = SCNNode()
+        node.name = "door:\(door.id.uuidString)"
+        switch door.kind {
+        case .single, .double:
+            let leafMaterial = litMaterial(BlueprintPalette.doorLeaf)
+            for leaf in geometry.leaves(for: door) {
+                if let panel = box(from: leaf.hinge, to: leaf.tip, bottom: 0.02, top: height - 0.02, thickness: 0.04, materials: [leafMaterial]) {
+                    node.addChildNode(panel)
+                }
+            }
+        case .garage:
+            let panelMaterial = litMaterial(BlueprintPalette.garageDoor)
+            if let panel = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: 0, top: height, thickness: 0.06, materials: [panelMaterial]) {
+                node.addChildNode(panel)
+            }
+            // Horizontal section lines across the panel.
+            let lineMaterial = constantMaterial(BlueprintPalette.wallCap.withAlphaComponent(0.6))
+            for section in 1..<4 {
+                let y = height * Double(section) / 4
+                if let line = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: y - 0.01, top: y + 0.01, thickness: 0.07, materials: [lineMaterial]) {
+                    node.addChildNode(line)
+                }
+            }
+        case .opening:
+            break
+        }
+        return node
+    }
+
+    /// A box running from `a` to `b` on the plan, between two heights.
+    private func box(from a: CGPoint, to b: CGPoint, bottom: Double, top: Double, thickness: Double,
+                     lengthPadding: Double = 0, materials: [SCNMaterial]) -> SCNNode? {
+        let length = Double(hypot(b.x - a.x, b.y - a.y))
+        guard length > 0.005, top > bottom else { return nil }
+        let geometry = SCNBox(width: length + lengthPadding, height: top - bottom, length: thickness, chamferRadius: 0)
+        geometry.materials = materials
+        let node = SCNNode(geometry: geometry)
+        node.simdPosition = BlueprintGeometry.scenePoint(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), height: (bottom + top) / 2)
+        node.eulerAngles.y = CGFloat(atan2(-Double(b.y - a.y), Double(b.x - a.x)))
         return node
     }
 

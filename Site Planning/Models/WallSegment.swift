@@ -17,11 +17,13 @@ nonisolated struct WallSegment: Identifiable, Codable, Hashable, Sendable {
     var end: CGPoint
     var kind: WallKind = .fullWall
     var heightMeters: Double = 2.8
-    var thicknessMeters: Double = 0.15
+    var thicknessMeters: Double = WallSegment.defaultThicknessMeters
     /// Drawing color on the 2D plan; `nil` picks automatically (dark on floor plans, white on satellite).
     var color: PlanColor?
     /// Floor this belongs to; `nil` only in files from before floors existed.
     var floorID: UUID?
+
+    static let defaultThicknessMeters = 0.03
 
     var lengthMeters: Double { Double(hypot(end.x - start.x, end.y - start.y)) }
 }
@@ -36,7 +38,7 @@ extension WallSegment {
             end: try c.decode(CGPoint.self, forKey: .end),
             kind: try c.decode(.kind, default: .fullWall),
             heightMeters: try c.decode(.heightMeters, default: 2.8),
-            thicknessMeters: try c.decode(.thicknessMeters, default: 0.15),
+            thicknessMeters: try c.decode(.thicknessMeters, default: WallSegment.defaultThicknessMeters),
             color: try c.decodeIfPresent(PlanColor.self, forKey: .color),
             floorID: try c.decodeIfPresent(UUID.self, forKey: .floorID)
         )

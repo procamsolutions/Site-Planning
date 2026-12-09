@@ -79,6 +79,14 @@ struct ContentView: View {
                     .help("Auto: on a wall when placed near one, otherwise on a pole · Ceiling: hangs from the ceiling")
                 }
             }
+            if store.tool == .door {
+                ToolbarItem(placement: .principal) {
+                    Picker("Door Type", selection: $store.newDoorKind) {
+                        ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .help("Kind of door to put on a wall")
+                }
+            }
             if store.tool == .cable {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {

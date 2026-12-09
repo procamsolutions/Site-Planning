@@ -4,7 +4,7 @@ import Observation
 
 /// The active canvas editing tool.
 enum CanvasTool: String, CaseIterable, Identifiable {
-    case select, camera, recorder, cable, wall, reference
+    case select, camera, recorder, cable, wall, door, reference
 
     var id: Self { self }
 
@@ -15,6 +15,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         case .recorder: "Add DVR/NVR"
         case .cable: "Route Cable"
         case .wall: "Draw Wall"
+        case .door: "Add Door"
         case .reference: "Reference Line"
         }
     }
@@ -25,6 +26,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         case .camera: "video"
         case .recorder: "server.rack"
         case .wall: "square.split.diagonal"
+        case .door: "door.left.hand.open"
         case .cable: "cable.connector"
         case .reference: "ruler"
         }
@@ -73,6 +75,7 @@ enum CanvasSelection: Hashable {
     case cable(UUID)
     case wall(UUID)
     case photo(UUID)
+    case door(UUID)
 }
 
 enum LengthUnit: String, CaseIterable, Identifiable {
@@ -131,12 +134,14 @@ final class ProjectStore {
     /// Kind of wall the Draw Wall tool creates.
     var newWallKind: WallKind = .fullWall
     /// Thickness of new walls, in meters.
-    var newWallThickness: Double = 0.15
+    var newWallThickness: Double = WallSegment.defaultThicknessMeters
     /// Color for new walls; `nil` = automatic (dark on floor plans, white on satellite).
     var newWallColor: PlanColor?
     /// Cable type and color for new runs drawn with Route Cable (`nil` color = type's color).
     var newCableType: CableType = .cat6
     var newCableColor: PlanColor?
+    /// Kind of door the Add Door tool places.
+    var newDoorKind: DoorKind = .single
     /// Mount for cameras placed with Add Camera.
     var newCameraMount: NewCameraMount = .auto
 
@@ -293,6 +298,8 @@ final class ProjectStore {
             case .point:
                 return "Click to add bends (⇧ 45°) · click a camera or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
+        case .door:
+            return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
         case .reference:
             return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
         }
@@ -398,6 +405,8 @@ final class ProjectStore {
             } else {
                 pendingCablePoints.append(point)
             }
+        case .door:
+            addDoor(near: rawPoint, radius: joinRadius)
         case .reference:
             if referenceStart == nil || referenceEnd != nil {
                 referenceStart = point
@@ -406,6 +415,39 @@ final class ProjectStore {
                 referenceEnd = point
             }
         }
+    }
+
+    // MARK: Doors
+
+    /// The nearest wall on the current floor within `radius` meters of `point`, and the distance
+    /// along it of the closest point.
+    func nearestWall(to point: CGPoint, radius: Double) -> (wall: WallSegment, offset: Double)? {
+        var best: (wall: WallSegment, offset: Double, distance: Double)?
+        for wall in floorProject.walls {
+            let length = wall.lengthMeters
+            guard length > 0 else { continue }
+            let dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y
+            let t = min(max(Double(((point.x - wall.start.x) * dx + (point.y - wall.start.y) * dy) / (dx * dx + dy * dy)), 0), 1)
+            let foot = CGPoint(x: wall.start.x + dx * CGFloat(t), y: wall.start.y + dy * CGFloat(t))
+            let distance = max(0, Double(hypot(point.x - foot.x, point.y - foot.y)) - wall.thicknessMeters / 2)
+            if distance <= radius, distance < (best?.distance ?? .infinity) { best = (wall, t * length, distance) }
+        }
+        return best.map { ($0.wall, $0.offset) }
+    }
+
+    /// Puts a new door of `newDoorKind` on the nearest wall within `radius` meters, centered where
+    /// the wall was clicked. Returns `false` (and adds nothing) when no wall is that close.
+    @discardableResult
+    func addDoor(near point: CGPoint, radius: Double) -> Bool {
+        guard let (wall, offset) = nearestWall(to: point, radius: max(radius, 0.05)) else { return false }
+        let width = min(newDoorKind.defaultWidthMeters, wall.lengthMeters)
+        let door = Door(
+            wallID: wall.id, kind: newDoorKind, widthMeters: width,
+            centerOffsetMeters: min(max(offset, width / 2), wall.lengthMeters - width / 2)
+        )
+        project.doors.append(door)
+        selection = .door(door.id)
+        return true
     }
 
     /// Handles a click on an existing item. The cable tool uses items as endpoints.
@@ -590,6 +632,17 @@ final class ProjectStore {
             guard let index = project.photos.firstIndex(where: { $0.id == id }) else { return }
             project.photos[index].position = point
             return
+        case .door(let id):
+            // Doors slide along their own wall.
+            guard let index = project.doors.firstIndex(where: { $0.id == id }),
+                  let wall = project.walls.first(where: { $0.id == project.doors[index].wallID }) else { return }
+            let dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y
+            let lengthSquared = dx * dx + dy * dy
+            guard lengthSquared > 0 else { return }
+            let t = Double(((point.x - wall.start.x) * dx + (point.y - wall.start.y) * dy) / lengthSquared)
+            let half = project.doors[index].widthMeters / 2
+            project.doors[index].centerOffsetMeters = min(max(t * wall.lengthMeters, half), wall.lengthMeters - half)
+            return
         case .cable, .wall:
             return
         }
@@ -621,9 +674,12 @@ final class ProjectStore {
             project.cableRuns.removeAll { $0.id == id }
         case .wall(let id):
             project.walls.removeAll { $0.id == id }
+            project.doors.removeAll { $0.wallID == id }
         case .photo(let id):
             project.photos.removeAll { $0.id == id }
             thumbnailCache[id] = nil
+        case .door(let id):
+            project.doors.removeAll { $0.id == id }
         }
         self.selection = nil
     }
@@ -784,6 +840,7 @@ final class ProjectStore {
         var updated = project
         updated.floors.removeAll { $0.id == floorID }
         updated.walls.removeAll { wallIDs.contains($0.id) }
+        updated.doors.removeAll { wallIDs.contains($0.wallID) }
         updated.cameras.removeAll { cameraIDs.contains($0.id) }
         updated.recorders.removeAll { recorderIDs.contains($0.id) }
         // Cables to or from a removed device go too, wherever they were drawn.

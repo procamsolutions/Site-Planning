@@ -40,6 +40,8 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var floors: [Floor] = [.ground()]
     /// Pictures taken on site, embedded in the project file.
     var photos: [SitePhoto] = []
+    /// Doors and openings, each on a wall.
+    var doors: [Door] = []
 
     // MARK: Scale calibration
 
@@ -120,6 +122,8 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         copy.recorders = recorders.filter { isOnFloor($0.floorID) }
         copy.cableRuns = cableRuns.filter { isOnFloor($0.floorID) }
         copy.photos = photos.filter { $0.position != nil && isOnFloor($0.floorID) }
+        let wallIDs = Set(copy.walls.map(\.id))
+        copy.doors = doors.filter { wallIDs.contains($0.wallID) }
         return copy
     }
 
@@ -198,7 +202,8 @@ extension ProjectModel {
             cableRuns: try c.decode(.cableRuns, default: []),
             walls: try c.decode(.walls, default: []),
             floors: try c.decode(.floors, default: [.ground()]),
-            photos: try c.decode(.photos, default: [])
+            photos: try c.decode(.photos, default: []),
+            doors: try c.decode(.doors, default: [])
         )
     }
 }
