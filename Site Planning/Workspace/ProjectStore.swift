@@ -286,7 +286,7 @@ final class ProjectStore {
         case .wall:
             return pendingWallStart == nil
                 ? "Click to start a \(newWallKind.rawValue.lowercased())"
-                : "Click to continue · hold ⇧ to snap to 45° · Esc to stop"
+                : "Click to continue · hold ⇧ to snap to 45° · Return or Esc to finish"
         case .cable:
             switch pendingCableStart {
             case nil:
@@ -688,6 +688,12 @@ final class ProjectStore {
     func nextFreeChannel(on recorder: RecorderNode) -> Int? {
         let used = Set(project.cameras.filter { $0.assignedRecorderID == recorder.id }.compactMap(\.channelNumber))
         return (1...max(1, recorder.totalChannels)).first { !used.contains($0) }
+    }
+
+    /// Finishes the walls being drawn: the walls placed so far stay, the next one isn't started.
+    func finishWallChain() {
+        pendingWallStart = nil
+        wallChainStart = nil
     }
 
     /// Ends the cable being routed at its last point, leaving that end unattached.

@@ -150,12 +150,27 @@ struct DoorInspector: View {
                 }
             }
 
-            Section("Position") {
+            Section {
                 if let wall {
+                    // Slides the door's center between the wall's start and end; the plan updates live.
+                    let half = min(door.widthMeters, wall.lengthMeters) / 2
+                    let range = half...max(half, wall.lengthMeters - half)
+                    SliderRow(title: "From Wall Start", value: $door.centerOffsetMeters, range: range, step: 0.05)
                     LabeledContent("Wall Length", value: LengthFormatting.metersAndFeet(wall.lengthMeters))
                 }
-                NumberField(title: "From Wall Start", value: $door.centerOffsetMeters, unit: "m")
+                SliderRow(
+                    title: "Height",
+                    value: Binding(get: { door.effectiveHeightMeters }, set: { door.heightMeters = $0 }),
+                    range: 1.5...max(1.6, min(wall?.heightMeters ?? 4, 6)),
+                    step: 0.05
+                )
                 Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(door.wallID) }
+            } header: {
+                Text("Position & Size")
+            } footer: {
+                Text("Drag the sliders to see the door move on the plan; height shows in 3D.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -163,5 +178,25 @@ struct DoorInspector: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// A labeled slider with its value in meters, for live adjustments.
+struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 0.01
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            LabeledContent(title) {
+                Text("\(value, format: .number.precision(.fractionLength(2))) m")
+                    .monospacedDigit()
+            }
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { value = $0 }), in: range, step: step)
+                .labelsHidden()
+                .accessibilityLabel(title)
+        }
     }
 }

@@ -3,6 +3,8 @@ import SwiftUI
 /// Center pane: 2D plan, 3D blueprint, or both side by side, plus the bottom status bar.
 struct CanvasContainerView: View {
     var store: ProjectStore
+    /// Keyboard focus, so Return and Esc reach the canvas while drawing.
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Group {
@@ -24,9 +26,18 @@ struct CanvasContainerView: View {
         }
         .focusable()
         .focusEffectDisabled()
+        .focused($isFocused)
+        // Starting a wall or cable focuses the canvas so Return can finish it.
+        .onChange(of: store.pendingWallStart != nil || store.isRoutingCable) { _, isDrawing in
+            if isDrawing { isFocused = true }
+        }
         .onExitCommand { store.cancelInProgressDrawing() }
-        // Return ends a cable being drawn at its last point.
+        // Return finishes what's being drawn: the walls placed so far, or a cable at its last point.
         .onKeyPress(.return) {
+            if store.tool == .wall, store.pendingWallStart != nil {
+                store.finishWallChain()
+                return .handled
+            }
             guard store.isRoutingCable else { return .ignored }
             store.finishOpenCable()
             return .handled

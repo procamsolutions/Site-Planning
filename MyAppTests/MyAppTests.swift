@@ -705,6 +705,39 @@ struct DoorTests {
         #expect(doorNodes == 1)
     }
 
+    @Test("Finishing a wall chain keeps the walls and stops drawing; the next click starts fresh")
+    func finishWalls() throws {
+        let (store, _) = try storeWithWall()
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 6))
+        #expect(store.pendingWallStart == CGPoint(x: 10, y: 6))
+        store.finishWallChain()
+        #expect(store.pendingWallStart == nil)
+        #expect(store.project.walls.count == 2)
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 20))
+        #expect(store.project.walls.count == 2)            // Just starts a new chain.
+        #expect(store.pendingWallStart == CGPoint(x: 20, y: 20))
+    }
+
+    @Test("Door height sets the 3D header and saves with the project")
+    func doorHeight() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        #expect(store.project.doors[0].effectiveHeightMeters == 2.1)
+        store.project.doors[0].heightMeters = 2.4
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var heights: [CGFloat] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(wall.id.uuidString)" {
+                for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1 { heights.append(box.height) } }
+            }
+        }
+        #expect(heights.contains { abs($0 - 0.4) < 0.001 })   // 2.8 m wall over a 2.4 m door.
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(store.project))
+        #expect(reopened.doors[0].heightMeters == 2.4)
+    }
+
     @Test("Doorway walls drawn with Draw Wall don't block coverage and draw a floor threshold in 3D")
     func doorwayWallKind() throws {
         let (store, _) = try storeWithWall()

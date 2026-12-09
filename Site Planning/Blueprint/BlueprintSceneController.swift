@@ -393,7 +393,7 @@ final class BlueprintSceneController {
             for piece in wall.pieces(cutBy: doors) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
             for door in doors {
                 guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
-                let doorHeight = min(door.kind.heightMeters, height)
+                let doorHeight = min(door.effectiveHeightMeters, height)
                 if height > doorHeight + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: doorHeight, top: height) }
                 node.addChildNode(doorNode(door, geometry: geometry, height: doorHeight))
             }

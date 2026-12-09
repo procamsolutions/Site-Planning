@@ -38,6 +38,10 @@ nonisolated struct Door: Identifiable, Codable, Hashable, Sendable {
     var hingeAtStart: Bool = true
     /// Swings to the left of the wall's start → end direction (otherwise to the right).
     var opensLeft: Bool = true
+    /// Opening height; `nil` uses the standard height for the kind.
+    var heightMeters: Double?
+
+    var effectiveHeightMeters: Double { heightMeters ?? kind.heightMeters }
 }
 
 extension Door {
@@ -52,7 +56,8 @@ extension Door {
             widthMeters: try c.decode(.widthMeters, default: kind.defaultWidthMeters),
             centerOffsetMeters: try c.decode(.centerOffsetMeters, default: 0),
             hingeAtStart: try c.decode(.hingeAtStart, default: true),
-            opensLeft: try c.decode(.opensLeft, default: true)
+            opensLeft: try c.decode(.opensLeft, default: true),
+            heightMeters: try c.decodeIfPresent(Double.self, forKey: .heightMeters)
         )
     }
 }
