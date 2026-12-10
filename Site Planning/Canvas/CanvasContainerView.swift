@@ -49,11 +49,6 @@ struct CanvasContainerView: View {
         }
         #if os(macOS)
         .onExitCommand { store.cancelInProgressDrawing() }
-        #else
-        .onKeyPress(.escape) {
-            store.cancelInProgressDrawing()
-            return .handled
-        }
         #endif
         // Return finishes what's being drawn: the walls placed so far, or a cable at its last point.
         .onKeyPress(.return) {
@@ -67,12 +62,6 @@ struct CanvasContainerView: View {
         }
         #if os(macOS)
         .onDeleteCommand { store.deleteSelection() }
-        #else
-        .onKeyPress(.delete) {
-            guard store.selection != nil else { return .ignored }
-            store.deleteSelection()
-            return .handled
-        }
         #endif
     }
 

@@ -154,6 +154,7 @@ struct PlanOverlayView: View {
         // way to see where the next segment goes before placing it.)
         if toolShowsPreview, !PencilSettings.shared.ignoresFingerPlacement {
             touchDrag = .aiming
+            store.isTouchAiming = true
             store.cursorMeters = projection.toMeters(value.location)
             return
         }
@@ -177,7 +178,10 @@ struct PlanOverlayView: View {
     }
 
     private func touchDragEnded(_ value: DragGesture.Value) {
-        defer { touchDrag = .undecided }
+        defer {
+            touchDrag = .undecided
+            store.isTouchAiming = false
+        }
         if touchDrag == .undecided || touchDrag == .aiming { handleBackgroundTap(at: value.location) }
     }
     #endif

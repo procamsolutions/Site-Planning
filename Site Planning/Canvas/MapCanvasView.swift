@@ -43,6 +43,7 @@ struct MapCanvasView: View {
                 regionRequest: regionRequest,
                 onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) },
                 onPointerMove: { point in
+                    guard !store.isTouchAiming else { return }
                     // Converted with a fresh projection so it's never one camera change behind.
                     store.cursorMeters = point.flatMap {
                         CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin).toMeters($0)
@@ -56,6 +57,19 @@ struct MapCanvasView: View {
                 .allowsHitTesting(store.isMapLocked)
         }
         .coordinateSpace(CanvasProjection.coordinateSpace)
+        #if !os(macOS)
+        // On iPad the plan layer covers the map once it's locked, so the map view never sees a
+        // hovering Apple Pencil or trackpad pointer; track it here instead.
+        .onContinuousHover(coordinateSpace: CanvasProjection.coordinateSpace) { phase in
+            guard !store.isTouchAiming else { return }
+            switch phase {
+            case .active(let location):
+                store.cursorMeters = CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin).toMeters(location)
+            case .ended:
+                store.cursorMeters = nil
+            }
+        }
+        #endif
         .overlay(alignment: .topLeading) { controls }
         .onAppear {
             // Coming back from the 3D view rebuilds the map: return to the locked region, or to

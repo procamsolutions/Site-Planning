@@ -156,6 +156,24 @@ final class ProjectStore {
         tool = previousTool == tool ? .select : previousTool
     }
 
+    /// A wall chain or cable is being drawn (Return finishes it, Esc cancels).
+    var isDrawingLine: Bool {
+        (tool == .wall && pendingWallStart != nil) || isRoutingCable
+    }
+
+    /// Return: ends the wall chain at its last corner, or the cable at its last point.
+    func finishDrawingFromKeyboard() {
+        if tool == .wall, pendingWallStart != nil {
+            finishWallChain()
+        } else if isRoutingCable {
+            finishOpenCable()
+        }
+    }
+
+    /// `true` while a finger or Apple Pencil is down aiming the next wall or cable point on
+    /// iPad; hover updates are ignored meanwhile.
+    var isTouchAiming = false
+
     /// Last cursor location over the canvas, in meters.
     var cursorMeters: CGPoint?
 
