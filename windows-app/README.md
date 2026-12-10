@@ -3,8 +3,9 @@
 A Windows version of the Site Planning Mac/iPad app, with the same layout, tools and `.camplan`
 project files. The Apple app in `../Site Planning` is not modified by anything here.
 
-**Status: preview, not ready for customers.** It has been built and tested only on macOS. No part of
-it has been run on Windows yet. See [Pending Windows checks](#pending-windows-checks).
+**Status: preview, not ready for customers.** Automated checks pass on macOS and on GitHub's Windows
+test machine, but nobody has used it by hand on a Windows PC. See
+[Pending Windows checks](#pending-windows-checks).
 
 ## Setup and development
 
@@ -28,9 +29,9 @@ npm run dist:win     # writes release/SitePlanning-Setup-0.1.0.exe
 ```
 
 Without a Windows PC, `.github/workflows/windows-app.yml` builds and tests on GitHub's Windows
-machines, once you push it. It typechecks, tests, builds the installer, installs it, checks the
-`.camplan` file association, opens a project, and uploads the installer as a download. **It has never
-been run.**
+machines. It runs on each push or pull request that changes the app, and can be started by hand once
+it's on the default branch. It typechecks, tests, builds the installer, installs it, checks the
+`.camplan` file association, opens a project, and uploads the installer as a download.
 
 On a Mac, `npx electron-builder --win --x64 --dir` produces the unpacked app in
 `release/win-unpacked/`. The installer itself can't be built on an Apple Silicon Mac.
@@ -40,7 +41,8 @@ If the project folder is synced by iCloud or OneDrive, the sync service can leav
 
 ## Feature parity
 
-"Yes" means built and tested on macOS. None of it is verified on Windows.
+"Yes" means built, with automated tests on macOS. See [Checks run](#checks-run-and-results) for what
+those tests also covered on Windows.
 
 | Mac feature | Windows | Notes |
 |---|---|---|
@@ -65,8 +67,9 @@ If the project folder is synced by iCloud or OneDrive, the sync service can leav
 
 ## Remaining gaps, by impact
 
-1. **Never run on Windows.** Installing, launching, file association, saving over open or read-only
-   files, keyboard and mouse behaviour, 3D graphics and PDF export all need a real PC.
+1. **Never used by hand on a Windows PC.** The install warning, double-clicking files, saving over
+   files open in other programs, mouse and touchpad behaviour, 3D with real graphics hardware and
+   display scaling all need a real PC.
 2. **Satellite maps are a prototype.** Each user must supply an ArcGIS key, which isn't a reasonable
    experience for a paid product. It has only been tested with stand-in tiles, never a real key.
 3. **No autosave or crash recovery.** The Mac app autosaves; this one doesn't.
@@ -90,8 +93,8 @@ newer format version are refused with a message, and left alone.
 Saving writes a temporary file, flushes it, reads it back, copies the previous version to
 `<name>.camplan.bak`, then renames the new file into place. These cases are tested: a failed write or
 rename, an interrupted process, a locked file (it retries, then reports) and a read-only file. In
-each the original stays intact. This is tested behaviour, not a guarantee against disk failure, and
-Windows file locking itself is still unverified.
+each the original stays intact. This is tested behaviour, not a guarantee against disk failure. The
+locked-file cases are simulated; a file held open by another Windows program hasn't been tried.
 
 ## Security and privacy
 
@@ -135,7 +138,23 @@ logins and no customer data.
 
 ## Checks run and results
 
-Run on macOS (Apple Silicon), December 2026:
+On GitHub's Windows machine (`windows-latest`), December 2026,
+[run 48453107279](https://github.com/procamsolutions/Site-Planning/actions/runs/48453107279):
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` and `npm run build` | Passed |
+| `npm test` | 90 of 90 passed |
+| End-to-end tests, unpackaged app | 9 of 9 passed, including save, reopen and PDF export |
+| Installer | Built, unsigned |
+| Silent install | Installed for the current user |
+| `.camplan` association | Registered to open with the installed app (not tried by double-click) |
+| Installed app, given a Mac-made project | Opened it and showed its name in the title |
+
+An earlier run failed one end-to-end test: the machine's small screen put a test click on a wall. The
+test was fixed; the app was behaving as designed.
+
+On macOS (Apple Silicon), December 2026:
 
 | Check | Result |
 |---|---|
@@ -154,7 +173,8 @@ accept yet. None of the 12 is in code that ships inside the app.
 
 ## Pending Windows checks
 
-All of these are **not yet run**. Don't call a release customer-ready until they pass on a real PC.
+All of these are **not yet run** on a real PC. The automated checks above cover parts of some of them.
+Don't call a release customer-ready until they pass.
 
 - [ ] Install from the setup file, noting the SmartScreen warning; uninstall
 - [ ] Launch, create a project, import a floor plan, place a camera, recorder and cable
