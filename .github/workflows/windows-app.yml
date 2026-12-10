@@ -1,0 +1,46 @@
+# Builds and tests the Windows app. Touches only windows-app/; publishes nothing.
+name: Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+  pull_request:
+    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: windows-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: windows-app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: End-to-end tests (unpackaged app on Windows)
+        run: npx playwright test
+      - name: Build installer
+        run: npx electron-builder --win --x64 --publish never
+      - name: Install, check the file association, launch with a project
+        shell: pwsh
+        run: ./tools/windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app
+          path: |
+            windows-app/release/*.exe
+            windows-app/test-results/**
+          if-no-files-found: warn

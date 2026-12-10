@@ -1,0 +1,35 @@
+@page { size: 792pt 612pt; margin: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif; color: #000; background: #fff; }
+.page { width: 792pt; height: 612pt; padding: 36pt; display: flex; flex-direction: column; gap: 10pt; overflow: hidden; break-after: page; }
+.page:last-child { break-after: auto; }
+header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1.5pt solid rgb(20, 38, 64); padding-bottom: 4pt; }
+header h1 { font-size: 16pt; color: rgb(20, 38, 64); }
+header span { font-size: 10pt; font-weight: 600; }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8pt; align-items: flex-start; }
+footer { display: flex; justify-content: space-between; font-size: 7.5pt; color: #808080; }
+.info { display: flex; gap: 24pt; width: 100%; align-items: flex-start; }
+.info .about { flex: 1; min-width: 0; }
+.info h2 { font-size: 13pt; }
+.info .address { font-size: 9pt; }
+.info .notes { font-size: 8pt; color: #808080; white-space: pre-wrap; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.summary { text-align: right; }
+.summary label { display: block; font-size: 6.5pt; font-weight: 600; color: #808080; }
+.summary b { font-size: 12pt; color: rgb(20, 38, 64); }
+.drawing { display: block; border: 0.5pt solid rgba(128, 128, 128, 0.5); }
+.keys { display: flex; gap: 14pt; width: 100%; font-size: 7.5pt; align-items: center; }
+.keys .spacer { flex: 1; }
+.keys span { display: inline-flex; align-items: center; gap: 4pt; }
+.keys i { width: 16pt; height: 8pt; border-radius: 1pt; opacity: 0.5; }
+table { border-collapse: collapse; table-layout: fixed; border: 0.5pt solid rgba(128, 128, 128, 0.4); }
+th { background: rgb(20, 38, 64); color: #fff; font-size: 7.5pt; font-weight: 600; text-align: left; }
+td { font-size: 8pt; }
+th, td { padding: 3.5pt 3pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+tbody tr:nth-child(even) { background: #f0f0f0; }
+.right { text-align: right; }
+.over { color: #ff3b30; }
+td.empty-row { color: #808080; padding: 6pt; }
+.note { font-size: 7pt; color: #808080; }
+h3 { font-size: 11pt; color: rgb(20, 38, 64); margin-top: 6pt; }

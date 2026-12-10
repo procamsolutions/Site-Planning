@@ -1,0 +1,9 @@
+node_modules/
+out/
+release/
+test-results/
+playwright-report/
+tools/apple-oracle/.build/
+*.log
+.DS_Store
+src/renderer/public/pdfjs

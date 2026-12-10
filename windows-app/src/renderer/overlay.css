@@ -1,0 +1,30 @@
+/* Labels drawn on the plan; shared by the screen and the PDF report. */
+.callout-holder { display: flex; align-items: center; height: 100%; justify-content: flex-start; }
+.callout-holder.left { justify-content: flex-end; }
+.badge-holder { display: flex; justify-content: center; align-items: flex-start; height: 100%; }
+.badge-holder.above { align-items: flex-end; }
+.callout { background: rgba(250, 250, 252, 0.9); border: 1px solid rgba(0, 0, 0, 0.15); border-radius: 6px; padding: 2px 6px;
+  font-size: 10px; line-height: 1.25; color: #111; white-space: nowrap; max-width: 190px; overflow: hidden; }
+.callout.selected { border-color: #0a84ff; }
+.callout.centered { text-align: center; }
+.callout div { overflow: hidden; text-overflow: ellipsis; }
+.callout-name { font-weight: 600; }
+.callout .secondary { color: #6b6b70; }
+.callout .bad { color: #d70015; }
+.mono { font-family: Consolas, Menlo, monospace; }
+.channels { border-radius: 8px; padding: 0 5px; font-weight: 600; background: rgba(120, 120, 128, 0.2); }
+.channels.full { background: #ff9500; color: white; }
+.channels.over { background: #ff3b30; color: white; }
+.tag { display: inline-flex; align-items: center; gap: 4px; background: rgba(250, 250, 252, 0.92); border-radius: 10px;
+  padding: 1px 6px; font-size: 10px; font-weight: 600; color: #111; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tag.reference { background: #ff3b30; color: white; }
+.tag .dot { width: 7px; height: 7px; border-radius: 4px; }
+/* Screen only: the PDF is printed, so it keeps the light labels. */
+@media screen and (prefers-color-scheme: dark) {
+  .callout { background: rgba(44, 44, 46, 0.9); border-color: rgba(255, 255, 255, 0.18); color: #f2f2f7; }
+  .callout.selected { border-color: #0a84ff; }
+  .callout .secondary { color: #a1a1a6; }
+  .callout .bad { color: #ff6961; }
+  .tag { background: rgba(44, 44, 46, 0.92); color: #f2f2f7; }
+  .tag.reference { background: #ff3b30; color: white; }
+}

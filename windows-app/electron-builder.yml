@@ -1,0 +1,34 @@
+# Windows installer. Nothing here publishes anything.
+appId: com.procamsolutions.siteplanning
+productName: Site Planning
+copyright: Pro Cam Solutions
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+  # Cloud-sync tools leave numbered conflict copies ("index 2.js"); never ship them.
+  - "!**/* [0-9].*"
+asar: true
+publish: null
+# Lock down the shipped Electron binary.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: SitePlanning-Setup-${version}.${ext}
+fileAssociations:
+  - ext: camplan
+    name: Camera Plan
+    description: Camera Plan project
+    role: Editor
