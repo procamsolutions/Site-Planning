@@ -62,7 +62,7 @@ test('satellite imagery with the user’s key, place, save and report', async ()
   const saved = JSON.parse(text).project
   expect(saved.canvasMode).toBe('map')
   expect(saved.mapOrigin.latitude).toBeCloseTo(40.6892, 4)
-  expect(saved.mapRegion.centerLongitude).toBeCloseTo(-74.0445, 4)
+  expect(saved.mapRegion).toBeUndefined() // Saved only by locking the map, as on the Mac.
   expect(Math.hypot(...(saved.cameras[0].position as [number, number]))).toBeLessThan(2)
 
   const pdf = join(folder, 'report.pdf')
