@@ -1,0 +1,338 @@
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  CAMERAS,
+  RECORDER,
+  cableSchedule,
+  cableTotals,
+  defaultPans,
+  entryZoneCoverage,
+  fmt,
+  hfovDegrees,
+  recognitionMeters,
+} from '../model/site';
+import { DemoController, T } from '../scene/demoController';
+import type { FocusRect, HeroScene as HeroSceneType } from '../scene/HeroScene';
+import { usePrefersReducedMotion, webglAvailable } from '../hooks';
+import { PlanSvg } from './PlanSvg';
+import { useAccess } from './access';
+
+type SceneStatus = 'poster' | 'ready' | 'fallback';
+
+/** Re-render at animation rate while the intro plays, returning the demo clock. */
+function useDemoClock(controller: DemoController, active: boolean) {
+  const [t, setT] = useState(controller.snapshot.t);
+  useEffect(() => {
+    if (!active) {
+      setT(controller.snapshot.t);
+      return;
+    }
+    let raf = 0;
+    let last = 0;
+    const loop = (now: number) => {
+      if (now - last > 50) {
+        last = now;
+        setT(controller.snapshot.t);
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [controller, active]);
+  return t;
+}
+
+export function Hero() {
+  const reduced = usePrefersReducedMotion();
+  const controller = useMemo(() => new DemoController(reduced), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const [status, setStatus] = useState<SceneStatus>('poster');
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<HeroSceneType | null>(null);
+  const calloutRef = useRef<HTMLElement>(null);
+  const povRef = useRef<HTMLDivElement>(null);
+  const { openReport } = useAccess();
+
+  // Reduced motion switched on mid-visit: settle immediately.
+  useEffect(() => {
+    if (reduced && !controller.snapshot.done) controller.skip();
+  }, [reduced, controller]);
+
+  const focus = useCallback((doc: number): FocusRect => {
+    const el = stageRef.current;
+    if (!el) return { x: 0, y: 0, w: 1, h: 1 };
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    if (w < 1180) return { x: 6, y: 6, w: w - 12, h: h - 12 };
+    const left = Math.max(w * 0.4, 500);
+    // On narrower desktops the document preview overlays the scene instead of reframing it.
+    const right = w - 24 - (w >= 1180 ? doc * (DOC_COLUMN + 20) : 0);
+    return { x: left, y: 92, w: right - left, h: h - 92 - 48 };
+  }, []);
+
+  // Lazy-load the 3D scene after first paint. The poster keeps the first screen intentional.
+  useEffect(() => {
+    let cancelled = false;
+    if (!webglAvailable()) {
+      controller.skip();
+      setStatus('fallback');
+      return;
+    }
+    const idle = (cb: () => void) => {
+      const w = window as Window & { requestIdleCallback?: (c: () => void, o?: { timeout: number }) => number };
+      if (w.requestIdleCallback) w.requestIdleCallback(cb, { timeout: 600 });
+      else window.setTimeout(cb, 120);
+    };
+    idle(() => {
+      import('../scene/HeroScene')
+        .then(({ HeroScene }) => {
+          if (cancelled || !canvasRef.current || !stageRef.current || !labelsRef.current) return;
+          try {
+            sceneRef.current = new HeroScene({
+              canvas: canvasRef.current,
+              root: stageRef.current,
+              labelLayer: labelsRef.current,
+              controller,
+              reducedMotion: reduced,
+              focus,
+              callout: calloutRef.current,
+              pov: povRef.current,
+            });
+            requestAnimationFrame(() => !cancelled && setStatus('ready'));
+          } catch {
+            controller.skip();
+            setStatus('fallback');
+          }
+        })
+        .catch(() => {
+          controller.skip();
+          setStatus('fallback');
+        });
+    });
+    return () => {
+      cancelled = true;
+      sceneRef.current?.dispose();
+      sceneRef.current = null;
+    };
+  }, [controller, focus]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const t = useDemoClock(controller, state.playing && !state.done);
+  const displayedPans = state.done ? state.pans : controller.displayedPans();
+  const showInspector = state.done || t >= 7.4;
+  const showDoc = state.docOpen && (state.done || t >= T.routeEnd);
+
+  return (
+    <section className={`hero hero--${status} ${state.done ? 'is-settled' : ''}`} id="top" aria-labelledby="hero-title">
+      <div className="hero__stage" ref={stageRef}>
+        <div className="hero__poster" aria-hidden="true">
+          {status !== 'fallback' && (
+            <PlanSvg
+              projection={reduced ? 'iso' : 'top'}
+              pans={defaultPans()}
+              showCoverage={reduced}
+              showCables={reduced}
+              showLabels={false}
+              selected={reduced ? 'CAM-01' : null}
+              className="hero__poster-svg"
+            />
+          )}
+        </div>
+        {status === 'fallback' && (
+          <div className="hero__fallback">
+            <PlanSvg
+              projection={state.view}
+              pans={state.pans}
+              selected={state.selected}
+              showCoverage={state.showCoverage}
+              showCables={state.showCables}
+              showZone
+              showDims={state.view === 'top'}
+              title="Illustrative planning demo: a retail and warehouse site with three cameras, coverage areas and cable routes."
+            />
+          </div>
+        )}
+        <canvas
+          ref={canvasRef}
+          className="hero__canvas"
+          aria-label="Illustrative planning demo: a 3D model of a small retail and warehouse site. A blueprint rises into walls, three cameras show their coverage, and cable routes run back to the recorder, ending with the installation package."
+          role="img"
+        />
+        <div ref={labelsRef} className="hero__labels" aria-hidden="true" />
+        <div className="hero__pov" data-open={!!state.pov && status === 'ready'} aria-hidden={!state.pov}>
+          <div className="hero__pov-head">
+            <span>
+              <strong>{state.pov}</strong> · point of view
+            </span>
+            <button className="icon-btn icon-btn--xs" onClick={() => controller.closePov()} aria-label="Close camera view" tabIndex={state.pov ? 0 : -1}>
+              <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          <div ref={povRef} className="hero__pov-view" role="img" aria-label={state.pov ? `Simulated view from ${state.pov}` : undefined} />
+          <p className="hero__pov-note">Simulated from the plan · not camera footage</p>
+        </div>
+        {state.done && status === 'ready' && (
+          <div className="hero__cam-keys">
+            {CAMERAS.map((c) => (
+              <button key={c.id} className="visually-hidden-focusable" onClick={() => controller.viewFrom(c.id)}>
+                View from {c.name}, {c.area}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="hero__shade" aria-hidden="true" />
+
+      <div className="hero__content container">
+        <p className="eyebrow hero__eyebrow">CCTV planning &amp; installation documentation</p>
+        <h1 id="hero-title" className="hero__title">
+          <span className="line">See the install.</span>
+          <span className="line line--accent">Before it starts.</span>
+        </h1>
+        <p className="hero__lede">
+          Plan camera coverage, map cable routes, and turn your site survey into a clear installation package.
+        </p>
+        <div className="hero__actions">
+          <a className="btn btn--primary btn--lg" href="#workflow">
+            Explore the demo
+          </a>
+          <button className="btn btn--ghost btn--lg" onClick={openReport}>
+            View sample report
+          </button>
+        </div>
+        <p className="hero__note">
+          <span className="dot" aria-hidden="true" /> Illustrative planning demo · sample site and values
+        </p>
+      </div>
+
+      <Inspector ref={calloutRef} visible={showInspector} selected={state.selected} pans={displayedPans} />
+      <DocPreview visible={showDoc} onOpen={openReport} />
+
+    </section>
+  );
+}
+
+const DOC_COLUMN = 252;
+
+const Inspector = forwardRef<HTMLElement, { visible: boolean; selected: string; pans: Record<string, number> }>(
+  function Inspector({ visible, selected, pans }, ref) {
+  const cam = CAMERAS.find((c) => c.id === selected)!;
+  const cov = entryZoneCoverage(pans);
+  const covered = cov >= 0.999;
+  return (
+    <aside ref={ref} className="hero__inspector panel" data-visible={visible} aria-label="Camera inspector">
+      <div className="panel__head">
+        <span className="inspector__title">
+          <strong>{cam.name}</strong>
+          <span>{cam.area}</span>
+        </span>
+        <span className="tag">Sample</span>
+      </div>
+      <dl className="readout">
+        <div>
+          <dt>Direction</dt>
+          <dd>{fmt.deg(((pans[cam.id] % 360) + 360) % 360)}</dd>
+        </div>
+        <div>
+          <dt>Horizontal FOV</dt>
+          <dd>{hfovDegrees(cam).toFixed(1)}°</dd>
+        </div>
+        <div>
+          <dt>Recognition</dt>
+          <dd>{fmt.m(recognitionMeters(cam))}</dd>
+        </div>
+        <div>
+          <dt>Lens</dt>
+          <dd>
+            {cam.focalMM} mm · {cam.resolutionName}
+          </dd>
+        </div>
+        <div>
+          <dt>Recorder</dt>
+          <dd>
+            {RECORDER.name} · ch {cam.channel}
+          </dd>
+        </div>
+      </dl>
+      <p className={`inspector__check ${covered ? 'is-ok' : 'is-gap'}`} role="status">
+        <span className="inspector__check-dot" aria-hidden="true" />
+        Entry zone {covered ? 'covered' : `${Math.round(cov * 100)}% covered`}
+      </p>
+    </aside>
+  );
+});
+
+function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
+  const totals = cableTotals();
+  const rows = cableSchedule();
+  return (
+    <aside className="hero__doc" data-visible={visible} aria-label="Installation package preview">
+      <div className="doc-stack">
+        <div className="doc-sheet" style={{ ['--i' as string]: 0 }}>
+          <span className="doc-sheet__label">
+            Camera schedule <span>02</span>
+          </span>
+          <table className="mini-table">
+            <tbody>
+              {CAMERAS.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.name}</td>
+                  <td>{c.focalMM} mm</td>
+                  <td>ch {c.channel}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="doc-sheet" style={{ ['--i' as string]: 1 }}>
+          <span className="doc-sheet__label">
+            Cable summary <span>03</span>
+          </span>
+          <table className="mini-table">
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.id}</td>
+                  <td>{r.to}</td>
+                  <td>{fmt.ft(r.totalFt)}</td>
+                </tr>
+              ))}
+              <tr className="is-total">
+                <td colSpan={2}>Total Cat6</td>
+                <td>{fmt.ft(totals.feet)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div className="doc-sheet" style={{ ['--i' as string]: 2 }}>
+          <span className="doc-sheet__label">
+            Port documentation <span>04</span>
+          </span>
+          <div className="mini-ports" aria-hidden="true">
+            {Array.from({ length: 8 }, (_, i) => (
+              <span key={i} className={i < 3 ? 'is-used' : ''}>
+                {i + 1}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 3 }}>
+          <span className="doc-sheet__label">
+            Site layout <span>01</span>
+          </span>
+          <PlanSvg projection="top" pans={defaultPans()} showLabels={false} context={false} paper className="doc-sheet__plan" />
+        </div>
+      </div>
+      <div className="hero__doc-foot">
+        <span>
+          <span className="ok-dot" aria-hidden="true" /> Installation package
+        </span>
+        <button className="link-btn" onClick={onOpen} tabIndex={visible ? 0 : -1}>
+          Preview report →
+        </button>
+      </div>
+    </aside>
+  );
+}
