@@ -21,7 +21,7 @@ const standIn = (app: ElectronApplication) => app.evaluate(({ net, safeStorage }
 const requests = (app: ElectronApplication) =>
   app.evaluate(() => (globalThis as unknown as { requests: { url: string; authorization?: string }[] }).requests)
 
-test('satellite imagery with the user’s key, lock, place, save and report', async () => {
+test('satellite imagery with the user’s key, place, save and report', async () => {
   const folder = temporary()
   const { app, page, errors } = await launch()
   await standIn(app)
@@ -44,9 +44,10 @@ test('satellite imagery with the user’s key, lock, place, save and report', as
   }
   await expect(page.getByText('Powered by Esri')).toBeVisible()
 
-  // Picking a tool locks the map; the click then places a camera at true scale.
+  // Placing works with the map unlocked: picking a tool leaves it unlocked and the click places
+  // a camera at true scale.
   await page.getByRole('radio', { name: 'Add Camera' }).click()
-  await expect(page.getByRole('button', { name: 'Map Locked' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Lock Map & Calibrate' })).toBeVisible()
   const box = (await page.locator('[data-testid=plan]').boundingBox())!
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(sidebar.locator('button.item', { hasText: 'Camera 1' })).toBeVisible()

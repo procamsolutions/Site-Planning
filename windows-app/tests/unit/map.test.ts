@@ -74,23 +74,28 @@ describe('locking the map', () => {
     return store
   }
 
-  it('allows placing only while locked, anchoring the plan at the view centre', () => {
+  it('allows placing with the map unlocked, anchoring the plan at the view centre on first use', () => {
     const store = mapStore()
-    expect(store.canPlaceItems).toBe(false)
+    expect(store.canPlaceItems).toBe(true)
+    expect(store.project.mapOrigin).toBeUndefined()
+    store.setTool('recorder')
     store.handleCanvasClick([0, 0])
+    expect(store.isMapLocked).toBe(false)
+    expect(store.project.recorders.length).toBe(1)
+    expect(store.project.mapOrigin!.latitude).toBeCloseTo(place.latitude, 6)
     store.lockMap()
     expect(store.canPlaceItems).toBe(true)
-    expect(store.project.mapOrigin!.latitude).toBeCloseTo(place.latitude, 6)
     expect(store.project.mapRegion!.latitudeDelta).toBeGreaterThan(0)
     store.unlockMap()
-    expect(store.canPlaceItems).toBe(false)
+    expect(store.canPlaceItems).toBe(true)
   })
 
-  it('locks when an editing tool is picked, and keeps an existing origin', () => {
+  it('picking an editing tool leaves the map unlocked; locking keeps an existing origin', () => {
     const store = mapStore()
     store.update((p) => { p.mapOrigin = { latitude: 40.7, longitude: -74 } })
     store.setTool('camera')
-    expect(store.isMapLocked).toBe(true)
+    expect(store.isMapLocked).toBe(false)
+    store.lockMap()
     expect(store.project.mapOrigin).toEqual({ latitude: 40.7, longitude: -74 })
     store.reanchorMapOrigin() // Not while locked.
     expect(store.project.mapOrigin).toEqual({ latitude: 40.7, longitude: -74 })

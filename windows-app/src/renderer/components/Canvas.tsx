@@ -25,7 +25,7 @@ const LINE_TAP = 6
 type Drag =
   | { type: 'pan'; last: Point }
   | { type: 'handle'; handle: 'rotate' | 'bend'; id: string; index: number }
-  | { type: 'press'; start: Point; item: Selection | null; junction: { id: string; index: number } | null; moving: boolean }
+  | { type: 'press'; start: Point; item: Selection | null; junction: { id: string; index: number } | null; moving: boolean; pansMap?: boolean }
 
 interface Props {
   store: ProjectStore
@@ -50,10 +50,11 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
   const { project } = store
   const isMap = project.canvasMode === 'map'
   const origin = isMap ? project.mapOrigin : undefined
-  // A satellite plan has no place on screen until the map has an origin for its meters.
+  // A satellite plan has no place on screen until the map has an origin for its meters; the
+  // first placement anchors one at the view centre.
   const projection = isMap && origin && store.mapCamera ? planProjection(store.mapCamera, size, origin) : null
   const ready = isMap || (!!store.floorPlanSize && !!image)
-  const placeable = isMap ? !!projection : ready
+  const placeable = isMap ? !!store.mapCamera : ready
   const scale = project.pixelsPerMeter
 
   const toView = (m: Point): Point => (isMap
@@ -179,9 +180,10 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     const at = local(event)
-    // While the satellite map is unlocked the plan is view-only: every drag moves the map.
+    // While the satellite map is unlocked a drag on empty space moves the map; a click still
+    // places or selects, and items can still be dragged.
     const mapMoves = isMap && !store.isMapLocked
-    if (event.button === 1 || (event.button === 0 && (spaceHeld || mapMoves))) {
+    if (event.button === 1 || (event.button === 0 && spaceHeld)) {
       drag.current = { type: 'pan', last: at }
       setPanning(true)
       return
@@ -195,9 +197,11 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
       return
     }
     const element = target.closest<SVGElement>('[data-kind]')
+    const item = element ? { kind: element.dataset.kind as Selection['kind'], id: element.dataset.id! } : null
     drag.current = {
       type: 'press', start: at, moving: false,
-      item: element ? { kind: element.dataset.kind as Selection['kind'], id: element.dataset.id! } : null,
+      pansMap: mapMoves && !(item && store.tool === 'select' && (isMovable(item) || item.kind === 'photo')),
+      item,
       junction: kind === 'junction' ? { id: handle!.dataset.id!, index: Number(handle!.dataset.index) } : null,
     }
   }
@@ -209,6 +213,14 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     setShift(event.shiftKey)
     if (placeable) store.set({ cursorMeters: meters })
     if (!current) return
+    if (current.type === 'press' && current.pansMap && distance(at, current.start) >= 3) {
+      // A drag on the unlocked map: hand it over to panning.
+      drag.current = { type: 'pan', last: current.start }
+      setPanning(true)
+      pan(at[0] - current.start[0], at[1] - current.start[1])
+      drag.current.last = at
+      return
+    }
     if (current.type === 'pan') {
       pan(at[0] - current.last[0], at[1] - current.last[1])
       current.last = at
@@ -232,7 +244,10 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     if (current.junction) return store.startCableFromJunction(current.junction.id, current.junction.index)
     if (current.item) return store.handleItemClick(current.item, extending)
     if (!placeable) return
-    const meters = toMeters(current.start)
+    if (isMap && !origin) store.anchorMapIfNeeded()
+    const anchored = isMap && !projection && store.mapCamera && store.project.mapOrigin
+      ? planProjection(store.mapCamera, size, store.project.mapOrigin) : null
+    const meters = anchored ? anchored.toMeters(current.start) : toMeters(current.start)
     // With Select, a near miss on a device or line still selects it.
     if (store.tool === 'select') {
       const item = store.itemAt(meters, metersFor(DEVICE_TAP), metersFor(LINE_TAP))

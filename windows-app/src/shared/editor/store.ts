@@ -181,8 +181,6 @@ export class ProjectStore {
 
   setTool(tool: CanvasTool): void {
     this.tool = tool
-    // The plan is view-only while the map is unlocked, so picking an editing tool locks it.
-    if (tool !== 'select' && this.project.canvasMode === 'map' && !this.isMapLocked) this.lockMap()
     this.cancelInProgressDrawing()
   }
 
@@ -228,9 +226,19 @@ export class ProjectStore {
     return { cameras: this.project.cameras.filter(elsewhere), recorders: this.project.recorders.filter(elsewhere) }
   }
 
-  /** Placement needs a stable meter grid: a loaded floor plan, or a locked map. */
+  /**
+   * Placement needs a meter grid: a loaded floor plan, or a satellite map (locked or not — the
+   * grid is anchored to the map's geography, so items stay put as the map moves).
+   */
   get canPlaceItems(): boolean {
-    return this.project.canvasMode === 'floorPlan' ? !!this.floorPlanSize : this.isMapLocked && !!this.project.mapOrigin
+    return this.project.canvasMode === 'floorPlan' ? !!this.floorPlanSize : !!this.project.mapOrigin || !!this.mapCamera
+  }
+
+  /** Anchors the satellite map's meter grid at the view centre before the first item is placed. */
+  anchorMapIfNeeded(): void {
+    if (this.project.canvasMode !== 'map' || this.project.mapOrigin || !this.mapCamera) return
+    const region = regionFor(this.mapCamera, this.mapViewSize)
+    this.update((p) => { p.mapOrigin = { latitude: region.centerLatitude, longitude: region.centerLongitude } })
   }
 
   // MARK: Satellite map
@@ -254,7 +262,7 @@ export class ProjectStore {
 
   unlockMap(): void {
     this.isMapLocked = false
-    this.cancelInProgressDrawing()
+    this.changed()
   }
 
   /** Moves the meter grid's origin to the centre of the visible map. */
@@ -347,10 +355,14 @@ export class ProjectStore {
   /** A click on empty canvas at `rawPoint` (meters). */
   handleCanvasClick(rawPoint: Point, snapAngle = false, joinRadius = 0): void {
     if (this.pendingPhotoPinID) {
-      if (this.canPlaceItems) this.pin(this.pendingPhotoPinID, rawPoint)
+      if (this.canPlaceItems) {
+        this.anchorMapIfNeeded()
+        this.pin(this.pendingPhotoPinID, rawPoint)
+      }
       return
     }
     if (!(this.tool === 'select' || this.tool === 'reference' || this.canPlaceItems)) return
+    if (this.tool !== 'select') this.anchorMapIfNeeded()
     const point = this.snappedDraftPoint(rawPoint, snapAngle, joinRadius)
     switch (this.tool) {
       case 'select': this.select(null); break
