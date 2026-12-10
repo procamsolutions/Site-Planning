@@ -1,47 +1,71 @@
-// The satellite map with a stand-in imagery service: no key is real and nothing leaves the machine.
-import { expect, test, type ElectronApplication } from '@playwright/test'
+// The satellite map with stand-in services: no key is real and nothing leaves the machine.
+import { expect, test } from '@playwright/test'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { answerSave, launch, menu, root, temporary } from './helpers'
+import { answerSave, discardAndClose, FOUND, launch, menu, requests, root, temporary } from './helpers'
 
-/** Replaces the network and the OS key store, recording what would have been requested. */
-const standIn = (app: ElectronApplication) => app.evaluate(({ net, safeStorage }, tile) => {
-  const requests: { url: string; authorization?: string }[] = []
-  Object.assign(globalThis, { requests })
-  const original = net.fetch.bind(net)
-  net.fetch = (async (url: string, options?: { headers?: Record<string, string> }) => {
-    if (!String(url).startsWith('https://')) return original(url as string, options as never)
-    requests.push({ url: String(url), authorization: options?.headers?.Authorization })
-    return new Response(Buffer.from(tile, 'base64'), { headers: { 'content-type': 'image/png' } })
-  }) as never
-  safeStorage.isEncryptionAvailable = () => true
-  safeStorage.encryptString = (text) => Buffer.from(text).reverse()
-}, readFileSync(join(root, 'tests/compat/fixtures/images/plan.png')).toString('base64'))
+test('free imagery without a key, address search, and the labels switch', async () => {
+  const { app, page, errors } = await launch()
+  const sidebar = page.getByRole('navigation', { name: 'Project' })
+  await sidebar.getByRole('radio', { name: 'Satellite' }).click()
 
-const requests = (app: ElectronApplication) =>
-  app.evaluate(() => (globalThis as unknown as { requests: { url: string; authorization?: string }[] }).requests)
+  const search = page.getByLabel('Search address')
+  await search.fill('somewhere unknown')
+  await page.getByRole('button', { name: 'Go', exact: true }).click()
+  await expect(page.getByText('No match. Enter a US street address')).toBeVisible()
+  await search.fill('1 Liberty Island')
+  await search.press('Enter')
+
+  const urls = async () => (await requests(app)).map((r) => r.url)
+  await expect.poll(async () => (await urls()).some((u) => u.includes('USGSNAIPPlus'))).toBe(true)
+  await expect.poll(async () => (await urls()).some((u) => u.includes('TIGERweb'))).toBe(true)
+  await expect(page.locator('[data-layer=detail]').first()).toBeAttached()
+  await expect(page.locator('[data-layer=labels]').first()).toBeAttached()
+  await expect(page.getByText('Roads: US Census Bureau')).toBeVisible()
+  // Only the services named in the README, and no key anywhere.
+  for (const request of await requests(app)) {
+    expect(request.url).toMatch(/^https:\/\/(basemap\.nationalmap\.gov|imagery\.nationalmap\.gov|tigerweb\.geo\.census\.gov|geocoding\.geo\.census\.gov)\//)
+    expect(request.authorization).toBeUndefined()
+  }
+
+  await page.getByRole('radiogroup', { name: 'Map Style' }).getByRole('radio', { name: 'Satellite' }).click()
+  await expect(page.locator('[data-layer=labels]')).toHaveCount(0)
+  await expect(page.getByText('Roads: US Census Bureau')).toHaveCount(0)
+
+  const folder = temporary()
+  await page.getByRole('radio', { name: 'Add Camera' }).click()
+  const box = (await page.locator('[data-testid=plan]').boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  const pdf = join(folder, 'report.pdf')
+  await menu(app, 'export')
+  const dialog = page.locator('dialog.export', { hasText: 'Export Installation Package' })
+  await answerSave(app, pdf)
+  await dialog.getByRole('button', { name: 'Export PDF…' }).click()
+  await expect(dialog.getByRole('status')).toContainText('Saved report.pdf')
+  expect(statSync(pdf).size).toBeGreaterThan(20_000)
+  expect(errors).toEqual([])
+  await discardAndClose(app)
+})
 
 test('satellite imagery with the user’s key, place, save and report', async () => {
   const folder = temporary()
   const { app, page, errors } = await launch()
-  await standIn(app)
   const sidebar = page.getByRole('navigation', { name: 'Project' })
+  expect(await requests(app)).toEqual([]) // Nothing is fetched outside the satellite view.
 
   await sidebar.getByRole('radio', { name: 'Satellite' }).click()
-  await expect(page.getByText('needs your own ArcGIS API key')).toBeVisible()
-  await page.getByLabel('Go to coordinates').fill('40.6892, -74.0445')
-  await page.getByRole('button', { name: 'Go', exact: true }).click()
-  expect(await requests(app)).toEqual([]) // Nothing is fetched without a key.
-
   await page.getByRole('button', { name: 'Imagery Key…' }).click()
   await page.getByLabel('API Key').fill('fixture-key-not-real')
   await page.getByRole('button', { name: 'Save Key' }).click()
+  await sidebar.getByRole('radio', { name: 'Satellite' }).click()
+  await page.getByLabel('Search address').fill(`${FOUND.latitude}, ${FOUND.longitude}`)
+  await page.getByRole('button', { name: 'Go', exact: true }).click()
   await expect(page.getByTestId('tile').first()).toBeAttached()
-  await expect.poll(async () => (await requests(app)).length).toBeGreaterThan(0)
-  for (const request of await requests(app)) {
-    expect(request.url).toMatch(/^https:\/\/static-map-tiles-api\.arcgis\.com\/.+\/tile\/\d+\/\d+\/\d+$/)
-    expect(request.authorization).toBe('Bearer fixture-key-not-real')
-  }
+  // The picture comes from the imagery service, the road names from the labels service.
+  await expect.poll(async () => (await requests(app)).some((r) => r.url.startsWith(
+    'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/'))).toBe(true)
+  await expect.poll(async () => (await requests(app)).some((r) =>
+    r.url.includes('/arcgis/imagery/labels/static/tile/') && r.authorization === 'Bearer fixture-key-not-real')).toBe(true)
   await expect(page.getByText('Powered by Esri')).toBeVisible()
 
   // Placing works with the map unlocked: picking a tool leaves it unlocked and the click places

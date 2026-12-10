@@ -1,12 +1,15 @@
 // Import-time handling of site photos (SitePhoto.normalizedJPEG).
 import { bytesFromBase64, base64FromFile } from './floorplan'
+import { decodeHEIC, isHEIC } from './heic'
 
 export const MAX_PHOTO_PIXELS = 2560
 
 /** An upright JPEG no larger than 2560 px on its longest side, or null if unreadable. */
 export async function normalizedJPEG(base64: string): Promise<string | null> {
   try {
-    const bitmap = await createImageBitmap(new Blob([bytesFromBase64(base64)]), { imageOrientation: 'from-image' })
+    const bitmap = isHEIC(base64)
+      ? await createImageBitmap(await decodeHEIC(base64))
+      : await createImageBitmap(new Blob([bytesFromBase64(base64)]), { imageOrientation: 'from-image' })
     const scale = Math.min(1, MAX_PHOTO_PIXELS / Math.max(bitmap.width, bitmap.height))
     const canvas = new OffscreenCanvas(
       Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)))

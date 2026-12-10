@@ -140,11 +140,22 @@ details summary { cursor: default; padding: 2px 0; }
 .port > :not(b) { grid-column: 2; width: 100%; max-width: none; }
 .port > b + * { grid-row: 1; }
 .toggle { display: flex; gap: 6px; align-items: center; }
-.map-controls { position: absolute; left: 12px; top: 12px; display: flex; gap: 8px; flex-wrap: wrap; right: 12px; align-items: center; }
+.map-top { position: absolute; left: 12px; top: 12px; right: 12px; bottom: 90px; display: flex; flex-direction: column;
+  align-items: flex-start; gap: 8px; pointer-events: none; }
+.map-top > * { pointer-events: auto; }
+.map-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .map-controls > * { box-shadow: 0 1px 4px rgba(0,0,0,0.25); }
 .pill-bar { display: flex; gap: 4px; background: var(--pill); border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
-.pill-bar input { width: 220px; }
-.banner.below { top: 56px; }
+.pill-bar input { width: 250px; }
+.map-notice { align-self: stretch; background: var(--notice); border: 1px solid var(--notice-line); border-radius: 8px; padding: 6px 10px; }
+/* Road lines are drawn grey with dark names: a light halo keeps them readable on imagery. */
+.map-labels { filter: drop-shadow(0 0 1px white) drop-shadow(0 0 1px white); opacity: 0.9; }
+.places { width: 360px; max-width: 100%; overflow: auto; margin: 0; padding: 4px;
+  list-style: none; background: var(--pill); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); }
+.places button { width: 100%; text-align: left; border: 0; background: none; }
+.places button:hover, .places button:focus-visible { background: var(--notice); }
+.sharpening { position: absolute; right: 12px; bottom: 62px; font-size: 11px; color: white; pointer-events: none;
+  text-shadow: 0 0 3px black, 0 0 3px black; }
 .attribution { position: absolute; right: 12px; bottom: 46px; font-size: 9px; color: white; white-space: nowrap;
   text-shadow: 0 0 3px black, 0 0 3px black; pointer-events: none; }
 dialog.export input[type=password] { width: 100%; }

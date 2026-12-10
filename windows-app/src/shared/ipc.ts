@@ -1,11 +1,15 @@
 // The only channel between the sandboxed window and the privileged process.
 // No call takes a file path: paths come from native dialogs or the operating system.
-export interface DocumentContent { text: string; name: string }
+/** `unsaved` marks a project brought back from a recovery copy. */
+export interface DocumentContent { text: string; name: string; unsaved?: boolean }
 export type SaveResult = { status: 'saved'; name: string } | { status: 'cancelled' } | { status: 'error'; message: string }
 export type PickResult = { name: string; data: string } | { error: string } | null
 export type PhotoPick = { files: { name: string; data: string }[]; skipped: number }
 /** Satellite imagery access. The key itself never comes back to the window. */
 export interface MapStatus { hasKey: boolean; remembered: boolean }
+export type PlaceResult = { places: { label: string; latitude: number; longitude: number }[] } | { error: string }
+/** What happened to an automatic save: written to the project, or only to the recovery copy. */
+export type AutosaveResult = { status: 'saved' | 'recovery' } | { status: 'conflict' | 'error'; message: string }
 export type MenuAction =
   | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
   | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
@@ -14,6 +18,9 @@ export interface DesktopAPI {
   initialDocument(): Promise<DocumentContent | null>
   setDirty(dirty: boolean): void
   save(text: string, saveAs: boolean, suggestedName: string): Promise<SaveResult>
+  autosave(text: string): Promise<AutosaveResult>
+  /** US street addresses only. */
+  searchAddress(query: string): Promise<PlaceResult>
   pickFloorPlan(): Promise<PickResult>
   pickPhotos(): Promise<PhotoPick>
   exportCSV(csv: string, title: string): Promise<SaveResult>

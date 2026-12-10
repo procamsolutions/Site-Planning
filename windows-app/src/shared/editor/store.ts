@@ -57,6 +57,8 @@ export class ProjectStore {
   orbit: OrbitCamera | null = null
   /** Shows the selected camera's simulated view in the inspector. */
   showCameraFeed = false
+  /** Road names over the satellite picture, as the Mac's Hybrid style. Not saved. */
+  mapLabels = true
   cursorMeters: Point | null = null
 
   showCameraCallouts = true
@@ -117,7 +119,7 @@ export class ProjectStore {
     'showCameraCallouts' | 'showRecorderBadges' | 'showCoverage' | 'newWallKind' | 'newWallColor' | 'newCableType' |
     'newCableColor' | 'newDoorKind' | 'newCameraMount' | 'referenceLength' | 'referenceUnit' | 'cursorMeters' |
     'viewport' | 'floorPlanNeedsFit' | 'floorPlanSize' | 'mapCamera' | 'mapViewSize' | 'viewMode' | 'blueprintOptions' |
-    'showCameraFeed'>>): void {
+    'showCameraFeed' | 'mapLabels'>>): void {
     Object.assign(this, values)
     this.changed()
   }
@@ -127,6 +129,12 @@ export class ProjectStore {
   get isDirty(): boolean { return this.project !== this.savedProject }
   get canUndo(): boolean { return this.undoStack.length > 0 }
   get canRedo(): boolean { return this.redoStack.length > 0 }
+
+  /** For a project restored from a recovery copy: it has never been saved anywhere. */
+  markUnsaved(): void {
+    this.savedProject = { ...this.project }
+    this.changed()
+  }
 
   markSaved(saved: Project = this.project): void {
     this.savedProject = saved

@@ -161,7 +161,7 @@ export function BlueprintPane({ store, commands }: {
           onChange={(v) => store.set({ blueprintOptions: { ...options, underlayOpacity: v } })} />
         <button aria-label="Reset View" title="Reset View" onClick={reset}><Icon name="scope" size={15} /></button>
       </div>
-      {needsKey && <div className="notice">No satellite picture under the grid: add an imagery key in 2D Plan, and check the internet connection.</div>}
+      {needsKey && <div className="notice">No satellite picture under the grid yet. It appears once imagery loads; check the internet connection if it doesn’t.</div>}
       <div className="controls-hint">Drag to orbit · Alt or right-drag, or two-finger scroll, to pan · wheel or pinch to zoom</div>
     </section>
   )

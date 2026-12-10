@@ -6,6 +6,7 @@ import type { SaveResult } from '../../shared/ipc'
 import { cameraCSV, installationSchedule } from '../../shared/export/schedule'
 import { metersAndFeet } from '../../shared/export/format'
 import { mapDrawingArea, reportHTML, type Imagery } from '../report/report'
+import { attribution, imagerySource } from '../../shared/geometry/imagery'
 import { composeImagery } from '../imagery'
 import type { FloorPlanImage } from '../floorplan'
 
@@ -18,7 +19,7 @@ export function ExportDialog({ store, image, onClose }: { store: ProjectStore; i
   const origin = store.project.canvasMode === 'map' ? store.project.mapOrigin : undefined
   const [hasKey, setHasKey] = useState(false)
   const [includeImagery, setIncludeImagery] = useState(true)
-  const withImagery = !!origin && hasKey && includeImagery
+  const withImagery = !!origin && includeImagery
   useEffect(() => { void window.api.mapStatus().then((s) => setHasKey(s.hasKey)) }, [])
 
   const exportPDF = async () => {
@@ -26,9 +27,10 @@ export function ExportDialog({ store, image, onClose }: { store: ProjectStore; i
     if (withImagery) {
       const { rect, size } = mapDrawingArea(store.project)
       try {
-        imagery = { rect, url: await composeImagery(origin, rect, size) }
+        const source = imagerySource(hasKey)
+        imagery = { rect, url: await composeImagery(origin, rect, size, source, store.mapLabels), attribution: attribution(source, store.mapLabels) }
       } catch {
-        return { status: 'error' as const, message: 'Satellite imagery couldn’t be loaded. Check the key, or leave imagery out.' }
+        return { status: 'error' as const, message: 'Satellite imagery couldn’t be loaded. Check your internet connection and any imagery key, or leave imagery out.' }
       }
     }
     const html = reportHTML(store.project, { ...options, generatedAt: new Date() }, image, undefined, imagery)
@@ -68,7 +70,7 @@ export function ExportDialog({ store, image, onClose }: { store: ProjectStore; i
           <input type="checkbox" checked={options.includeCoverage}
             onChange={(e) => setOptions({ ...options, includeCoverage: e.target.checked })} /> Include coverage cones on the layout
         </label>
-        {origin && hasKey && (
+        {origin && (
           <label className="check">
             <input type="checkbox" checked={includeImagery} onChange={(e) => setIncludeImagery(e.target.checked)} /> Include satellite imagery
           </label>

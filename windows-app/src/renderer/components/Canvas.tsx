@@ -5,8 +5,11 @@ import { isMovable, type ProjectStore, type Selection } from '../../shared/edito
 import type { Point } from '../../shared/model/types'
 import { distance, routeLength, routeMidpoint, segmentDistance } from '../../shared/geometry/coverage'
 import { constrain, fit, panBy, toContent, toView as viewportToView, zoomBy } from '../../shared/geometry/viewport'
-import { cameraAt, cameraForPlanRect, cameraForRegion, panMap, planProjection, tilesFor, zoomMap } from '../../shared/geometry/mapview'
-import { tileURL } from '../imagery'
+import { cameraAt, cameraForPlanRect, cameraForRegion, panMap, planProjection, zoomMap } from '../../shared/geometry/mapview'
+import { imagerySource, inUSCoverage } from '../../shared/geometry/imagery'
+import { coordinate } from '../../shared/geometry/mercator'
+import { MAP_CHANGED } from '../imagery'
+import { MapTiles } from './MapTiles'
 import { MapControls } from './MapControls'
 import { isMouseWheel } from '../wheel'
 import { planBounds } from '../../shared/geometry/bounds'
@@ -46,6 +49,7 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
   const drag = useRef<Drag | null>(null)
   const [mapKey, setMapKey] = useState({ hasKey: false, generation: 0 })
   const [imageryFailed, setImageryFailed] = useState(false)
+  const [sharpening, setSharpening] = useState(false)
 
   const { project } = store
   const isMap = project.canvasMode === 'map'
@@ -67,6 +71,7 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
   }
   /** Plan meters spanned by `pixels` on screen, so snap targets feel the same at any zoom. */
   const metersFor = (pixels: number) => distance(toMeters([0, 0]), toMeters([pixels, 0]))
+  const covered = !store.mapCamera || inUSCoverage(coordinate(store.mapCamera.center))
 
   const applyViewport = useCallback((viewport: ProjectStore['viewport']) => {
     const content = store.floorPlanSize
@@ -120,7 +125,8 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     const { mapRegion, mapOrigin } = store.project
     const mapCamera = store.mapCamera
       ?? (mapRegion ? cameraForRegion(mapRegion, size)
-        : cameraAt(mapOrigin ?? { latitude: 25, longitude: -40 }, mapOrigin ? 250 : 12_000_000, size))
+        // A new project starts over the United States, where the free imagery is.
+        : cameraAt(mapOrigin ?? { latitude: 39.5, longitude: -98.35 }, mapOrigin ? 250 : 3_500_000, size))
     store.set({ mapCamera, mapViewSize: size })
   }, [isMap, size, store])
 
@@ -283,12 +289,10 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
           {!isMap && image && (
             <FloorImage store={store} image={image} />
           )}
-          {isMap && mapKey.hasKey && store.mapCamera && size.width > 100 && tilesFor(store.mapCamera, size, window.devicePixelRatio > 1 ? 2 : 1)
-            .map((t) => (
-              <image key={`${mapKey.generation}/${t.z}/${t.x}/${t.y}`} data-testid="tile" href={tileURL(t, mapKey.generation)}
-                x={t.left} y={t.top} width={t.size + 0.5} height={t.size + 0.5} preserveAspectRatio="none"
-                onError={() => setImageryFailed(true)} onLoad={() => setImageryFailed(false)} />
-            ))}
+          {isMap && store.mapCamera && size.width > 100 && (
+            <MapTiles camera={store.mapCamera} size={size} source={imagerySource(mapKey.hasKey)} labels={store.mapLabels} covered={covered}
+              generation={mapKey.generation} onFailed={setImageryFailed} onSharpening={setSharpening} />
+          )}
           {placeable && (
             <>
               <PlanOverlay
@@ -306,11 +310,12 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
       )}
 
       {isMap && (
-        <MapControls store={store} hasKey={mapKey.hasKey} failed={imageryFailed}
+        <MapControls store={store} hasKey={mapKey.hasKey} failed={imageryFailed} sharpening={sharpening}
+          outsideCoverage={!covered}
           onKey={(hasKey) => {
             setImageryFailed(false)
             setMapKey((k) => ({ hasKey, generation: k.generation + 1 }))
-            window.dispatchEvent(new Event('imagery-key'))
+            window.dispatchEvent(new Event(MAP_CHANGED))
           }} />
       )}
 

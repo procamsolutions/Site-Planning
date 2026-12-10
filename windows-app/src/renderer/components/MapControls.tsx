@@ -1,23 +1,54 @@
-// Over the satellite map: go to a place, lock the view, and the imagery key
-// (Canvas/MapCanvasView.swift).
+// Over the satellite map: find a place, choose the style, lock the view, and the optional
+// imagery key (Canvas/MapCanvasView.swift).
 import { useRef, useState } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
-import { cameraAt, IMAGERY_ATTRIBUTION, parseCoordinate } from '../../shared/geometry/mapview'
+import { attribution, imagerySource } from '../../shared/geometry/imagery'
+import { cameraAt, parseCoordinate } from '../../shared/geometry/mapview'
+import type { GeoCoordinate } from '../../shared/model/types'
+import { MAP_CHANGED } from '../imagery'
 
-export function MapControls({ store, hasKey, failed, onKey }: {
-  store: ProjectStore; hasKey: boolean; failed: boolean; onKey: (hasKey: boolean) => void
+type Found = { label: string } & GeoCoordinate
+
+export function MapControls({ store, hasKey, failed, sharpening, outsideCoverage, onKey }: {
+  store: ProjectStore; hasKey: boolean; failed: boolean; sharpening: boolean; outsideCoverage: boolean
+  onKey: (hasKey: boolean) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [place, setPlace] = useState('')
-  const [invalid, setInvalid] = useState(false)
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<Found[]>([])
+  const [message, setMessage] = useState('')
+  const [searching, setSearching] = useState(false)
   const [draft, setDraft] = useState('')
   const [note, setNote] = useState('')
+  const latest = useRef(0)
 
-  const go = (event: React.FormEvent) => {
+  const show = (place: GeoCoordinate) => {
+    setResults([])
+    setMessage('')
+    // The map may have been locked while an answer was on its way.
+    if (!store.isMapLocked) store.set({ mapCamera: cameraAt(place, 250, store.mapViewSize) })
+  }
+  const go = async (event: React.FormEvent) => {
     event.preventDefault()
-    const target = parseCoordinate(place)
-    setInvalid(!target)
-    if (target) store.set({ mapCamera: cameraAt(target, 250, store.mapViewSize) })
+    const text = query.trim()
+    const request = ++latest.current
+    setResults([])
+    setMessage('')
+    if (!text) return
+    const coordinate = parseCoordinate(text)
+    if (coordinate) return show(coordinate)
+    setSearching(true)
+    const found = await window.api.searchAddress(text)
+    if (request !== latest.current) return
+    setSearching(false)
+    if ('error' in found) setMessage(found.error)
+    else if (!found.places.length) setMessage('No match. Enter a US street address with its city and state or ZIP code, or a latitude and longitude.')
+    else if (found.places.length === 1) show(found.places[0])
+    else setResults(found.places)
+  }
+  const style = (labels: boolean) => {
+    store.set({ mapLabels: labels })
+    window.dispatchEvent(new Event(MAP_CHANGED))
   }
   const save = async (key: string) => {
     const status = await window.api.setMapKey(key)
@@ -30,12 +61,19 @@ export function MapControls({ store, hasKey, failed, onKey }: {
 
   return (
     <>
+      <div className="map-top">
       <div className="map-controls">
-        <form className="pill-bar" onSubmit={go}>
-          <input type="text" aria-label="Go to coordinates" placeholder="Latitude, longitude" value={place}
-            disabled={store.isMapLocked} onChange={(e) => { setPlace(e.target.value); setInvalid(false) }} />
-          <button type="submit" disabled={store.isMapLocked}>Go</button>
+        <form className="pill-bar" onSubmit={(e) => void go(e)}>
+          <input type="text" aria-label="Search address" placeholder="Street address or latitude, longitude" value={query}
+            maxLength={200} disabled={store.isMapLocked} onChange={(e) => { setQuery(e.target.value); setMessage(''); setResults([]) }} />
+          <button type="submit" disabled={store.isMapLocked || searching}>{searching ? 'Searching…' : 'Go'}</button>
         </form>
+        <div className="pill-bar" role="radiogroup" aria-label="Map Style">
+          {([['Hybrid', true], ['Satellite', false]] as const).map(([title, labels]) => (
+            <button key={title} role="radio" aria-checked={store.mapLabels === labels}
+              className={store.mapLabels === labels ? 'primary' : undefined} onClick={() => style(labels)}>{title}</button>
+          ))}
+        </div>
         <button aria-pressed={store.isMapLocked} className={store.isMapLocked ? 'primary' : undefined} disabled={!store.mapCamera}
           title="Freeze pan and zoom so items can be placed at true scale"
           onClick={() => (store.isMapLocked ? store.unlockMap() : store.lockMap())}>
@@ -43,18 +81,33 @@ export function MapControls({ store, hasKey, failed, onKey }: {
         </button>
         <button onClick={() => { setNote(''); dialog.current!.showModal() }}>Imagery Key…</button>
       </div>
-      {invalid && <div className="banner below">Enter a latitude and longitude, for example 40.6892, -74.0445. Address search isn’t available on Windows yet.</div>}
-      {!invalid && !hasKey && (
-        <div className="banner below">Satellite imagery needs your own ArcGIS API key (Imagery Key…). The plan is still drawn to scale without it.</div>
+      {results.length > 0 && (
+        <ul className="places" aria-label="Search results">
+          {results.map((place) => (
+            <li key={`${place.label}${place.latitude}${place.longitude}`}><button onClick={() => show(place)}>{place.label}</button></li>
+          ))}
+        </ul>
       )}
-      {!invalid && hasKey && failed && <div className="banner below">Imagery couldn’t be loaded. Check the key and your internet connection.</div>}
-      {hasKey && <div className="attribution">{IMAGERY_ATTRIBUTION}</div>}
+      {message && <div className="map-notice" role="status">{message}</div>}
+      {!message && !results.length && !hasKey && outsideCoverage && (
+        <div className="map-notice">The free imagery covers the United States only. For other places, add an ArcGIS key (Imagery Key…).</div>
+      )}
+      {!message && !results.length && failed && (hasKey || !outsideCoverage) && (
+        <div className="map-notice">{hasKey
+          ? 'Imagery couldn’t be loaded. Check the key and your internet connection.'
+          : 'Some imagery couldn’t be loaded. Check your internet connection.'}</div>
+      )}
+      </div>
+      {sharpening && <div className="sharpening" role="status">Loading sharper imagery…</div>}
+      <div className="attribution">{attribution(imagerySource(hasKey), store.mapLabels)}</div>
 
       <dialog ref={dialog} className="export" onClose={() => setDraft('')}>
-        <h2>Satellite Imagery Key</h2>
-        <p className="hint">Imagery comes from Esri’s ArcGIS Location Platform using an API key from your own account, with the
-          static basemap tiles privilege. Esri lists 2 million tiles a month free, then $0.15 per 1,000; check current pricing
-          and terms with Esri. Only tile numbers for the area you view are sent, never your project.</p>
+        <h2>Satellite Imagery Key (optional)</h2>
+        <p className="hint">Without a key, the map shows public US imagery from the USGS and road names from the Census Bureau.
+          With an API key from your own Esri ArcGIS Location Platform account, it shows Esri’s worldwide imagery instead.</p>
+        <p className="hint">The key needs the basemaps and static basemap tiles privileges. Esri may charge for use beyond its
+          free allowance; check its current pricing and terms. Only tile numbers for the area you view are sent, never your
+          project.</p>
         <p className="hint">The key is not part of project files. It is stored encrypted for your user account where the
           operating system allows.</p>
         <form onSubmit={(e) => { e.preventDefault(); if (draft.trim()) void save(draft) }}>

@@ -1,11 +1,15 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { decodeCamPlan, CamPlanError } from '../shared/format/camplan'
 import { PDF_DATA_PREFIX } from '../shared/export/portmap'
-import type { DocumentContent, MenuAction, PhotoPick, PickResult, SaveResult } from '../shared/ipc'
+import type { AutosaveResult, DocumentContent, MenuAction, PhotoPick, PickResult, SaveResult } from '../shared/ipc'
 import { safeWrite } from './safeWrite'
-import { hasImageryKey, imageryStatus, loadImageryKey, setImageryKey, TILE_HOST } from './imagery'
+import { changedOnDisk, listRecoveries, readAutosaveSetting, removeRecovery, stampOf, writeAutosaveSetting, writeRecovery, type Stamp } from './autosave'
+import { hasImageryKey, imageryStatus, KEYED_HOSTS, loadImageryKey, PUBLIC_HOSTS, setImageryKey } from './imagery'
+import { GEOCODER, searchAddress } from './search'
 import { registerScheme, serve } from './protocol'
 import { renderPDF } from './report'
 import * as check from './validate'
@@ -19,11 +23,31 @@ interface Editor {
   pending?: DocumentContent
   closeAfterSave?: boolean
   lastExport?: string
+  /** The file as we last read or wrote it, to notice changes made by others. */
+  stamp?: Stamp
+  /** Names this window's recovery copy. */
+  recoveryID: string
+  /** Set after the first autosave, so the .bak keeps the version from before it. */
+  backedUp?: boolean
+  /** A save failed, so closing must ask instead of saving silently. */
+  saveFailed?: boolean
+  /** Writes happen one at a time. */
+  writing: Promise<unknown>
 }
 
 const editors = new Map<number, Editor>()
 const devServer = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
 const filesToOpen: string[] = []
+let autosave = true
+const settingsFile = () => join(app.getPath('userData'), 'settings.json')
+const recoveryFolder = () => join(app.getPath('userData'), 'recovery')
+const forgetRecovery = (id: string) => removeRecovery(recoveryFolder(), id).catch(() => {})
+
+function inTurn<T>(editor: Editor, work: () => Promise<T>): Promise<T> {
+  const next = editor.writing.then(work, work)
+  editor.writing = next.catch(() => {})
+  return next
+}
 
 app.enableSandbox()
 registerScheme()
@@ -36,7 +60,7 @@ function updateTitle(editor: Editor): void {
   editor.window.setTitle(`${editor.dirty ? '*' : ''}${displayName(editor.path)} - ${APP_TITLE}`)
 }
 
-function createEditor(path?: string, pending?: DocumentContent): Editor {
+function createEditor(path?: string, pending?: DocumentContent, recoveryID: string = randomUUID()): Editor {
   const window = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1000, minHeight: 640, show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#f5f5f7', // no white flash in dark mode
@@ -45,7 +69,7 @@ function createEditor(path?: string, pending?: DocumentContent): Editor {
       contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false,
     },
   })
-  const editor: Editor = { window, path, pending, dirty: false, ready: false }
+  const editor: Editor = { window, path, pending, dirty: !!pending?.unsaved, ready: false, recoveryID, writing: Promise.resolve() }
   const id = window.webContents.id
   editors.set(id, editor)
   updateTitle(editor)
@@ -54,9 +78,19 @@ function createEditor(path?: string, pending?: DocumentContent): Editor {
   window.on('close', (event) => {
     if (!editor.dirty) return
     event.preventDefault()
-    void confirmClose(editor)
+    // As on the Mac, a project with a file is saved on closing rather than asked about.
+    if (autosave && editor.path && !editor.saveFailed) {
+      editor.closeAfterSave = true
+      send(editor, 'save')
+    } else void confirmClose(editor)
   })
-  window.on('closed', () => editors.delete(id))
+  // A window closed normally leaves nothing to recover.
+  window.on('closed', () => {
+    editors.delete(id)
+    // At once, because the app may be about to quit; and again after any write still under way.
+    try { rmSync(join(recoveryFolder(), `${editor.recoveryID}.camplan`), { force: true }) } catch { /* tried again below */ }
+    void inTurn(editor, () => forgetRecovery(editor.recoveryID))
+  })
   void window.loadURL(devServer ?? 'app://bundle/index.html')
   return editor
 }
@@ -83,8 +117,10 @@ async function openProject(path: string): Promise<void> {
   const open = [...editors.values()].find((e) => e.path === full)
   if (open) return open.window.focus()
   let content: DocumentContent
+  let stamp: Stamp | undefined
   try {
     if ((await stat(full)).size > check.MAX_DOCUMENT_CHARS) throw new CamPlanError('This file is too large to be a project.', 'invalid')
+    stamp = await stampOf(full)
     const text = await readFile(full, 'utf8')
     decodeCamPlan(text) // Refuse unreadable files before any window can save over them.
     content = { text, name: displayName(full) }
@@ -95,9 +131,10 @@ async function openProject(path: string): Promise<void> {
   }
   // Reuse an untouched new window rather than leaving it behind.
   const blank = [...editors.values()].find((e) => !e.path && !e.dirty && !e.pending)
-  if (!blank) createEditor(full, content)
+  if (!blank) createEditor(full, content).stamp = stamp
   else {
     blank.path = full
+    blank.stamp = stamp
     if (blank.ready) blank.window.webContents.send('doc:load', content)
     else blank.pending = content
     updateTitle(blank)
@@ -147,6 +184,7 @@ function registerIPC(): void {
   ipcMain.on('doc:dirty', (event, dirty) => {
     const editor = senderOf(event)
     editor.dirty = check.flag(dirty)
+    if (!editor.dirty) void inTurn(editor, () => forgetRecovery(editor.recoveryID))
     updateTitle(editor)
   })
 
@@ -161,6 +199,16 @@ function registerIPC(): void {
       return { status: 'error', message: `The project couldn’t be saved: ${(error as Error).message}` }
     }
     let path = check.flag(saveAs) ? undefined : editor.path
+    if (path && await changedOnDisk(path, editor.stamp)) {
+      const { response } = await dialog.showMessageBox(editor.window, {
+        type: 'warning', buttons: ['Save As…', 'Replace', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+        message: `“${displayName(path)}” was changed by another program.`,
+        detail: 'Replacing it keeps that version in a .bak file beside it.',
+      })
+      if (response === 2) return { status: 'cancelled' }
+      if (response === 0) path = undefined
+      else editor.backedUp = false
+    }
     if (!path) {
       const result = await dialog.showSaveDialog(editor.window, {
         defaultPath: editor.path ?? check.fileName(check.text(suggestedName, 10_000), '.camplan'),
@@ -172,16 +220,65 @@ function registerIPC(): void {
         return { status: 'error', message: 'That project is open in another window.' }
       }
     }
-    const result = await writeFile(path, content, true)
+    const target = path
+    const result = await inTurn(editor, () => writeFile(target, content, true))
+    editor.saveFailed = result.status !== 'saved'
     if (result.status === 'saved') {
       editor.path = path
+      editor.stamp = await stampOf(path)
+      editor.backedUp = false
       editor.dirty = false
+      void inTurn(editor, () => forgetRecovery(editor.recoveryID))
       app.addRecentDocument(path)
       updateTitle(editor)
       if (closing) setImmediate(() => editor.window.destroy())
       return { status: 'saved', name: displayName(path) }
     }
     return result
+  })
+
+  ipcMain.handle('doc:autosave', async (event, text): Promise<AutosaveResult> => {
+    const editor = senderOf(event)
+    const content = check.text(text, check.MAX_DOCUMENT_CHARS)
+    try {
+      decodeCamPlan(content)
+    } catch (error) {
+      return { status: 'error', message: `The project couldn’t be saved: ${(error as Error).message}` }
+    }
+    return inTurn(editor, async () => {
+      // Untitled work, or autosave switched off: keep a copy to restore after a crash.
+      const recover = () => writeRecovery(recoveryFolder(), editor.recoveryID, content)
+      try {
+        const path = editor.path
+        if (!autosave || !path) {
+          await recover()
+          return { status: 'recovery' }
+        }
+        if (await changedOnDisk(path, editor.stamp)) {
+          await recover()
+          editor.saveFailed = true
+          return { status: 'conflict', message: `“${displayName(path)}” was changed by another program, so it wasn’t saved over. Choose Save to decide what to do.` }
+        }
+        const result = await writeFile(path, content, !editor.backedUp)
+        if (result.status !== 'saved') {
+          await recover()
+          editor.saveFailed = true
+          return { status: 'error', message: result.status === 'error' ? result.message : 'The project couldn’t be saved.' }
+        }
+        editor.backedUp = true
+        editor.saveFailed = false
+        editor.stamp = await stampOf(path)
+        await forgetRecovery(editor.recoveryID)
+        return { status: 'saved' }
+      } catch {
+        return { status: 'error', message: 'The recovery copy couldn’t be written. Save the project now.' }
+      }
+    })
+  })
+
+  ipcMain.handle('map:search', (event, query) => {
+    senderOf(event)
+    return searchAddress(check.text(query, 200).trim())
   })
 
   /** One file chosen in a native dialog, returned as bytes. The window never names paths. */
@@ -200,14 +297,14 @@ function registerIPC(): void {
   }
 
   ipcMain.handle('floorplan:pick', (event) =>
-    pickFile(senderOf(event), 'Floor plan (PNG, JPEG, PDF)', ['png', 'jpg', 'jpeg', 'pdf']))
+    pickFile(senderOf(event), 'Floor plan (PNG, JPEG, HEIC, PDF)', ['png', 'jpg', 'jpeg', 'heic', 'heif', 'pdf']))
   ipcMain.handle('portmap:pick', (event) => pickFile(senderOf(event), 'Port map (CSV or PDF)', ['csv', 'pdf', 'txt']))
 
   ipcMain.handle('photos:pick', async (event): Promise<PhotoPick> => {
     const editor = senderOf(event)
     const result = await dialog.showOpenDialog(editor.window, {
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Photos', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'] }],
+      filters: [{ name: 'Photos', extensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp'] }],
     })
     const files: PhotoPick['files'] = []
     let total = 0
@@ -307,6 +404,13 @@ function buildMenu(): void {
         { type: 'separator' },
         item('Save', 'save', 'CmdOrCtrl+S'),
         item('Save As…', 'saveAs', 'CmdOrCtrl+Shift+S'),
+        {
+          id: 'autosave', label: 'Autosave', type: 'checkbox', checked: autosave,
+          click: (entry) => {
+            autosave = entry.checked
+            void writeAutosaveSetting(settingsFile(), autosave).catch(() => {})
+          },
+        },
         { type: 'separator' },
         item('Import Floor Plan…', 'importFloorPlan'),
         item('Export Installation Package…', 'export', 'CmdOrCtrl+Shift+E'),
@@ -344,6 +448,42 @@ function buildMenu(): void {
 
 // MARK: - Lifecycle
 
+/** Offers back work that a crash or power cut would otherwise have lost. */
+async function offerRecovery(): Promise<void> {
+  const found = await listRecoveries(recoveryFolder())
+  const parent = [...editors.values()][0]
+  if (!found.length || !parent) return
+  const { response } = await dialog.showMessageBox(parent.window, {
+    type: 'question', buttons: ['Restore', 'Not Now', 'Delete'], defaultId: 0, cancelId: 1, noLink: true,
+    message: found.length === 1 ? 'Restore your unsaved project?' : `Restore your ${found.length} unsaved projects?`,
+    detail: `Site Planning didn’t close normally. The newest copy is from ${found[0].savedAt.toLocaleString()}. Restored projects open untitled, so nothing is overwritten until you save.`,
+  })
+  // The first restored project fills the empty window the question was asked over.
+  let blank = !parent.path && !parent.dirty && !parent.pending ? parent : undefined
+  for (const copy of response === 1 ? [] : found) {
+    if (response === 2) {
+      await forgetRecovery(copy.id)
+      continue
+    }
+    try {
+      decodeCamPlan(copy.text)
+    } catch {
+      continue // Left on disk.
+    }
+    const content = { text: copy.text, name: 'Recovered', unsaved: true }
+    if (!blank) {
+      createEditor(undefined, content, copy.id)
+      continue
+    }
+    blank.recoveryID = copy.id
+    blank.dirty = true
+    if (blank.ready) blank.window.webContents.send('doc:load', content)
+    else blank.pending = content
+    updateTitle(blank)
+    blank = undefined
+  }
+}
+
 function openFromSystem(path: string): void {
   if (app.isReady()) void openProject(path)
   else filesToOpen.push(path)
@@ -379,20 +519,24 @@ else {
     app.setAppUserModelId('com.procamsolutions.siteplanning')
     serve(join(import.meta.dirname, '../renderer'), devServer ? new URL(devServer).origin : 'app://bundle')
     await loadImageryKey()
-    // Project data stays on this computer. The only network use is imagery tiles, and only
-    // once the user has entered a key. No permissions are ever granted.
+    autosave = await readAutosaveSetting(settingsFile())
+    // Project data stays on this computer. The only network use is the satellite view's
+    // imagery and its address search, made by this process. No permissions are ever granted.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
     session.defaultSession.webRequest.onBeforeRequest(({ url }, callback) => {
       const local = /^(app|blob|data|devtools|file):/.test(url)
       const dev = !!devServer && new URL(url).host === new URL(devServer).host
-      const imagery = hasImageryKey() && url.startsWith(TILE_HOST)
-      callback({ cancel: !local && !dev && !imagery })
+      // The window itself can't reach these: its content policy only allows its own pages.
+      const maps = [...PUBLIC_HOSTS, GEOCODER].some((host) => url.startsWith(host))
+        || (hasImageryKey() && KEYED_HOSTS.some((host) => url.startsWith(host)))
+      callback({ cancel: !local && !dev && !maps })
     })
     registerIPC()
     buildMenu()
     const files = [...check.projectArguments(process.argv), ...filesToOpen.splice(0)]
     for (const file of files) await openProject(file)
     if (!editors.size) createEditor()
+    await offerRecovery()
   })
 }

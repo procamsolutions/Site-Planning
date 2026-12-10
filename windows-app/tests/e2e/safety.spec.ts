@@ -16,18 +16,19 @@ test('the window is sandboxed and offline', async () => {
   }))
   expect(reach).toMatchObject({ node: 'undefined', process: 'undefined', fetch: 'blocked', popup: true })
   expect(reach.api).toEqual([
-    'copyText', 'exportCSV', 'exportPDF', 'exportPortMapCSV', 'exportPortMapPDF', 'initialDocument', 'mapStatus', 'onLoad',
-    'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'save', 'setDirty', 'setMapKey', 'showLastExport'])
+    'autosave', 'copyText', 'exportCSV', 'exportPDF', 'exportPortMapCSV', 'exportPortMapPDF', 'initialDocument', 'mapStatus', 'onLoad',
+    'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'save', 'searchAddress', 'setDirty', 'setMapKey', 'showLastExport'])
   await app.close()
 })
 
-test('closing with unsaved changes asks first', async () => {
+test('with autosave off, closing with unsaved changes asks first', async () => {
   const out = temporary()
   const project = join(out, 'Site.camplan')
   copyFileSync(join(fixtures, 'apple-full.camplan'), project)
   const original = readFileSync(project, 'utf8')
   const { app, page } = await launch([project])
   await expect(page.locator('[data-testid=plan]')).toBeVisible()
+  await menu(app, 'autosave') // Off.
   await page.getByLabel('Floor Name').fill('Renamed Floor')
 
   const answer = (response: number) => app.evaluate(({ dialog }, r) => {

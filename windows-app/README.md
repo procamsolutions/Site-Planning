@@ -47,22 +47,23 @@ those tests also covered on Windows.
 | Mac feature | Windows | Notes |
 |---|---|---|
 | Open and save `.camplan` | Yes | Fields this version doesn't know are kept |
-| Floor plan import (PNG, JPEG, PDF), calibration, rotation | Yes | HEIC can't be displayed (the data is kept) |
+| Floor plan import (PNG, JPEG, HEIC, PDF), calibration, rotation | Yes | HEIC is stored as JPEG on import |
 | Cameras: presets, optics, DORI coverage, wall/ceiling/pole mounts | Yes | |
 | Recorders, channels, storage, rack size and rotation | Yes | |
 | Cables: bends, junctions, slack, vertical run | Yes | |
 | Walls, fences, doorways, doors, garage doors | Yes | |
 | Multiple floors and basements | Yes | |
-| Site photos: add, caption, link, pin | Yes | Full size opens inside the app, not in a photo viewer |
+| Site photos: add, caption, link, pin | Yes | HEIC included. Full size opens inside the app, not in a photo viewer |
 | Rack switches and patch panels, port map CSV and PDF | Yes | PDFs import into either app |
 | Device logins | Yes | Plain text in the file, as on the Mac |
 | Site report PDF and camera CSV | Yes | |
 | 2D, 3D Blueprint and Split View | Yes | Lighting and glow are approximated |
 | Camera feed preview | Yes | |
-| Satellite map, lock and calibrate | Partial | Needs your own imagery key |
-| Address search on the map | No | Enter latitude and longitude instead |
-| Satellite style switch (with or without labels) | No | Labelled imagery only |
-| Autosave and version history | No | Save with Ctrl+S |
+| Satellite map, lock and calibrate | Yes | Different imagery from the Mac: see [Satellite imagery](#satellite-imagery) |
+| Address search on the map | Partial | US street addresses and coordinates; no business or place names |
+| Satellite style switch (Hybrid or Satellite) | Yes | |
+| Autosave | Yes | File > Autosave turns it off |
+| Version history | No | One earlier version is kept as `.camplan.bak` |
 | Apple Pencil | No | iPad only |
 
 ## Remaining gaps, by impact
@@ -70,25 +71,29 @@ those tests also covered on Windows.
 1. **Never used by hand on a Windows PC.** The install warning, double-clicking files, saving over
    files open in other programs, mouse and touchpad behaviour, 3D with real graphics hardware and
    display scaling all need a real PC.
-2. **Satellite maps are a prototype.** Each user must supply an ArcGIS key, which isn't a reasonable
-   experience for a paid product. It has only been tested with stand-in tiles, never a real key.
-3. **No autosave or crash recovery.** The Mac app autosaves; this one doesn't.
-4. **Unsigned, with no app icon.** Windows SmartScreen will warn on install, and the app shows
-   Electron's default icon.
-5. **No address search.**
-6. **HEIC isn't supported,** for floor plans or newly added photos.
-7. **Changes made elsewhere are overwritten.** If a cloud service updates a project while it's open,
-   saving replaces that update. The replaced version is kept in `.camplan.bak`.
-8. **The 3D view hasn't been compared side by side with the Mac app.** It needs working graphics
+2. **Free satellite imagery is US only and softer than the Mac's.** It reaches 0.3 m a pixel at best,
+   and the sharp version can take several seconds to arrive. Elsewhere, each user needs an ArcGIS key.
+3. **The keyed (Esri) imagery has never been tried with a real key.** Only stand-in tiles.
+4. **Address search finds US street addresses only,** not business or place names.
+5. **Unsigned.** Windows SmartScreen will warn on install.
+6. **No version history.** Autosave keeps one earlier version, in `.camplan.bak`.
+7. **The 3D view hasn't been compared side by side with the Mac app.** It needs working graphics
    acceleration; if Windows can't provide it, the 3D pane says so and 2D still works.
-9. **Build tools have known advisories** (see [Checks run](#checks-run-and-results)).
-10. **No licensing or billing.** Planned separately in [docs/commercial-release.md](docs/commercial-release.md).
+8. **Build tools have known advisories** (see [Checks run](#checks-run-and-results)).
+9. **No licensing or billing.** Planned separately in [docs/commercial-release.md](docs/commercial-release.md).
+10. **Review before selling:** the HEIC decoder is [libheif](https://github.com/catdad-experiments/libheif-js)
+    under the LGPL-3.0 (its license ships in the app), and HEIC's video coding is covered by patents.
 
 ## Project files and safety
 
 `.camplan` is the same format the Apple app writes (`formatVersion` 1). This version keeps the parsed
 file as its working document, so unknown fields survive opening, editing and saving. Files from a
 newer format version are refused with a message, and left alone.
+
+With **autosave** on (the default), a project that has a file is saved a few seconds after each
+change and when it closes, as on the Mac. Work that has no file yet is kept as a recovery copy and
+offered back if the app didn't close normally. If another program has changed a file since it was
+opened, autosave leaves it alone and Save asks what to do.
 
 Saving writes a temporary file, flushes it, reads it back, copies the previous version to
 `<name>.camplan.bak`, then renames the new file into place. These cases are tested: a failed write or
@@ -101,20 +106,33 @@ locked-file cases are simulated; a file held open by another Windows program has
 - **Device logins are stored as plain text** inside `.camplan` files and their `.bak` copies. They are
   not encrypted, on Windows or Mac. Share those files accordingly. Logins are left out of the PDF
   report, CSV exports and port maps.
-- Projects stay on your computer. The only network use is satellite tiles, and only after you enter a
-  key. There are no accounts or telemetry.
+- Projects stay on your computer. The only network use is on the satellite map: imagery and road
+  names for the area in view, and any address you search for. A floor-plan project uses no network.
+  There are no accounts or telemetry.
 - The window is sandboxed, every request from it is checked, and it can't name file paths itself.
 - CSV exports prefix values that a spreadsheet would run as a formula with an apostrophe.
 
-## Satellite imagery: key, cost and terms
+## Satellite imagery
 
-The app uses Esri's [Static Basemap Tiles service](https://developers.arcgis.com/rest/static-basemap-tiles/)
-([imagery with labels](https://developers.arcgis.com/rest/static-basemap-tiles/arcgis-imagery-labels-tile-get/)).
+**Without a key (default), United States only:**
 
-- **Key:** an ArcGIS Location Platform account and an API key with the
-  `premium:user:staticbasemaptiles` privilege. Enter it with **Imagery Key…** on the satellite map.
-- **Cost:** when checked in December 2026, 2 million tiles a month were free, then US$0.15 per 1,000.
-  Confirm current [pricing](https://location.arcgis.com/pricing/).
+| What | From |
+|---|---|
+| Imagery, zoomed out | [USGS Imagery Only](https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer) tiles |
+| Imagery, close in | [USGS NAIP Plus](https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer), 0.3 m |
+| Road lines and names (Hybrid) | [Census TIGERweb](https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Transportation/MapServer) |
+| Address search | [Census Geocoder](https://geocoding.geo.census.gov/geocoder/) |
+
+These are free government services with no key or account. The USGS data catalog lists no use
+constraints and asks to be credited, which the map and report do. They come with no uptime promise,
+so a paid product shouldn't depend on them alone, and their terms should be reviewed before selling.
+
+**With your own ArcGIS key (Imagery Key…), worldwide:** Esri's World Imagery, with its imagery
+labels in Hybrid.
+
+- **Key:** an ArcGIS Location Platform account and an API key with the `premium:user:basemaps` and
+  `premium:user:staticbasemaptiles` privileges.
+- **Cost:** check Esri's current [pricing](https://location.arcgis.com/pricing/).
 - **Storage:** encrypted with Windows' data protection where available, otherwise kept only until the
   app closes. It's never written into a project.
 - **Terms:** the [platform agreement](https://www.esri.com/content/dam/esrisites/en-us/media/legal/platform/platform-legal.pdf)
@@ -127,7 +145,7 @@ The app uses Esri's [Static Basemap Tiles service](https://developers.arcgis.com
 ```sh
 npm run typecheck
 npm test                  # unit tests, including values computed by the Apple code
-npm run e2e               # drives the real app with Playwright
+npm run e2e               # drives the real app with Playwright, with the online services stood in for
 npm run oracle:build      # macOS with Xcode: compiles the Apple model code, read-only
 npm run compat:apple      # Apple's own decoder reads what this app writes
 ```
@@ -138,38 +156,22 @@ logins and no customer data.
 
 ## Checks run and results
 
-On GitHub's Windows machine (`windows-latest`), December 2026,
-[run 48453107279](https://github.com/procamsolutions/Site-Planning/actions/runs/48453107279):
-
-| Check | Result |
-|---|---|
-| `npm run typecheck` and `npm run build` | Passed |
-| `npm test` | 90 of 90 passed |
-| End-to-end tests, unpackaged app | 9 of 9 passed, including save, reopen and PDF export |
-| Installer | Built, unsigned |
-| Silent install | Installed for the current user |
-| `.camplan` association | Registered to open with the installed app (not tried by double-click) |
-| Installed app, given a Mac-made project | Opened it and showed its name in the title |
-
-An earlier run failed one end-to-end test: the machine's small screen put a test click on a wall. The
-test was fixed; the app was behaving as designed.
-
-On macOS (Apple Silicon), December 2026:
+On macOS (Apple Silicon), 10 December 2026:
 
 | Check | Result |
 |---|---|
 | `npm run typecheck` | Passed |
-| `npm test` | 90 of 90 passed |
-| `npm run e2e` | 9 of 9 passed |
+| `npm test` | 97 of 97 passed |
+| `npm run e2e` | 14 of 14 passed |
+| Built app against the live USGS and Census services | Address search, sharp imagery, road names, 3D and PDF export worked at a public landmark in Washington, DC |
 | `npm run compat:apple` | 25 of 25 passed |
-| `electron-builder --win --x64 --dir` | Produced an x86-64 `Site Planning.exe`; not executed |
-| Packaged app archive, launched with Mac Electron | Opened a project and drew the 3D view, no errors |
-| Package contents | 216 files; no tests, fixtures or sync-conflict copies |
-| Apple app tests (`xcodebuild test`, from a copy) | 125 of 125 passed on two runs. An earlier run crashed |
-| `npm audit` | 12 advisories (1 high, 11 moderate), all in installer build tools |
+| `electron-builder --win --x64 --dir` | Produced `Site Planning.exe` with the app icon; not executed. Package: 219 files, no tests or fixtures |
+| `npm audit` | 12 advisories (1 high, 11 moderate). The high one is in `tar`, used by the installer builder, not shipped in the app |
 
-The high advisory is in `tar`, used by `electron-builder`. The fix is only in `tar` 8, which it doesn't
-accept yet. None of the 12 is in code that ships inside the app.
+On GitHub's Windows machine (`windows-latest`),
+[run 48637778792](https://github.com/procamsolutions/Site-Planning/actions/runs/48637778792) passed
+its tests, built the installer, installed it and opened a project. That was **before** address search,
+autosave, HEIC and the free imagery were added.
 
 ## Pending Windows checks
 
@@ -184,7 +186,10 @@ Don't call a release customer-ready until they pass.
 - [ ] Save over a read-only file, and over one that is open in another program or syncing
 - [ ] Alt-click and Alt-drag (the menu bar must not take focus), shortcuts, mouse wheel and touchpad
 - [ ] 3D and Split View on a PC with and without a graphics card, including over Remote Desktop
+- [ ] Satellite map without a key: search an address, zoom in, switch Hybrid and Satellite
 - [ ] Satellite map with a real key; confirm the key is still there after restarting
+- [ ] Autosave to a OneDrive folder; kill the app with unsaved work and restore it
+- [ ] Add an iPhone HEIC photo
 - [ ] Light and dark system themes, and 125% and 150% display scaling
 
 ## Suspected issues in the Apple app

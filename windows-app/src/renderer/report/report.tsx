@@ -11,7 +11,6 @@ import { DORI_LEVELS, FEET_PER_METER } from '../../shared/geometry/optics'
 import { CABLE_STYLE, DORI_COLORS } from '../colors'
 import { PlanOverlay } from '../components/PlanOverlay'
 import type { FloorPlanImage } from '../floorplan'
-import { IMAGERY_ATTRIBUTION } from '../../shared/geometry/mapview'
 import reportCSS from './report.css?inline'
 import overlayCSS from '../overlay.css?inline'
 
@@ -134,7 +133,7 @@ function Content({ page, schedule, locale }: { page: Page; schedule: Installatio
 
 /** The default floor fitted to the page, with the other floors' walls faint, as on the Mac. */
 /** A satellite picture covering `rect`, in plan meters. */
-export interface Imagery { url: string; rect: Rect }
+export interface Imagery { url: string; rect: Rect; attribution: string }
 
 function frame(project: Project, underlay?: Rect) {
   const bounds = planBounds(project, underlay, 2)
@@ -193,7 +192,7 @@ function Drawing({ project, image, imagery, includeCoverage }: {
       </g>
       {imagery && (
         <text x={width - 4} y={height - 4} textAnchor="end" fontSize={6} fill="white" stroke="black" strokeWidth={2} paintOrder="stroke">
-          {IMAGERY_ATTRIBUTION}
+          {imagery.attribution}
         </text>
       )}
     </svg>

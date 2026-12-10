@@ -4,7 +4,8 @@ import { createContext, useEffect, useState } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import { planBounds, type Rect } from '../../shared/geometry/bounds'
 import type { FloorPlanImage } from '../floorplan'
-import { composeImagery } from '../imagery'
+import { imagerySource } from '../../shared/geometry/imagery'
+import { composeImagery, MAP_CHANGED } from '../imagery'
 import type { Underlay } from './scene'
 
 export const UnderlayContext = createContext<Underlay | null>(null)
@@ -55,8 +56,8 @@ export function useUnderlay(store: ProjectStore, plan: FloorPlanImage | null, ac
   useEffect(() => {
     const check = () => void window.api.mapStatus().then((s) => setHasKey(s.hasKey))
     check()
-    window.addEventListener('imagery-key', check)
-    return () => window.removeEventListener('imagery-key', check)
+    window.addEventListener(MAP_CHANGED, check)
+    return () => window.removeEventListener(MAP_CHANGED, check)
   }, [])
 
   useEffect(() => {
@@ -66,16 +67,17 @@ export function useUnderlay(store: ProjectStore, plan: FloorPlanImage | null, ac
     return () => { current = false }
   }, [active, isMap, plan, drawing])
 
-  const origin = isMap && active && hasKey ? project.mapOrigin : undefined
+  const origin = isMap && active ? project.mapOrigin : undefined
   const rect = origin ? satelliteRect(planBounds(project, undefined, SNAP)) : null
-  const request = origin && rect ? [origin.latitude, origin.longitude, rect.x, rect.y, rect.width, rect.height].join(',') : ''
+  const source = imagerySource(hasKey), labels = store.mapLabels
+  const request = origin && rect ? [source, labels, origin.latitude, origin.longitude, rect.x, rect.y, rect.width, rect.height].join(',') : ''
   useEffect(() => {
     if (!origin || !rect) return
     const key = `map:${request}`
     if (satellite?.key === key) return
     let current = true
     const scale = MAP_PIXELS / 3 / Math.max(rect.width, rect.height)
-    void composeImagery(origin, rect, { width: rect.width * scale, height: rect.height * scale })
+    void composeImagery(origin, rect, { width: rect.width * scale, height: rect.height * scale }, source, labels)
       .then(load)
       // Without network or imagery the blueprint just renders without it.
       .then((image) => { if (current) setSatellite({ key, image, rect, floorPlan: false }) }, () => { if (current) setSatellite(null) })

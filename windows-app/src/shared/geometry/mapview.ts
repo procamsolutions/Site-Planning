@@ -8,13 +8,9 @@ import type { Size } from './viewport'
 /** `scale` is screen pixels per map point. */
 export interface MapCamera { center: Point; scale: number }
 
-/** ArcGIS static basemap tiles are 512 px. */
-export const TILE_SIZE = 512
 const MAX_LEVEL = 19
-const SCALE_RANGE = [TILE_SIZE / WORLD_SIZE, 16] as const
+const SCALE_RANGE = [512 / WORLD_SIZE, 16] as const
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
-
-export const IMAGERY_ATTRIBUTION = 'Powered by Esri · Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community'
 
 export const mapToView = (camera: MapCamera, size: Size, p: Point): Point =>
   [size.width / 2 + (p[0] - camera.center[0]) * camera.scale, size.height / 2 + (p[1] - camera.center[1]) * camera.scale]
@@ -70,19 +66,27 @@ export function regionFor(camera: MapCamera, size: Size): MapRegion {
 }
 
 export interface Tile { z: number; x: number; y: number; left: number; top: number; size: number }
+export interface TileGrid { tileSize: number; minLevel: number; maxLevel: number }
+const DEFAULT_GRID: TileGrid = { tileSize: 512, minLevel: 0, maxLevel: MAX_LEVEL }
+
+/** Where a tile falls on screen. */
+export function placeTile(camera: MapCamera, size: Size, z: number, x: number, y: number): Tile {
+  const span = WORLD_SIZE / 2 ** z
+  const [left, top] = mapToView(camera, size, [x * span, y * span])
+  return { z, x, y, left, top, size: span * camera.scale }
+}
 
 /** Tiles covering the view, at the level whose pixels are closest to `density` per screen pixel. */
-export function tilesFor(camera: MapCamera, size: Size, density = 1): Tile[] {
-  const z = clamp(Math.round(Math.log2((camera.scale * density * WORLD_SIZE) / TILE_SIZE)), 0, MAX_LEVEL)
+export function tilesFor(camera: MapCamera, size: Size, density = 1, grid: TileGrid = DEFAULT_GRID): Tile[] {
+  const wanted = Math.round(Math.log2((camera.scale * density * WORLD_SIZE) / grid.tileSize))
+  if (wanted < grid.minLevel) return []
+  const z = clamp(wanted, 0, grid.maxLevel)
   const span = WORLD_SIZE / 2 ** z
   const from = viewToMap(camera, size, [0, 0]), to = viewToMap(camera, size, [size.width, size.height])
   const index = (v: number) => clamp(Math.floor(v / span), 0, 2 ** z - 1)
   const tiles: Tile[] = []
   for (let y = index(from[1]); y <= index(to[1]); y++) {
-    for (let x = index(from[0]); x <= index(to[0]); x++) {
-      const [left, top] = mapToView(camera, size, [x * span, y * span])
-      tiles.push({ z, x, y, left, top, size: span * camera.scale })
-    }
+    for (let x = index(from[0]); x <= index(to[0]); x++) tiles.push(placeTile(camera, size, z, x, y))
   }
   return tiles
 }

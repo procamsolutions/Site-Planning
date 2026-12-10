@@ -3,6 +3,7 @@ import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
 import type { DocumentContent, MenuAction } from '../shared/ipc'
 import { base64FromFile, loadFloorPlan, type FloorPlanImage } from './floorplan'
+import { heicToJPEG, isHEIC } from './heic'
 import { useStore } from './useStore'
 import { Canvas } from './components/Canvas'
 import { ExportDialog } from './components/ExportDialog'
@@ -22,7 +23,9 @@ let sessions = 0
 
 function newSession(content: DocumentContent | null): Session {
   const document = content ? decodeCamPlan(content.text) : newDocument(new ProjectStore().project)
-  return { document, store: new ProjectStore(document.project), key: ++sessions }
+  const store = new ProjectStore(document.project)
+  if (content?.unsaved) store.markUnsaved()
+  return { document, store, key: ++sessions }
 }
 
 export function App() {
@@ -78,13 +81,36 @@ function Workspace({ session }: { session: Session }) {
   useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store, version])
   useEffect(() => { if (store.selection) setInspector(true) }, [store.selection])
 
-  const importData = useCallback(async (name: string, data: string) => {
+  // A few seconds after the last change: save to the project's file, or keep a recovery copy.
+  const autosaveFailed = useRef(false)
+  useEffect(() => {
+    if (!store.isDirty) return
+    const timer = setTimeout(async () => {
+      const saving = store.project
+      let text: string
+      try {
+        text = encodeCamPlan({ ...file, project: saving })
+      } catch {
+        return // Save reports why.
+      }
+      const result = await window.api.autosave(text)
+      if (result.status === 'saved') store.markSaved(saving)
+      // Say so once, not after every later edit.
+      if ('message' in result && !autosaveFailed.current) setError(result.message)
+      autosaveFailed.current = 'message' in result
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [store.project, store, file])
+
+  const importData = useCallback(async (name: string, picked: string) => {
     try {
+      // Stored as JPEG, so every version of the app can show it.
+      const data = isHEIC(picked) ? await heicToJPEG(picked, 0.92) : picked
       const loaded = await loadFloorPlan(data)
       setImage(loaded)
       store.importFloorPlan(data, { width: loaded.width, height: loaded.height })
     } catch {
-      setError(`“${name}” isn’t a readable PNG, JPEG, or PDF.`)
+      setError(`“${name}” isn’t a readable PNG, JPEG, HEIC, or PDF.`)
     }
   }, [store])
 
@@ -105,7 +131,7 @@ function Workspace({ session }: { session: Session }) {
       else failed++
     }
     store.addPhotos(images, subject)
-    if (failed) setError(`${failed === 1 ? 'One file isn’t' : `${failed} files aren’t`} a readable image under 100 MB. HEIC photos aren’t supported on Windows.`)
+    if (failed) setError(`${failed === 1 ? 'One file isn’t' : `${failed} files aren’t`} a readable image under 100 MB.`)
   }, [store])
 
   const dropFile = useCallback(async (dropped: File) => {

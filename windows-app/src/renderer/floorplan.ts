@@ -2,6 +2,7 @@
 // bitmap's pixels after EXIF rotation, or a PDF page's size in points.
 import * as pdfjs from 'pdfjs-dist'
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { heicToJPEG, isHEIC } from './heic'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerURL
 
@@ -42,6 +43,8 @@ async function decode(data: string): Promise<FloorPlanImage> {
   const bytes = bytesFromBase64(data)
   const starts = (...magic: number[]) => magic.every((value, i) => bytes[i] === value)
   if (starts(0x25, 0x50, 0x44, 0x46)) return renderPDF(bytes)
+  // A HEIC plan already stored in a project is shown from a JPEG; the file keeps the original.
+  if (isHEIC(data)) return decode(await heicToJPEG(data, 0.92))
   const type = starts(0x89, 0x50, 0x4e, 0x47) ? 'image/png' : starts(0xff, 0xd8) ? 'image/jpeg' : null
   if (!type) throw new Error('Unsupported floor plan format')
   const bitmap = await createImageBitmap(new Blob([bytes], { type }))
