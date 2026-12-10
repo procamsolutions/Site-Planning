@@ -228,11 +228,11 @@ function raySegment(o: Vec2, dx: number, dy: number, a: Vec2, b: Vec2): number |
 }
 
 /** Distance along a ray to the first wall, capped at `max`. */
-export function castRay(o: Vec2, angleRad: number, max: number): number {
+export function castRay(o: Vec2, angleRad: number, max: number, walls: Wall[] = WALLS): number {
   const dx = Math.cos(angleRad);
   const dy = Math.sin(angleRad);
   let best = max;
-  for (const w of WALLS) {
+  for (const w of walls) {
     const t = raySegment(o, dx, dy, w.a, w.b);
     if (t !== null && t < best) best = t;
   }

@@ -10,7 +10,8 @@ import {
   hfovDegrees,
   recognitionMeters,
 } from '../model/site';
-import { DemoController, T } from '../scene/demoController';
+import { DemoController, T, floorAt } from '../scene/demoController';
+import { FLOOR_INFO, KIND_LABEL, UPPER_FLOORS, cameraInfo } from '../model/floors';
 import type { FocusRect, HeroScene as HeroSceneType } from '../scene/HeroScene';
 import { usePrefersReducedMotion, webglAvailable } from '../hooks';
 import { PlanSvg } from './PlanSvg';
@@ -119,8 +120,11 @@ export function Hero() {
 
   const t = useDemoClock(controller, state.playing && !state.done);
   const displayedPans = state.done ? state.pans : controller.displayedPans();
-  const showInspector = state.done || t >= 7.4;
-  const showDoc = state.docOpen && (state.done || t >= T.routeEnd);
+  const floor = state.done ? state.floor : floorAt(t);
+  const info = floor ? FLOOR_INFO[floor - 1] : null;
+  const povInfo = state.pov ? cameraInfo(state.pov) : null;
+  const showInspector = floor === 0 && (state.done || t >= 7.4);
+  const showDoc = state.docOpen && (state.done || t >= T.tourEnd);
 
   return (
     <section className={`hero hero--${status} ${state.done ? 'is-settled' : ''}`} id="top" aria-labelledby="hero-title">
@@ -155,14 +159,15 @@ export function Hero() {
         <canvas
           ref={canvasRef}
           className="hero__canvas"
-          aria-label="Illustrative planning demo: a 3D model of a three-story building with a retail and warehouse ground floor. A blueprint rises into walls, upper floors stack on top, three cameras show their coverage, and cable routes run back to the recorder, ending with the installation package."
+          aria-label="Illustrative planning demo: a 3D model of a three-story building with a retail and warehouse ground floor. A blueprint rises into walls, upper floors stack on top, each floor is highlighted with its own cameras and wiring, three cameras show their coverage, and cable routes run back to the recorder, ending with the installation package."
           role="img"
         />
         <div ref={labelsRef} className="hero__labels" aria-hidden="true" />
         <div className="hero__pov" data-open={!!state.pov && status === 'ready'} aria-hidden={!state.pov}>
           <div className="hero__pov-head">
             <span>
-              <strong>{state.pov}</strong> · point of view
+              <strong>{state.pov}</strong>
+              {povInfo ? ` · Floor ${povInfo.floor} · ${KIND_LABEL[povInfo.kind]}` : ''}
             </span>
             <button className="icon-btn icon-btn--xs" onClick={() => controller.closePov()} aria-label="Close camera view" tabIndex={state.pov ? 0 : -1}>
               <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
@@ -180,10 +185,37 @@ export function Hero() {
                 View from {c.name}, {c.area}
               </button>
             ))}
+            {UPPER_FLOORS.flatMap((plan, i) =>
+              plan.cameras.map((c) => (
+                <button key={c.id} className="visually-hidden-focusable" onClick={() => controller.viewFrom(c.id)}>
+                  View from {c.id}, floor {i + 2}, {KIND_LABEL[c.kind]}
+                </button>
+              )),
+            )}
           </div>
         )}
       </div>
       <div className="hero__shade" aria-hidden="true" />
+
+      {status === 'ready' && (state.done || floor > 0) && (
+        <div className="hero__floors" data-pov={!!state.pov}>
+          <div className="hero__floors-bar" role="group" aria-label="Highlight a floor">
+            {[0, 1, 2, 3].map((n) => (
+              <button key={n} aria-pressed={floor === n} disabled={!state.done} onClick={() => controller.setFloor(n)}>
+                {n === 0 ? 'All' : `Floor ${n}`}
+              </button>
+            ))}
+          </div>
+          <p className="hero__floors-caption" aria-live="polite">
+            {info && (
+              <>
+                {info.title}
+                <span>{info.types}</span>
+              </>
+            )}
+          </p>
+        </div>
+      )}
 
       <div className="hero__content container">
         <p className="eyebrow hero__eyebrow">CCTV planning &amp; installation documentation</p>
@@ -327,7 +359,7 @@ function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void 
       </div>
       <div className="hero__doc-foot">
         <span>
-          <span className="ok-dot" aria-hidden="true" /> Installation package
+          <span className="ok-dot" aria-hidden="true" /> Installation package · floor 1
         </span>
         <button className="link-btn" onClick={onOpen} tabIndex={visible ? 0 : -1}>
           Preview report →

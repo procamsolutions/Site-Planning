@@ -2694,3 +2694,85 @@ input[type='range']:focus-visible::-moz-range-thumb {
   width: 100%;
   height: 100%;
 }
+
+/* Floor selector: highlights one level of the hero building. */
+.hero__floors {
+  position: absolute;
+  z-index: 3;
+  top: 92px;
+  left: max(46%, 540px);
+  right: 24px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.hero__floors-bar {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgba(189, 181, 171, 0.22);
+  border-radius: 999px;
+  background: rgba(23, 20, 17, 0.86);
+  pointer-events: auto;
+}
+
+.hero__floors-bar button {
+  min-width: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #edeae5;
+  font: 600 12px/1.2 var(--font-display);
+  cursor: pointer;
+}
+
+.hero__floors-bar button:disabled {
+  cursor: default;
+}
+
+.hero__floors-bar button[aria-pressed='true'] {
+  background: #ff6a2b;
+  color: #170b05;
+}
+
+.hero__floors-caption {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-height: 34px;
+  text-align: center;
+  font: 600 14px/1.25 var(--font-display);
+  color: #fff;
+}
+
+.hero__floors-caption span {
+  font: 12px/1.3 var(--font-body);
+  color: var(--text-3);
+}
+
+/* Make room for the camera view panel. */
+.hero__floors[data-pov='true'] {
+  right: 376px;
+}
+
+@media (max-width: 1179px) {
+  .hero__floors[data-pov='true'] {
+    right: auto;
+  }
+
+  .hero__floors {
+    position: relative;
+    inset: auto;
+    margin: 4px var(--gutter) 12px;
+  }
+}
+
+/* Phones: camera names matter more than upper-floor room names. */
+@media (max-width: 560px) {
+  .scene-label--room.is-upper {
+    display: none;
+  }
+}

@@ -1,6 +1,8 @@
 // Only the parts of three.js the hero scene uses, so the bundle can tree-shake the rest.
 export {
   AdditiveBlending,
+  type Blending,
+  type Object3D,
   Box3,
   BoxGeometry,
   BufferAttribute,

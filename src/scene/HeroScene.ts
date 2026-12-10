@@ -13,6 +13,8 @@ import {
   type Vec2,
 } from '../model/site';
 import type { DemoController, Frame } from './demoController';
+import { buildCameraModel } from './cameraModels';
+import { GROUND_KINDS, KIND_LABEL, type CameraKind } from '../model/floors';
 import { BUILDING_TOP, buildUpperFloors, type UpperFloors } from './upperFloors';
 
 /** Screen rectangle (CSS px, relative to the canvas) the site should be framed into. */
@@ -96,6 +98,8 @@ interface Label {
   el: HTMLElement;
   pos: THREE.Vector3;
   kind: 'room' | 'dim' | 'cam' | 'rec' | 'zone';
+  /** Set for labels on floors 2–3: shown only while that floor is highlighted. */
+  floor?: number;
 }
 
 export class HeroScene {
@@ -415,7 +419,12 @@ export class HeroScene {
     for (const spec of CAMERAS) this.rigs.push(this.buildCamera(spec));
 
     this.upper = buildUpperFloors();
-    s.add(this.upper.group);
+    s.add(this.upper.group, ...this.upper.extras);
+    for (const l of this.upper.labels) {
+      const el = this.addLabel(l.kind, l.text, l.pos);
+      if (l.kind === 'room') el.classList.add('is-upper');
+      this.labels[this.labels.length - 1].floor = l.floor;
+    }
   }
 
   private buildCamera(spec: CameraSpec): CamRig {
@@ -430,29 +439,8 @@ export class HeroScene {
     symbol.position.copy(p3(spec.position, 0.05));
     s.add(symbol);
 
-    // 3D camera: wall bracket, arm, body, lens. Drawn ~1.6× real size for legibility.
-    const group = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color: COLORS.camBody, roughness: 0.35, metalness: 0.1 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x393732, roughness: 0.5 });
-    const head = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 0.62, 24), bodyMat);
-    body.rotation.z = Math.PI / 2;
-    body.position.x = 0.2;
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.05, 0.44), bodyMat);
-    hood.position.set(0.22, 0.2, 0);
-    const lens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.11, 0.06, 24),
-      new THREE.MeshBasicMaterial({ color: COLORS.selected }),
-    );
-    lens.rotation.z = Math.PI / 2;
-    lens.position.x = 0.53;
-    head.add(body, hood, lens);
-    head.rotation.z = -16 * RAD;
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.36, 12), darkMat);
-    arm.position.y = 0.2;
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.06, 20), darkMat);
-    base.position.y = 0.38;
-    group.add(head, arm, base);
+    // 3D camera, shaped by type.
+    const group = buildCameraModel(GROUND_KINDS[spec.id]);
     group.position.copy(p3(spec.position, spec.mountHeight - 0.3));
     group.scale.setScalar(0.001);
     group.visible = false;
@@ -718,7 +706,7 @@ export class HeroScene {
     this.camera.updateProjectionMatrix();
     this.viewAmount = v;
     this.docAmount = d;
-    this.calloutAlpha = f.inspector * f.cams3d;
+    this.calloutAlpha = f.inspector * f.cams3d * (1 - Math.max(...f.floorFocus));
 
     this.gridMat.opacity = 0.9 * f.grid;
     this.gridMajorMat.opacity = 0.95 * f.grid;
@@ -741,7 +729,10 @@ export class HeroScene {
       cap.position.y = H * f.rise + 0.02;
     }
     this.recorder.scale.setScalar(Math.max(0.001, f.recorder));
-    this.upper.update(f.upper, v);
+    this.upper.update({ presence: f.upper, alpha: v, focus: f.floorFocus, run: f.floorRun });
+    // A highlighted upper floor covers the ground floor, so its overlays step back.
+    const ground = 1 - Math.max(f.floorFocus[1], f.floorFocus[2]) * v;
+    this.floorFocus = f.floorFocus.map((x) => x * v);
 
     const selected = snap.selected;
     const selectedRig = this.rigs.find((r) => r.spec.id === selected)!;
@@ -756,26 +747,26 @@ export class HeroScene {
       rig.group.rotation.y = -pan * RAD;
 
       const open = f.cone[id] ?? 0;
-      const coverVisible = f.showCoverage && open > 0.01;
+      const coverVisible = f.showCoverage && open > 0.01 && ground > 0.01;
       rig.fan.visible = rig.curtain.visible = rig.outline.visible = coverVisible;
       if (coverVisible) {
         this.updateCone(rig, pan, open);
         const color = isSel ? COLORS.selected : COLORS.coverage;
         (rig.fan.material as THREE.MeshBasicMaterial).color.setHex(color);
-        (rig.fan.material as THREE.MeshBasicMaterial).opacity = (isSel ? 0.26 : 0.17) * Math.min(1, open * 1.5);
+        (rig.fan.material as THREE.MeshBasicMaterial).opacity = (isSel ? 0.26 : 0.17) * Math.min(1, open * 1.5) * ground;
         (rig.curtain.material as THREE.MeshBasicMaterial).color.setHex(color);
-        (rig.curtain.material as THREE.MeshBasicMaterial).opacity = (isSel ? 0.1 : 0.06) * v;
+        (rig.curtain.material as THREE.MeshBasicMaterial).opacity = (isSel ? 0.1 : 0.06) * v * ground;
         (rig.outline.material as THREE.LineBasicMaterial).color.setHex(color);
-        (rig.outline.material as THREE.LineBasicMaterial).opacity = isSel ? 0.95 : 0.55;
+        (rig.outline.material as THREE.LineBasicMaterial).opacity = (isSel ? 0.95 : 0.55) * ground;
       }
 
       const draw = f.cableDraw[id] ?? 0;
-      rig.cable.visible = f.showCables && draw > 0.001;
+      rig.cable.visible = f.showCables && draw > 0.001 && ground > 0.5;
       rig.cable.geometry.setDrawRange(0, Math.max(2, Math.floor(rig.cablePts * draw)));
       const isCableSel = id === selected && snap.done;
       (rig.cable.material as THREE.LineBasicMaterial).color.setHex(isCableSel ? COLORS.cableSel : COLORS.cable);
       const pulse = f.pulse[id] ?? -1;
-      rig.pulse.visible = f.showCables && pulse >= 0;
+      rig.pulse.visible = f.showCables && pulse >= 0 && ground > 0.5;
       if (pulse >= 0) {
         const len = 18;
         const start = Math.floor((rig.cablePts + len) * pulse) - len;
@@ -785,7 +776,7 @@ export class HeroScene {
     }
 
     // Selection ring under the selected camera.
-    const ringA = f.inspector * f.cams3d;
+    const ringA = f.inspector * f.cams3d * ground;
     (this.selRing.material as THREE.MeshBasicMaterial).opacity = 0.9 * ringA;
     this.selRing.visible = ringA > 0.01;
     this.selRing.position.copy(p3(selectedRig.spec.position, 0.07));
@@ -793,7 +784,7 @@ export class HeroScene {
     // Entry zone: amber when partly uncovered, green once covered.
     const cov = entryZoneCoverage(f.pans);
     const covered = cov >= 0.999;
-    const zoneA = f.zone * (f.showCoverage ? 1 : 0.6);
+    const zoneA = f.zone * (f.showCoverage ? 1 : 0.6) * ground;
     this.zoneMat.color.setHex(covered ? COLORS.zoneOk : COLORS.zoneGap);
     this.zoneMat.opacity = (covered ? 0.12 : 0.18) * zoneA;
     this.zoneLineMat.color.setHex(covered ? COLORS.zoneOk : COLORS.zoneGap);
@@ -805,12 +796,21 @@ export class HeroScene {
       this.zoneLabel.textContent = text;
       this.zoneLabel.classList.toggle('is-ok', covered);
     }
-    this.labelAlpha = { room: f.labels, dim: f.dims, cam: f.cams3d, rec: f.recorder, zone: zoneA };
+    this.labelAlpha = { room: f.labels * ground, dim: f.dims, cam: f.cams3d * ground, rec: f.recorder * ground, zone: zoneA };
+    const typed = f.floorFocus[0] > 0.5;
+    if (typed !== this.typed) {
+      this.typed = typed;
+      for (const rig of this.rigs) {
+        rig.label.textContent = typed ? `${rig.spec.name} · ${KIND_LABEL[GROUND_KINDS[rig.spec.id]]}` : rig.spec.name;
+      }
+    }
     for (const rig of this.rigs) rig.label.classList.toggle('is-selected', rig.spec.id === selected && f.inspector > 0.5);
   }
 
   private labelAlpha: Record<Label['kind'], number> = { room: 0, dim: 0, cam: 0, rec: 0, zone: 0 };
   private viewAmount = 0;
+  private floorFocus = [0, 0, 0];
+  private typed = false;
   private leader!: SVGSVGElement;
   private docAmount = 0;
   private calloutAlpha = 0;
@@ -851,7 +851,7 @@ export class HeroScene {
     this.labelLayer.classList.toggle('is-iso', this.viewAmount > 0.5);
     this.placeCallout(v);
     for (const l of this.labels) {
-      const a = this.labelAlpha[l.kind];
+      const a = l.floor ? this.floorFocus[l.floor - 1] : this.labelAlpha[l.kind];
       if (a <= 0.01) {
         if (l.el.style.opacity !== '0') l.el.style.opacity = '0';
         continue;
@@ -935,20 +935,60 @@ export class HeroScene {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.rigs.map((rg) => rg.hit));
+    // Only cameras on the floors currently showing can be clicked.
+    const floor = this.controller.snapshot.floor;
+    const targets = [
+      ...(floor <= 1 ? this.rigs.map((rg) => rg.hit) : []),
+      ...this.upper.cameras.filter((c) => !floor || c.floor === floor).map((c) => c.hit),
+    ];
+    const hits = this.raycaster.intersectObjects(targets);
     return hits.length ? (hits[0].object.userData.camId as string) : null;
+  }
+
+  /** Where a camera looks from, and which room has to be shown for it. */
+  private povSource(id: string) {
+    const rig = this.rigs.find((rg) => rg.spec.id === id);
+    if (rig) {
+      const spec = rig.spec;
+      const { x, y } = spec.position;
+      const b = SITE.building;
+      const indoors = x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+      return {
+        kind: GROUND_KINDS[id] as CameraKind,
+        position: spec.position,
+        base: 0,
+        eyeY: spec.mountHeight - 0.35,
+        pan: this.controller.displayedPans()[id],
+        hfov: (2 * Math.atan(spec.sensorWidthMM / (2 * spec.focalMM))) / RAD,
+        room: indoors ? this.upper.groundCeiling : null,
+        model: rig.group as THREE.Group | null,
+      };
+    }
+    const cam = this.upper.cameras.find((c) => c.spec.id === id);
+    if (!cam) return null;
+    return {
+      kind: cam.spec.kind,
+      position: cam.spec.position,
+      base: cam.base,
+      eyeY: cam.base + SITE.wallHeight - 0.35,
+      pan: cam.spec.pan,
+      hfov: cam.spec.hfov,
+      room: cam.room as THREE.Group | null,
+      model: null as THREE.Group | null,
+    };
   }
 
   /**
    * Simulated view from the chosen camera. Drawn into a corner of the shared WebGL canvas first,
    * copied into the POV panel's 2D canvas, then overwritten by the main render in the same frame.
+   * A fisheye looks straight down in a circle; a panoramic unit shows three views side by side.
    */
   private renderPov() {
     const id = this.controller.snapshot.pov;
     const el = this.povEl;
     if (!id || !el) return;
-    const rig = this.rigs.find((rg) => rg.spec.id === id);
-    if (!rig) return;
+    const src = this.povSource(id);
+    if (!src) return;
     const pr = el.getBoundingClientRect();
     const pw = Math.min(Math.floor(pr.width), this.size.w);
     const ph = Math.min(Math.floor(pr.height), this.size.h);
@@ -966,37 +1006,84 @@ export class HeroScene {
       out.width = dw;
       out.height = dh;
     }
-    const spec = rig.spec;
-    const hfov = 2 * Math.atan(spec.sensorWidthMM / (2 * spec.focalMM));
-    const aspect = pw / ph;
-    this.povCamera.aspect = aspect;
-    this.povCamera.fov = (2 * Math.atan(Math.tan(hfov / 2) / aspect)) / RAD;
-    this.povCamera.updateProjectionMatrix();
-    const pan = this.controller.displayedPans()[id] * RAD;
-    const tilt = 14 * RAD;
-    const eye = p3(spec.position, spec.mountHeight - 0.35);
-    eye.x += Math.cos(pan) * 0.45;
-    eye.z += Math.sin(pan) * 0.45;
-    this.povCamera.position.copy(eye);
-    this.povCamera.up.set(0, 1, 0);
-    this.povCamera.lookAt(eye.x + Math.cos(pan) * Math.cos(tilt), eye.y - Math.sin(tilt), eye.z + Math.sin(pan) * Math.cos(tilt));
+
     const rd = this.renderer;
     const h = this.size.h;
-    rig.group.visible = false;
+    const cam = this.povCamera;
+    const wasVisible = src.model?.visible ?? false;
+    if (src.model) src.model.visible = false;
+    if (src.room) src.room.visible = true;
     this.povFill.visible = true;
+    // Floor 1 walls are charcoal in the model; light them like the upper floors for this pass.
+    this.wallMat.color.setHex(0x5c606a);
     rd.setScissorTest(true);
-    rd.setScissor(0, h - ph, pw, ph);
-    rd.setViewport(0, h - ph, pw, ph);
     rd.setClearColor(0x0b0b0d, 1);
+
+    const view = (left: number, width: number) => {
+      rd.setScissor(left, h - ph, width, ph);
+      rd.setViewport(left, h - ph, width, ph);
+      rd.render(this.scene, cam);
+    };
+    rd.setScissor(0, h - ph, pw, ph);
     rd.clear();
-    rd.render(this.scene, this.povCamera);
+
+    const fisheye = src.kind === 'fisheye';
+    const { x, y } = src.position;
+    if (fisheye) {
+      const yaw = src.pan * RAD;
+      cam.aspect = 1;
+      cam.fov = 132;
+      cam.updateProjectionMatrix();
+      cam.position.set(x, src.base + SITE.wallHeight - 0.15, y);
+      cam.up.set(Math.cos(yaw), 0, Math.sin(yaw));
+      cam.lookAt(x, src.base, y);
+      view(Math.floor((pw - ph) / 2), ph);
+    } else {
+      const slices = src.kind === 'panoramic' ? 3 : 1;
+      const width = Math.floor(pw / slices);
+      const hfov = (src.hfov / slices) * RAD;
+      const tilt = 14 * RAD;
+      cam.aspect = width / ph;
+      cam.fov = (2 * Math.atan(Math.tan(hfov / 2) / cam.aspect)) / RAD;
+      cam.updateProjectionMatrix();
+      cam.up.set(0, 1, 0);
+      for (let i = 0; i < slices; i++) {
+        const yaw = src.pan * RAD + (i - (slices - 1) / 2) * hfov;
+        cam.position.set(x + Math.cos(yaw) * 0.45, src.eyeY, y + Math.sin(yaw) * 0.45);
+        cam.lookAt(
+          cam.position.x + Math.cos(yaw) * Math.cos(tilt),
+          src.eyeY - Math.sin(tilt),
+          cam.position.z + Math.sin(yaw) * Math.cos(tilt),
+        );
+        view(i * width, width);
+      }
+    }
+
     rd.setClearColor(0x000000, 0);
     rd.setScissorTest(false);
     rd.setViewport(0, 0, this.size.w, h);
-    rig.group.visible = true;
+    if (src.model) src.model.visible = wasVisible;
+    if (src.room) src.room.visible = false;
     this.povFill.visible = false;
+    this.wallMat.color.setHex(COLORS.wall);
+
     // Top-left of the drawing buffer holds the POV render; copy it before the main pass clears it.
-    out.getContext('2d')?.drawImage(rd.domElement, 0, 0, dw, dh, 0, 0, dw, dh);
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#0b0b0d';
+    ctx.fillRect(0, 0, dw, dh);
+    ctx.save();
+    if (fisheye) {
+      ctx.beginPath();
+      ctx.arc(dw / 2, dh / 2, dh / 2 - 2, 0, Math.PI * 2);
+      ctx.clip();
+    }
+    ctx.drawImage(rd.domElement, 0, 0, dw, dh, 0, 0, dw, dh);
+    ctx.restore();
+    if (src.kind === 'panoramic') {
+      ctx.fillStyle = 'rgba(255, 181, 71, 0.55)';
+      for (const i of [1, 2]) ctx.fillRect(Math.round((dw * i) / 3) - 1, 0, 2, dh);
+    }
   }
 
   private onPointerLeave = () => {
