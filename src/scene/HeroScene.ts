@@ -13,6 +13,7 @@ import {
   type Vec2,
 } from '../model/site';
 import type { DemoController, Frame } from './demoController';
+import { BUILDING_TOP, buildUpperFloors, type UpperFloors } from './upperFloors';
 
 /** Screen rectangle (CSS px, relative to the canvas) the site should be framed into. */
 export interface FocusRect {
@@ -122,6 +123,10 @@ export class HeroScene {
   private pointer = { x: 0, y: 0, tx: 0, ty: 0 };
   private fits: Fit[] = [];
   private target = new THREE.Vector3(16, 0, 10.75);
+  /** Look-at points: the ground plan from above, the whole building in isometric. */
+  private topTarget = new THREE.Vector3();
+  private isoTarget = new THREE.Vector3();
+  private upper!: UpperFloors;
 
   private gridMat!: THREE.LineBasicMaterial;
   private gridMajorMat!: THREE.LineBasicMaterial;
@@ -408,6 +413,9 @@ export class HeroScene {
     s.add(this.selRing);
 
     for (const spec of CAMERAS) this.rigs.push(this.buildCamera(spec));
+
+    this.upper = buildUpperFloors();
+    s.add(this.upper.group);
   }
 
   private buildCamera(spec: CameraSpec): CamRig {
@@ -597,14 +605,18 @@ export class HeroScene {
 
   /** Fit the site into the focus rects (with and without the document column) for both views. */
   private computeFit() {
-    const box = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(33, H, 21));
-    box.getCenter(this.target);
-    const corners: THREE.Vector3[] = [];
-    for (const x of [box.min.x, box.max.x])
-      for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+    const boxOf = (height: number) => new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(33, height, 21));
+    const topBox = boxOf(H);
+    const isoBox = boxOf(BUILDING_TOP);
+    topBox.getCenter(this.topTarget);
+    isoBox.getCenter(this.isoTarget);
     const tanHalf = Math.tan((this.camera.fov * RAD) / 2);
     const { h } = this.size;
-    const extent = (az: number, el: number) => {
+    const extent = (box: THREE.Box3, az: number, el: number) => {
+      const centre = box.getCenter(new THREE.Vector3());
+      const corners: THREE.Vector3[] = [];
+      for (const x of [box.min.x, box.max.x])
+        for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
       const dir = this.dir(az, el);
       const m = new THREE.Matrix4().lookAt(dir, new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
       const right = new THREE.Vector3().setFromMatrixColumn(m, 0);
@@ -614,7 +626,7 @@ export class HeroScene {
       let minU = Infinity;
       let maxU = -Infinity;
       for (const c of corners) {
-        const d = c.clone().sub(this.target);
+        const d = c.clone().sub(centre);
         minR = Math.min(minR, d.dot(right));
         maxR = Math.max(maxR, d.dot(right));
         minU = Math.min(minU, d.dot(up));
@@ -622,8 +634,8 @@ export class HeroScene {
       }
       return { w: maxR - minR, h: maxU - minU };
     };
-    const topExt = extent(0, 89.4);
-    const isoExt = extent(ISO.az, ISO.el);
+    const topExt = extent(topBox, 0, 89.4);
+    const isoExt = extent(isoBox, ISO.az, ISO.el);
     this.fits = [0, 1].map((doc) => {
       const f = this.focus(doc);
       // Pixels per meter that fits both axes inside the focus rect, then the matching distance.
@@ -698,6 +710,7 @@ export class HeroScene {
     const az = ISO.az * v + f.orbit * 5 * v + this.pointer.x * 2.4 * v;
     const el = 89.4 + (ISO.el - 89.4) * v - this.pointer.y * 1.6 * v;
     const dist = topDist + (isoDist - topDist) * v;
+    this.target.lerpVectors(this.topTarget, this.isoTarget, v);
     const pos = this.dir(az, el).multiplyScalar(dist * (1 - 0.03 * f.orbit * v)).add(this.target);
     this.camera.position.copy(pos);
     this.camera.up.set(0, 1, 0);
@@ -728,6 +741,7 @@ export class HeroScene {
       cap.position.y = H * f.rise + 0.02;
     }
     this.recorder.scale.setScalar(Math.max(0.001, f.recorder));
+    this.upper.update(f.upper, v);
 
     const selected = snap.selected;
     const selectedRig = this.rigs.find((r) => r.spec.id === selected)!;

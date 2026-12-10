@@ -52,6 +52,8 @@ export interface Frame {
   /** 0 = top-down, 1 = isometric. */
   view: number;
   rise: number;
+  /** Presence of floors 2–3 and the roof. */
+  upper: number;
   cams3d: number;
   recorder: number;
   cone: Record<string, number>;
@@ -100,6 +102,7 @@ export function introFrame(t: number): Frame {
     symbols: easeOut(span(t, 2.3, 3.0)) * (1 - span(t, 5.2, 5.9)),
     view: ease(span(t, 3.2, 5.6)),
     rise: ease(span(t, 3.6, 5.6)),
+    upper: easeOut(span(t, 5.0, 6.6)),
     cams3d: easeOut(span(t, 5.1, 6.0)),
     recorder: easeOut(span(t, 4.8, 5.8)),
     cone,
@@ -128,6 +131,7 @@ export function settledFrame(s: DemoState, viewBlend: number): Frame {
     symbols: 0,
     view: viewBlend,
     rise: 1,
+    upper: 1,
     cams3d: 1,
     recorder: 1,
     cone: ones,

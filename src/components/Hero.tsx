@@ -155,7 +155,7 @@ export function Hero() {
         <canvas
           ref={canvasRef}
           className="hero__canvas"
-          aria-label="Illustrative planning demo: a 3D model of a small retail and warehouse site. A blueprint rises into walls, three cameras show their coverage, and cable routes run back to the recorder, ending with the installation package."
+          aria-label="Illustrative planning demo: a 3D model of a three-story building with a retail and warehouse ground floor. A blueprint rises into walls, upper floors stack on top, three cameras show their coverage, and cable routes run back to the recorder, ending with the installation package."
           role="img"
         />
         <div ref={labelsRef} className="hero__labels" aria-hidden="true" />
