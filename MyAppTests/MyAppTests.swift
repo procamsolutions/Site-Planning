@@ -833,15 +833,12 @@ struct SatelliteWallTests {
         #expect(store.pendingWallStart == nil)
     }
 
-    @Test("Picking an editing tool on an unlocked satellite map locks it")
-    func editingToolLocksMap() {
+    @Test("Picking an editing tool leaves the map unlocked; items can still be placed")
+    func editingToolKeepsMapUnlocked() {
         let store = ProjectStore(project: ProjectModel(canvasMode: .map))
         store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
-        #expect(!store.isMapLocked)
-        store.tool = .select
-        #expect(!store.isMapLocked)
         store.tool = .cable
-        #expect(store.isMapLocked && store.canPlaceItems)
+        #expect(!store.isMapLocked && store.canPlaceItems)
     }
 
     @Test("A camera can be wired to a recorder on another floor")
@@ -865,13 +862,31 @@ struct SatelliteWallTests {
         #expect(store.project.camera(id: cameraID)?.assignedRecorderID == recorderID)
     }
 
-    @Test("Walls are not placed while the map is unlocked")
-    func unlockedBlocksPlacement() {
-        let store = lockedMapStore()
-        store.unlockMap()
+    @Test("Walls, cameras and recorders are placed on an unlocked map, anchoring it on first use")
+    func unlockedMapPlacement() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        #expect(store.project.mapOrigin == nil)
+        store.tool = .wall
         store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
         store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
-        #expect(store.project.walls.isEmpty)
+        #expect(!store.isMapLocked)
+        #expect(store.project.walls.count == 1)
+        let origin = try #require(store.project.mapOrigin)
+        #expect(abs(origin.latitude - 40.7) < 1e-9)
+        store.finishWallChain()
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        store.tool = .recorder
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 2))
+        #expect(store.project.cameras.count == 1 && store.project.recorders.count == 1)
+        // Unlocking mid-drawing keeps the chain going.
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 0))
+        store.unlockMap()
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 10))
+        #expect(store.project.walls.count == 2)
     }
 }
 

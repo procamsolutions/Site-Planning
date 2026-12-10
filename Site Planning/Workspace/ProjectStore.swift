@@ -140,11 +140,6 @@ final class ProjectStore {
         didSet {
             if oldValue != tool { previousTool = oldValue }
             cancelInProgressDrawing()
-            // The plan is view-only while the satellite map is unlocked, so picking an editing
-            // tool locks the map at its current view — otherwise its clicks would do nothing.
-            if tool != .select, project.canvasMode == .map, !isMapLocked, mapVisibleRegion != nil {
-                lockMap()
-            }
         }
     }
 
@@ -304,12 +299,18 @@ final class ProjectStore {
         return project.walls.filter { ($0.floorID ?? fallback) != currentFloorID }
     }
 
-    /// Placement needs a stable meter grid: a loaded floor plan, or a locked map.
+    /// Placement needs a meter grid: a loaded floor plan, or a satellite map (locked or not —
+    /// the grid is anchored to the map's geography, so items stay put as the map moves).
     var canPlaceItems: Bool {
         switch project.canvasMode {
         case .floorPlan: floorPlanImage != nil
-        case .map: isMapLocked && project.mapOrigin != nil
+        case .map: project.mapOrigin != nil || mapVisibleRegion != nil
         }
+    }
+
+    /// Anchors the satellite map's meter grid before the first item is placed on it.
+    func anchorMapIfNeeded() {
+        if project.canvasMode == .map, project.mapOrigin == nil { reanchorMapOrigin() }
     }
 
     var referenceLengthMeters: Double? {
@@ -344,10 +345,7 @@ final class ProjectStore {
 
     private var pointerHint: String {
         if pendingPhotoPinID != nil {
-            return canPlaceItems ? "Click the plan where the photo was taken · Esc to cancel" : "Lock the map, then click where the photo was taken"
-        }
-        if project.canvasMode == .map && !isMapLocked && tool != .select {
-            return "Lock the map to place items at scale."
+            return "Click the plan where the photo was taken · Esc to cancel"
         }
         switch tool {
         case .select: return "Click to select · drag to move · drag the handle to rotate"
@@ -434,10 +432,12 @@ final class ProjectStore {
     func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false, joinRadius: Double = 0) {
         if let photoID = pendingPhotoPinID {
             guard canPlaceItems else { return }
+            anchorMapIfNeeded()
             pin(photoID, at: rawPoint)
             return
         }
         guard tool == .select || tool == .reference || canPlaceItems else { return }
+        if tool != .select { anchorMapIfNeeded() }
         let point = snappedDraftPoint(rawPoint, snap: snapAngle, joinRadius: joinRadius)
         switch tool {
         case .select:
@@ -915,7 +915,6 @@ final class ProjectStore {
 
     func unlockMap() {
         isMapLocked = false
-        cancelInProgressDrawing()
     }
 
     /// Moves the meter grid origin to the center of the visible map.

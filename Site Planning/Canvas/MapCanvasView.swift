@@ -42,6 +42,12 @@ struct MapCanvasView: View {
                 isLocked: store.isMapLocked,
                 regionRequest: regionRequest,
                 onCameraSettled: { region in store.mapVisibleRegion = MapRegion(region) },
+                onTap: { point in
+                    // The grid is anchored on first use, then the tap is read against it.
+                    store.anchorMapIfNeeded()
+                    let projection = CanvasProjection.map(mapView: mapHandle.mapView, origin: store.project.mapOrigin)
+                    PlanOverlayView.handleTap(at: point, store: store, projection: projection)
+                },
                 onPointerMove: { point in
                     guard !store.isTouchAiming else { return }
                     // Converted with a fresh projection so it's never one camera change behind.
@@ -51,10 +57,10 @@ struct MapCanvasView: View {
                 }
             )
 
+            // Locked, the plan's background takes every tap and drag. Unlocked, empty space
+            // belongs to the map (so it still pans and zooms) and the map's tap recognizer
+            // places and selects instead; walls, cameras and the rest stay interactive.
             PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: store.isMapLocked)
-                // With the map unlocked the traced plan is view-only: every drag and scroll goes
-                // to the map, so panning or zooming can't move walls, cameras or recorders.
-                .allowsHitTesting(store.isMapLocked)
         }
         .coordinateSpace(CanvasProjection.coordinateSpace)
         #if !os(macOS)
@@ -297,7 +303,7 @@ extension CanvasProjection {
     }
 }
 
-private extension MKMapView {
+extension MKMapView {
     /// Converts between the view's own coordinates and top-down (SwiftUI-style) coordinates;
     /// flipping is its own inverse. UIKit views are always top-down.
     func topDownPoint(_ point: CGPoint) -> CGPoint {
@@ -427,6 +433,8 @@ struct SatelliteMapView {
     var regionRequest: RegionRequest?
     /// Called once the map settles, with its visible region.
     var onCameraSettled: (MKCoordinateRegion) -> Void
+    /// Called for a single tap or click on the map (top-down view point).
+    var onTap: (CGPoint) -> Void
     /// Called as the pointer moves over the map (top-down view point), `nil` when it leaves.
     var onPointerMove: (CGPoint?) -> Void
 
@@ -439,6 +447,12 @@ struct SatelliteMapView {
             coordinator.mapViewDidResize(mapView)
         }
         mapView.delegate = coordinator
+        #if os(macOS)
+        let tap = NSClickGestureRecognizer(target: coordinator, action: #selector(Coordinator.mapTapped(_:)))
+        #else
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.mapTapped(_:)))
+        #endif
+        mapView.addGestureRecognizer(tap)
         mapView.isRotateEnabled = false
         mapView.isPitchEnabled = false
         mapView.showsCompass = false
@@ -475,6 +489,18 @@ struct SatelliteMapView {
         private var pendingRegion: MKCoordinateRegion?
 
         init(handle: Handle) { self.handle = handle }
+
+        #if os(macOS)
+        @objc func mapTapped(_ recognizer: NSClickGestureRecognizer) {
+            guard recognizer.state == .ended, let mapView = recognizer.view as? MKMapView else { return }
+            parent?.onTap(mapView.topDownPoint(recognizer.location(in: mapView)))
+        }
+        #else
+        @objc func mapTapped(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let mapView = recognizer.view as? MKMapView else { return }
+            parent?.onTap(mapView.topDownPoint(recognizer.location(in: mapView)))
+        }
+        #endif
 
         func show(_ region: MKCoordinateRegion, in mapView: MKMapView) {
             guard mapView.bounds.width > 0, mapView.bounds.height > 0 else {

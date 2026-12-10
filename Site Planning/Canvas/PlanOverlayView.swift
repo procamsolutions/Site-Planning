@@ -114,18 +114,27 @@ struct PlanOverlayView: View {
     /// A tap on the canvas background: selects what's under it with the Select tool, otherwise
     /// places or draws with the current tool.
     private func handleBackgroundTap(at location: CGPoint) {
+        Self.handleTap(at: location, store: store, projection: projection)
+    }
+
+    /// Shared by the canvas background and the satellite map's own tap recognizer (which takes
+    /// taps while the map is unlocked, so it can still be dragged and zoomed).
+    static func handleTap(at location: CGPoint, store: ProjectStore, projection: CanvasProjection) {
         // In Pencil mode a finger tap only navigates; the Pencil places.
         if store.tool != .select, PencilSettings.shared.ignoresFingerPlacement { return }
         guard let meters = projection.toMeters(location) else { return }
         // A background tap can win over a wall's or cable's own tap (always on iPad), so with
         // the Select tool find what was tapped here.
-        if store.tool == .select, let item = item(at: meters) {
+        if store.tool == .select,
+           let item = store.item(at: meters,
+                                 deviceRadius: projection.meters(forViewDistance: deviceTapDistance) ?? 0,
+                                 lineRadius: projection.meters(forViewDistance: lineTapDistance) ?? 0) {
             let extending = KeyModifiers.shift || KeyModifiers.command || store.isMultiSelecting
             store.handleItemClick(item, extending: extending)
             return
         }
         // Cameras and doors find walls from a little farther away; ⌥ turns camera snapping off.
-        let snapDistance = store.tool == .camera || store.tool == .door ? Self.cameraWallSnapDistance : Self.wallJoinDistance
+        let snapDistance = store.tool == .camera || store.tool == .door ? cameraWallSnapDistance : wallJoinDistance
         store.handleCanvasClick(
             at: meters,
             snapAngle: KeyModifiers.shift,
