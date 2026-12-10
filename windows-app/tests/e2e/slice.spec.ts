@@ -52,7 +52,9 @@ test('the first workflow, start to finish', async () => {
   await clickPlan(page, 150, 400)
   await page.getByRole('radio', { name: 'Add Camera' }).click()
   // Near the wall, not on it: a click on the wall itself selects the wall, as on the Mac.
-  await clickPlan(page, 400, 112)
+  // Measured in screen pixels, so it holds however small the window draws the plan.
+  const wall = await onPlan(page, 400, 100)
+  await page.mouse.click(wall.x, wall.y + 12)
   await clickPlan(page, 600, 350)
   await expect(page.locator('.status')).toContainText('2 cameras')
 
