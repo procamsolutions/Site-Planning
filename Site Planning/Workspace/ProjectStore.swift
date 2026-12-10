@@ -318,6 +318,8 @@ final class ProjectStore {
             .replacingOccurrences(of: " · hold ⇧ to snap to 45°", with: "")
             .replacingOccurrences(of: " (⇧ 45°)", with: "")
             .replacingOccurrences(of: " (⌥ to place freely)", with: "")
+            .replacingOccurrences(of: "Click to continue", with: "Slide to aim, lift to place")
+            .replacingOccurrences(of: "Click to add bends", with: "Slide to aim, lift to add a bend")
             .replacingOccurrences(of: "Click", with: "Tap")
             .replacingOccurrences(of: "click", with: "tap")
     }

@@ -126,15 +126,19 @@ struct TouchToolBar: View {
         VStack(alignment: .leading, spacing: 8) {
             row { tools }
             row {
-                options
-                if !store.tool.hasOptions && !isDrawing && store.viewMode != .blueprint {
-                    Text(store.statusHint)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                // While drawing: Done / Cancel and how to place the next point. Otherwise the
+                // tool's options, or its hint.
+                if isDrawing {
+                    drawingControls
+                    hint
+                } else if store.tool.hasOptions {
+                    ToolOptions(store: store)
+                        .fixedSize()  // Keeps "Full Wall" etc. on one line.
+                } else if store.viewMode != .blueprint {
+                    hint
                 }
             }
-            .frame(minHeight: 34)
+            .frame(height: 34)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -161,16 +165,20 @@ struct TouchToolBar: View {
         ToolPicker(store: store)
     }
 
-    @ViewBuilder private var options: some View {
-        if store.tool.hasOptions {
-            ToolOptions(store: store)
-        }
-        if isDrawing {
-            Button("Done", systemImage: "checkmark") { finishDrawing() }
-                .buttonStyle(.borderedProminent)
-            Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
-                .buttonStyle(.bordered)
-        }
+    @ViewBuilder private var drawingControls: some View {
+        Button("Done", systemImage: "checkmark") { finishDrawing() }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+        Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
+            .buttonStyle(.bordered)
+            .fixedSize()
+    }
+
+    private var hint: some View {
+        Text(store.statusHint)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
     }
 
     private var isDrawing: Bool {

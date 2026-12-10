@@ -141,9 +141,22 @@ struct PlanOverlayView: View {
 
     #if !os(macOS)
     /// What a one-finger touch on the iPad canvas is doing once it starts moving.
-    private enum TouchDrag: Equatable { case undecided, moving(CanvasSelection), ignored }
+    private enum TouchDrag: Equatable { case undecided, moving(CanvasSelection), aiming, ignored }
+
+    /// Tools that draw a line from the last point, so a touch shows where it will go first.
+    private var toolShowsPreview: Bool {
+        store.tool == .wall || store.tool == .cable || store.tool == .reference
+    }
 
     private func touchDragChanged(_ value: DragGesture.Value) {
+        // Wall, cable and reference-line tools: the preview follows the finger or Pencil while
+        // it's down, and the point is placed where it lifts. (Without hover there's no other
+        // way to see where the next segment goes before placing it.)
+        if toolShowsPreview, !PencilSettings.shared.ignoresFingerPlacement {
+            touchDrag = .aiming
+            store.cursorMeters = projection.toMeters(value.location)
+            return
+        }
         let distance = hypot(value.translation.width, value.translation.height)
         if touchDrag == .undecided {
             guard distance >= 6 else { return }  // Still a tap.
@@ -165,7 +178,7 @@ struct PlanOverlayView: View {
 
     private func touchDragEnded(_ value: DragGesture.Value) {
         defer { touchDrag = .undecided }
-        if touchDrag == .undecided { handleBackgroundTap(at: value.location) }
+        if touchDrag == .undecided || touchDrag == .aiming { handleBackgroundTap(at: value.location) }
     }
     #endif
 
