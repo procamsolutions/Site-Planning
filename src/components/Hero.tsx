@@ -372,21 +372,25 @@ const Inspector = forwardRef<HTMLElement, { visible: boolean; selected: string; 
 const DocPreview = memo(function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
   return (
     <aside className="hero__doc" data-visible={visible} aria-label="Installation package preview">
-      {/* Back to front: 04, 03, 02, then 01 on top, so the sheets read 01 → 04 from the front. */}
+      {/* Sheets listed top to bottom, 01 → 04, each fully visible. */}
       <div className="doc-stack">
-        <div className="doc-sheet" style={{ ['--i' as string]: 0 }}>
+        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 0 }}>
           <span className="doc-sheet__label">
-            Patch Panel Documentation <span>04</span>
+            Site layout <span>01</span>
           </span>
-          <div className="mini-ports" aria-hidden="true">
-            {Array.from({ length: 8 }, (_, i) => (
-              <span key={i} className={i < 3 ? 'is-used' : ''}>
-                {i + 1}
-              </span>
+          <PlanSvg projection="top" pans={defaultPans()} showLabels={false} context={false} paper className="doc-sheet__plan" />
+        </div>
+        <div className="doc-sheet" style={{ ['--i' as string]: 1 }}>
+          <span className="doc-sheet__label">
+            Simulated Camera Views <span>02</span>
+          </span>
+          <div className="mini-views" aria-hidden="true">
+            {CAMERAS.map((c) => (
+              <span key={c.id}>{c.id}</span>
             ))}
           </div>
         </div>
-        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 1 }}>
+        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 2 }}>
           <span className="doc-sheet__label">
             Cable Routing Map <span>03</span>
           </span>
@@ -401,21 +405,17 @@ const DocPreview = memo(function DocPreview({ visible, onOpen }: { visible: bool
             className="doc-sheet__plan"
           />
         </div>
-        <div className="doc-sheet" style={{ ['--i' as string]: 2 }}>
+        <div className="doc-sheet" style={{ ['--i' as string]: 3 }}>
           <span className="doc-sheet__label">
-            Simulated Camera Views <span>02</span>
+            Patch Panel Documentation <span>04</span>
           </span>
-          <div className="mini-views" aria-hidden="true">
-            {CAMERAS.map((c) => (
-              <span key={c.id}>{c.id}</span>
+          <div className="mini-ports" aria-hidden="true">
+            {Array.from({ length: 8 }, (_, i) => (
+              <span key={i} className={i < 3 ? 'is-used' : ''}>
+                {i + 1}
+              </span>
             ))}
           </div>
-        </div>
-        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 3 }}>
-          <span className="doc-sheet__label">
-            Site layout <span>01</span>
-          </span>
-          <PlanSvg projection="top" pans={defaultPans()} showLabels={false} context={false} paper className="doc-sheet__plan" />
         </div>
       </div>
       <div className="hero__doc-foot">

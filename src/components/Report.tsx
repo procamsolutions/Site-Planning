@@ -16,9 +16,9 @@ import { PlanSvg } from './PlanSvg';
 export const REPORT_PAGES = [
   { id: 'cover', title: 'Cover & site overview' },
   { id: 'layout', title: 'Camera layout' },
-  { id: 'equipment', title: 'Equipment schedule' },
-  { id: 'cables', title: 'Cable summary' },
-  { id: 'ports', title: 'Port documentation' },
+  { id: 'equipment', title: 'Equipment Documentation' },
+  { id: 'cables', title: 'Cable Routing Map' },
+  { id: 'ports', title: 'Patch Panel Documentation' },
 ] as const;
 
 export type ReportPageId = (typeof REPORT_PAGES)[number]['id'];
@@ -321,8 +321,7 @@ export function ReportPage({ id }: { id: ReportPageId }) {
             </tbody>
           </table>
           <p className="rp-note">
-            Sample addresses on a private subnet. Credentials are never included in an installation package. Port and switch
-            documentation is shown in its planned report format.
+            Sample addresses on a private subnet. Credentials are never included in an installation package.
           </p>
         </PageFrame>
       );

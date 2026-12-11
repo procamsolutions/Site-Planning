@@ -64,9 +64,8 @@ export function Deliverable() {
             </a>
           </div>
           <p className="fineprint">
-            Sample report with a synthetic site. Today the macOS app exports a PDF site report (layout, recorder schedule,
-            camera &amp; network schedule, cable bill of materials) and a CSV camera schedule. Port documentation is shown in
-            its planned format.
+            Sample report with a synthetic site. The macOS app exports a PDF site report (layout, equipment documentation,
+            cable routing and bill of materials), a CSV camera schedule, and a patch-panel port map as PDF or CSV.
           </p>
         </div>
 

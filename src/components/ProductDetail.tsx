@@ -1,15 +1,4 @@
-import {
-  CAMERAS,
-  RECORDER,
-  cableSchedule,
-  cableTotals,
-  defaultPans,
-  fmt,
-  hfovDegrees,
-  identificationMeters,
-  recognitionMeters,
-} from '../model/site';
-import { PlanSvg } from './PlanSvg';
+import { CAMERAS, RECORDER, cableSchedule, cableTotals, fmt } from '../model/site';
 
 const FEATURES: { title: string; body: string; status: 'current' | 'planned' }[] = [
   {
@@ -30,17 +19,17 @@ const FEATURES: { title: string; body: string; status: 'current' | 'planned' }[]
   {
     title: 'Switch & patch-panel documentation',
     body: 'Port-by-port records for switches and patch panels, linked to the cameras they serve.',
-    status: 'planned',
+    status: 'current',
   },
   {
     title: 'Site photos & annotations',
     body: 'Survey photos pinned to the plan, with notes for mounting points and obstructions.',
-    status: 'planned',
+    status: 'current',
   },
   {
     title: 'Multi-floor organization',
     body: 'Separate levels within one project, each with its own plan, cameras and runs.',
-    status: 'planned',
+    status: 'current',
   },
 ];
 
@@ -53,8 +42,6 @@ function StatusTag({ status }: { status: 'current' | 'planned' }) {
 }
 
 export function ProductDetail() {
-  const pans = defaultPans();
-  const cam = CAMERAS[0];
   const rows = cableSchedule();
   const totals = cableTotals();
 
@@ -74,111 +61,21 @@ export function ProductDetail() {
           </p>
         </header>
 
-        {/* Composition 1: the workspace */}
-        <figure className="app-window reveal">
-          <div className="app-window__chrome">
-            <span className="app-window__lights" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="app-window__title">Harbor Supply Co.camplan</span>
-            <span className="app-window__seg" aria-hidden="true">
-              <b>2D Plan</b>
-              <span>3D Blueprint</span>
-              <span>Split View</span>
-            </span>
-          </div>
-          <div className="app-window__body">
-            <div className="app-side">
-              <p className="app-side__h">Cameras</p>
-              <ul>
-                {CAMERAS.map((c) => (
-                  <li key={c.id} className={c.id === cam.id ? 'is-sel' : ''}>
-                    <span className="app-side__dot" />
-                    {c.name}
-                    <small>{c.area}</small>
-                  </li>
-                ))}
-              </ul>
-              <p className="app-side__h">Recorders</p>
-              <ul>
-                <li>
-                  <span className="app-side__dot app-side__dot--rec" />
-                  {RECORDER.name}
-                  <small>
-                    {CAMERAS.length} of {RECORDER.channels} channels
-                  </small>
-                </li>
-              </ul>
-              <p className="app-side__h">Cable runs</p>
-              <ul>
-                {rows.map((r) => (
-                  <li key={r.id}>
-                    <span className="app-side__dot app-side__dot--cable" />
-                    {r.id}
-                    <small className="num">{fmt.m(r.totalM)}</small>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="app-canvas">
-              <PlanSvg projection="top" pans={pans} selected={cam.id} showZone={false} showDims context />
-            </div>
-            <div className="app-inspector">
-              <p className="app-inspector__h">{cam.name}</p>
-              <dl>
-                <div>
-                  <dt>Preset</dt>
-                  <dd>4mm Turret 4MP</dd>
-                </div>
-                <div>
-                  <dt>Focal length</dt>
-                  <dd className="num">{cam.focalMM} mm</dd>
-                </div>
-                <div>
-                  <dt>Sensor</dt>
-                  <dd className="num">{cam.sensorName}</dd>
-                </div>
-                <div>
-                  <dt>Horizontal FOV</dt>
-                  <dd className="num">{hfovDegrees(cam).toFixed(1)}°</dd>
-                </div>
-                <div>
-                  <dt>Identification</dt>
-                  <dd className="num">{fmt.m(identificationMeters(cam))}</dd>
-                </div>
-                <div>
-                  <dt>Recognition</dt>
-                  <dd className="num">{fmt.m(recognitionMeters(cam))}</dd>
-                </div>
-                <div>
-                  <dt>Mount height</dt>
-                  <dd className="num">{fmt.m(cam.mountHeight)}</dd>
-                </div>
-                <div>
-                  <dt>IP address</dt>
-                  <dd className="num">{cam.ip}</dd>
-                </div>
-                <div>
-                  <dt>Recorder</dt>
-                  <dd>
-                    {RECORDER.name} · ch {cam.channel}
-                  </dd>
-                </div>
-              </dl>
-              <div className="app-inspector__bar">
-                <span>Cable</span>
-                <span className="num">
-                  {fmt.m(rows[0].totalM)} · {fmt.ft(rows[0].totalFt)}
-                </span>
-              </div>
-            </div>
-          </div>
+        {/* Composition 1: the workspace, as a real capture of the macOS app. */}
+        <figure className="app-shot reveal">
+          <img
+            src="/images/app-macos-1400.png"
+            srcSet="/images/app-macos-1400.png 1400w, /images/app-macos-2800.png 2800w"
+            sizes="(min-width: 1240px) 1160px, 100vw"
+            width={1400}
+            height={900}
+            loading="lazy"
+            decoding="async"
+            alt="The Auvren macOS app in its 3D view: the three-story Harbor Supply sample building with cable runs from the NVR-01 recorder to labelled cameras, and the floor, recorder and camera lists in the sidebar."
+          />
           <figcaption className="app-window__caption">
-            <span className="status status--illustrative">Illustrative interface</span>
-            Recreated for this page from the macOS app in development, using the sample site. Not a screenshot of released
-            software.
+            <span className="status status--current">macOS app</span>
+            Screenshot of the macOS app (development build): the sample site in the 3D view.
           </figcaption>
         </figure>
 
@@ -220,8 +117,8 @@ export function ProductDetail() {
               </span>
             </div>
             <figcaption>
-              <span className="status status--planned">Planned · concept</span> Port documentation as we intend to present it.
-              Today the app records each camera&apos;s recorder and channel.
+              <span className="status status--current">In current build</span> Each recorder port documented with its cable
+              run and camera.
             </figcaption>
           </figure>
 

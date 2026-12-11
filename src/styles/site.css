@@ -563,9 +563,9 @@
   position: absolute;
   z-index: 3;
   right: 24px;
-  top: calc(92px + (100% - 216px) / 2);
+  /* Just below the floor selector; the cards shrink on shorter screens so the column fits. */
+  top: 144px;
   width: 252px;
-  transform: translateY(-50%);
   pointer-events: none;
 }
 
@@ -574,19 +574,15 @@
 }
 
 .doc-stack {
-  position: relative;
-  height: calc(var(--peek) * 3 + var(--sheet-h));
-  --peek: 56px;
-  --sheet-h: 168px;
+  display: grid;
+  gap: 8px;
+  --sheet-h: 104px;
 }
 
 .doc-sheet {
-  position: absolute;
-  top: calc(var(--i) * var(--peek));
-  left: calc((3 - var(--i)) * 7px);
-  right: calc(var(--i) * 7px);
+  position: relative;
   height: var(--sheet-h);
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: #f9f8f7;
   color: #312f2b;
@@ -611,8 +607,8 @@
 .doc-sheet__label {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 8px;
-  padding-bottom: 6px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
   border-bottom: 1px solid #e9e7e4;
   font-size: 11px;
   font-weight: 700;
@@ -622,7 +618,17 @@
 
 .doc-sheet__plan {
   width: 100%;
-  height: calc(100% - 28px);
+  height: calc(100% - 25px);
+}
+
+/* Drawings get more height than the view strip and port grid, so they read at a glance. */
+.doc-stack {
+  --row: clamp(84px, calc((100dvh - 262px) / 3.26), 136px);
+  grid-template-rows: var(--row) calc(var(--row) * 0.63) var(--row) calc(var(--row) * 0.63);
+}
+
+.doc-sheet {
+  height: auto;
 }
 
 .mini-table {
@@ -1136,9 +1142,18 @@ input[type='range']:focus-visible::-moz-range-thumb {
 }
 
 .workflow__sticky {
+  /* Hold the visual in the middle of the screen, where each step becomes active, so the
+     picture sits level with the step it illustrates. */
   position: sticky;
-  top: calc(var(--header-h) + 32px);
+  top: var(--header-h);
+  display: flex;
+  align-items: center;
+  height: calc(100vh - var(--header-h));
   align-self: start;
+}
+
+.workflow__sticky > .wf-visual {
+  width: 100%;
 }
 
 .wf-visual {
@@ -1335,6 +1350,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
 
 .workflow__chapters {
   display: grid;
+  /* Room after the last step so it can reach the middle of the screen while the visual is held. */
+  padding-bottom: 19vh;
 }
 
 .chapter {
@@ -1599,6 +1616,23 @@ input[type='range']:focus-visible::-moz-range-thumb {
   background: rgba(255, 106, 43, 0.12);
   color: var(--text);
   font-weight: 600;
+}
+
+.app-shot {
+  margin: 0;
+}
+
+.app-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 40px 60px rgba(0, 0, 0, 0.55));
+}
+
+.app-shot .app-window__caption {
+  margin-top: 14px;
+  padding-inline: 4px;
+  border-top: 0;
 }
 
 .app-window__caption {
@@ -1906,7 +1940,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
 }
 
 .report-scroll {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 24px;
   max-height: calc(100dvh - 160px);
   overflow: auto;
@@ -1915,6 +1950,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
 }
 
 .report-scroll .paper {
+  flex-shrink: 0;
   width: min(100%, 820px);
   margin-inline: auto;
   aspect-ratio: 8.5 / 11;
@@ -2408,8 +2444,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
   }
 
   .doc-stack {
-    --peek: 46px;
-    --sheet-h: 150px;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 120px 120px;
   }
 
   .hero__dock {
@@ -2460,6 +2496,10 @@ input[type='range']:focus-visible::-moz-range-thumb {
 
   .workflow__sticky {
     display: none;
+  }
+
+  .workflow__chapters {
+    padding-bottom: 0;
   }
 
   .chapter {
