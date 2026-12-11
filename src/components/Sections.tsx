@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { annualMonthlyEquivalent, annualSavings, siteConfig, type ReleaseStatus } from '../config';
+import { annualMonthlyEquivalent, annualSavings, siteConfig, twelveMonthly, type ReleaseStatus } from '../config';
 import { defaultPans } from '../model/site';
 import { useInViewOnce, usePrefersReducedMotion } from '../hooks';
 import { Logo } from './Logo';
@@ -74,8 +74,8 @@ export function Pricing() {
           </div>
           <p className="price__detail num">
             {yearly
-              ? `${money(annualMonthlyEquivalent)}/month equivalent, billed at ${money(p.yearly)}/year. Saves ${money(annualSavings)} versus twelve monthly payments (${money(p.monthly * 12)}).`
-              : `Billed monthly at ${money(p.monthly)}. ${money(p.monthly * 12)} over twelve months.`}
+              ? `${money(annualMonthlyEquivalent)}/month equivalent, billed at ${money(p.yearly)}/year. Saves ${money(annualSavings)} versus twelve monthly payments (${money(twelveMonthly)}).`
+              : `Billed monthly at ${money(p.monthly)}. ${money(twelveMonthly)} over twelve months.`}
           </p>
 
           <ul className="price-card__features">

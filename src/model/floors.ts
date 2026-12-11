@@ -26,6 +26,9 @@ export interface FloorCamera {
   pan: number;
   hfov: number;
   range: number;
+  /** Lens and sensor, as shown on the spec cards. */
+  lens: string;
+  resolution: string;
   /** Ceiling route on this floor, starting at the riser above the recorder. */
   route: Vec2[];
 }
@@ -63,9 +66,9 @@ export const UPPER_FLOORS: FloorPlan[] = [
       { name: 'Break room', at: v(21.5, 11) },
     ],
     cameras: [
-      { id: 'CAM-04', kind: 'dome', position: v(0.5, 7.5), pan: 0, hfov: 70, range: 18, route: [RISER, v(7.75, 7.5), v(0.5, 7.5)] },
-      { id: 'CAM-05', kind: 'fisheye', position: v(11, 12.6), pan: 0, hfov: 360, range: 5.5, route: [RISER, v(7.75, 12.6), v(11, 12.6)] },
-      { id: 'CAM-06', kind: 'turret', position: v(25.5, 15.5), pan: -138, hfov: 82, range: 10, route: [RISER, v(7.75, 5.4), v(25.5, 5.4), v(25.5, 15.5)] },
+      { id: 'CAM-04', kind: 'dome', position: v(0.5, 7.5), pan: 0, hfov: 70, range: 18, lens: '2.8 mm', resolution: '4MP', route: [RISER, v(7.75, 7.5), v(0.5, 7.5)] },
+      { id: 'CAM-05', kind: 'fisheye', position: v(11, 12.6), pan: 0, hfov: 360, range: 5.5, lens: '1.4 mm', resolution: '12MP', route: [RISER, v(7.75, 12.6), v(11, 12.6)] },
+      { id: 'CAM-06', kind: 'turret', position: v(25.5, 15.5), pan: -138, hfov: 82, range: 10, lens: '2.8 mm', resolution: '5MP', route: [RISER, v(7.75, 5.4), v(25.5, 5.4), v(25.5, 15.5)] },
     ],
   },
   {
@@ -80,8 +83,8 @@ export const UPPER_FLOORS: FloorPlan[] = [
       { name: 'Records', at: v(22, 12) },
     ],
     cameras: [
-      { id: 'CAM-07', kind: 'ptz', position: v(17.4, 15.4), pan: -146, hfov: 48, range: 17, route: [RISER, v(7.75, 5.6), v(17.4, 5.6), v(17.4, 15.4)] },
-      { id: 'CAM-08', kind: 'panoramic', position: v(12.5, 0.4), pan: 90, hfov: 180, range: 8, route: [RISER, v(7.75, 0.4), v(12.5, 0.4)] },
+      { id: 'CAM-07', kind: 'ptz', position: v(17.4, 15.4), pan: -146, hfov: 48, range: 17, lens: '4.8–120 mm · 25×', resolution: '4MP', route: [RISER, v(7.75, 5.6), v(17.4, 5.6), v(17.4, 15.4)] },
+      { id: 'CAM-08', kind: 'panoramic', position: v(12.5, 0.4), pan: 90, hfov: 180, range: 8, lens: '3 × 2.8 mm', resolution: '3 × 4MP', route: [RISER, v(7.75, 0.4), v(12.5, 0.4)] },
     ],
   },
 ];

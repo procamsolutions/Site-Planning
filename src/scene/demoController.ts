@@ -8,9 +8,9 @@ export const T = {
   coverageEnd: 9.6,
   routeEnd: 11.8,
   /** Floor-by-floor tour: when each floor's highlight begins, then the building closes up. */
-  floors: [11.8, 13.8, 16.0],
-  tourEnd: 18.2,
-  end: 20,
+  floors: [11.8, 14.4, 17.0],
+  tourEnd: 19.6,
+  end: 21.4,
 };
 
 /** Seconds a floor takes to play its cameras and wiring. */
@@ -18,7 +18,7 @@ const FLOOR_RUN = 1.9;
 
 /**
  * Playback rate of the intro. The timeline above is authored at 1×; 1.35 plays the
- * whole intro in about 15 s instead of 20 s without changing its choreography.
+ * whole intro in about 16 s instead of 21 s without changing its choreography.
  */
 export const INTRO_SPEED = 1.35;
 

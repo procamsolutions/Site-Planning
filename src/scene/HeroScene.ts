@@ -15,7 +15,7 @@ import {
 import type { DemoController, Frame } from './demoController';
 import { buildCameraModel } from './cameraModels';
 import { GROUND_KINDS, KIND_LABEL, type CameraKind } from '../model/floors';
-import { BUILDING_TOP, buildUpperFloors, type UpperFloors } from './upperFloors';
+import { BUILDING_TOP, LEVEL_HEIGHT, buildUpperFloors, type UpperFloors } from './upperFloors';
 
 /** Screen rectangle (CSS px, relative to the canvas) the site should be framed into. */
 export interface FocusRect {
@@ -113,6 +113,11 @@ export class HeroScene {
   private focus: (doc: number) => FocusRect;
   private callout: HTMLElement | null;
   private povEl: HTMLElement | null;
+  /** Camera-view cards shown above the building during the intro's floor tour. */
+  private tourEl: HTMLElement | null;
+  private tourLeader!: SVGSVGElement;
+  /** Cards whose view is already drawn ("id@WxH"): each view renders once, not every frame. */
+  private tourDrawn = new Set<string>();
   private povCamera = new THREE.PerspectiveCamera(50, 16 / 9, 0.15, 80);
   /** Extra fill used only for the POV pass, so the interior reads at eye level. */
   private povFill = new THREE.HemisphereLight(0xfff1e4, 0x6b5a4c, 2.2);
@@ -168,6 +173,7 @@ export class HeroScene {
     focus: (doc: number) => FocusRect;
     callout?: HTMLElement | null;
     pov?: HTMLElement | null;
+    tour?: HTMLElement | null;
   }) {
     this.root = opts.root;
     this.labelLayer = opts.labelLayer;
@@ -176,6 +182,7 @@ export class HeroScene {
     this.focus = opts.focus;
     this.callout = opts.callout ?? null;
     this.povEl = opts.pov ?? null;
+    this.tourEl = opts.tour ?? null;
     this.camera.layers.enable(1);
     this.povCamera.layers.set(0);
 
@@ -192,6 +199,10 @@ export class HeroScene {
     this.leader.setAttribute('class', 'scene-leader');
     this.leader.innerHTML = '<path d="" /><circle r="3.5" />';
     this.labelLayer.appendChild(this.leader);
+    this.tourLeader = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.tourLeader.setAttribute('class', 'scene-leader scene-leader--tour');
+    this.tourLeader.innerHTML = '<path d="" /><circle r="3" />'.repeat(3);
+    this.labelLayer.appendChild(this.tourLeader);
     this.build();
     this.resize();
 
@@ -659,6 +670,7 @@ export class HeroScene {
     if (this.visible && !document.hidden && (this.needsRender || this.controller.animating || moving)) {
       this.apply(this.controller.frame());
       this.renderPov();
+      this.renderTour();
       this.renderer.render(this.scene, this.camera);
       this.placeLabels();
       this.needsRender = false;
@@ -985,14 +997,16 @@ export class HeroScene {
    */
   private renderPov() {
     const id = this.controller.snapshot.pov;
-    const el = this.povEl;
-    if (!id || !el) return;
+    if (id && this.povEl) this.renderView(id, this.povEl);
+  }
+
+  /** Draw camera `id`'s simulated view into a canvas inside `el`. Returns false if nothing was drawn. */
+  private renderView(id: string, el: HTMLElement): boolean {
     const src = this.povSource(id);
-    if (!src) return;
-    const pr = el.getBoundingClientRect();
-    const pw = Math.min(Math.floor(pr.width), this.size.w);
-    const ph = Math.min(Math.floor(pr.height), this.size.h);
-    if (pw < 4 || ph < 4) return;
+    if (!src) return false;
+    const pw = Math.min(el.clientWidth, this.size.w);
+    const ph = Math.min(el.clientHeight, this.size.h);
+    if (pw < 4 || ph < 4) return false;
     let out = el.querySelector('canvas');
     if (!out) {
       out = document.createElement('canvas');
@@ -1069,7 +1083,7 @@ export class HeroScene {
 
     // Top-left of the drawing buffer holds the POV render; copy it before the main pass clears it.
     const ctx = out.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return false;
     ctx.fillStyle = '#0b0b0d';
     ctx.fillRect(0, 0, dw, dh);
     ctx.save();
@@ -1084,6 +1098,78 @@ export class HeroScene {
       ctx.fillStyle = 'rgba(255, 181, 71, 0.55)';
       for (const i of [1, 2]) ctx.fillRect(Math.round((dw * i) / 3) - 1, 0, 2, dh);
     }
+    return true;
+  }
+
+  /**
+   * Intro floor tour: place the active floor's camera cards just above that floor, draw each
+   * card's view once, and run a thin leader from every card down to its camera.
+   */
+  private renderTour() {
+    const root = this.tourEl;
+    const svg = this.tourLeader;
+    const group = root?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!root || !group) {
+      svg.style.opacity = '0';
+      if (!root?.firstElementChild) this.tourDrawn.clear();
+      return;
+    }
+    const floor = Number(group.dataset.floor);
+    const { w, h } = this.size;
+    const v = new THREE.Vector3();
+    const b = SITE.building;
+    const topY = floor * LEVEL_HEIGHT + 0.6;
+    let minY = Infinity;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const [x, z] of [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]) {
+      v.set(x, topY, z).project(this.camera);
+      const sx = (v.x * 0.5 + 0.5) * w;
+      minX = Math.min(minX, sx);
+      maxX = Math.max(maxX, sx);
+      minY = Math.min(minY, (-v.y * 0.5 + 0.5) * h);
+    }
+    const gw = group.offsetWidth;
+    const gh = group.offsetHeight;
+    // Stay below the floor selector and caption when they sit at the top of the stage (desktop).
+    // On phones they sit below the scene, so the cards only keep clear of the stage's top edge.
+    const bar = this.root.parentElement?.querySelector('.hero__floors-caption');
+    const barBottom = bar ? bar.getBoundingClientRect().bottom - this.root.getBoundingClientRect().top : -1;
+    const floorTop = barBottom > 0 && barBottom < h * 0.4 ? barBottom + 10 : 8;
+    const left = Math.min(Math.max((minX + maxX) / 2 - gw / 2, 8), w - gw - 8);
+    const top = Math.max(floorTop, minY - gh - 22);
+    root.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`;
+
+    const cards = group.querySelectorAll<HTMLElement>('[data-cam]');
+    const alpha = this.floorFocus[floor - 1] ?? 0;
+    cards.forEach((card, i) => {
+      const id = card.dataset.cam!;
+      const view = card.querySelector<HTMLElement>('.tour-card__view');
+      const key = `${id}@${view?.clientWidth}x${view?.clientHeight}`;
+      if (view && !this.tourDrawn.has(key) && this.renderView(id, view)) this.tourDrawn.add(key);
+
+      const path = svg.children[i * 2] as SVGPathElement | undefined;
+      const dot = svg.children[i * 2 + 1] as SVGCircleElement | undefined;
+      if (!path || !dot) return;
+      const hit =
+        this.rigs.find((r) => r.spec.id === id)?.hit ?? this.upper.cameras.find((c) => c.spec.id === id)?.hit;
+      if (!hit) return;
+      hit.getWorldPosition(v).project(this.camera);
+      const x = (v.x * 0.5 + 0.5) * w;
+      const y = (-v.y * 0.5 + 0.5) * h;
+      const sx = left + card.offsetLeft + card.offsetWidth / 2;
+      const sy = top + card.offsetTop + card.offsetHeight;
+      const ok = y > sy + 16;
+      path.setAttribute('d', ok ? `M${sx.toFixed(1)} ${sy.toFixed(1)} V${((sy + y) / 2).toFixed(1)} L${x.toFixed(1)} ${y.toFixed(1)}` : '');
+      dot.setAttribute('cx', x.toFixed(1));
+      dot.setAttribute('cy', y.toFixed(1));
+      dot.style.opacity = ok ? '1' : '0';
+    });
+    for (let i = cards.length; i < 3; i++) {
+      (svg.children[i * 2] as SVGPathElement).setAttribute('d', '');
+      (svg.children[i * 2 + 1] as SVGCircleElement).style.opacity = '0';
+    }
+    svg.style.opacity = String(alpha);
   }
 
   private onPointerLeave = () => {

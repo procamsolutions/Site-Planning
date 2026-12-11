@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CAMERAS,
   RECORDER,
@@ -11,7 +11,7 @@ import {
   recognitionMeters,
 } from '../model/site';
 import { DemoController, T, floorAt } from '../scene/demoController';
-import { FLOOR_INFO, KIND_LABEL, UPPER_FLOORS, cameraInfo } from '../model/floors';
+import { FLOOR_INFO, GROUND_KINDS, KIND_LABEL, UPPER_FLOORS, cameraInfo } from '../model/floors';
 import type { FocusRect, HeroScene as HeroSceneType } from '../scene/HeroScene';
 import { usePrefersReducedMotion, webglAvailable } from '../hooks';
 import { PlanSvg } from './PlanSvg';
@@ -53,6 +53,7 @@ export function Hero() {
   const sceneRef = useRef<HeroSceneType | null>(null);
   const calloutRef = useRef<HTMLElement>(null);
   const povRef = useRef<HTMLDivElement>(null);
+  const tourRef = useRef<HTMLDivElement>(null);
   const { openReport } = useAccess();
 
   // Reduced motion switched on mid-visit: settle immediately.
@@ -99,6 +100,7 @@ export function Hero() {
               focus,
               callout: calloutRef.current,
               pov: povRef.current,
+              tour: tourRef.current,
             });
             requestAnimationFrame(() => !cancelled && setStatus('ready'));
           } catch {
@@ -130,17 +132,7 @@ export function Hero() {
     <section className={`hero hero--${status} ${state.done ? 'is-settled' : ''}`} id="top" aria-labelledby="hero-title">
       <div className="hero__stage" ref={stageRef}>
         <div className="hero__poster" aria-hidden="true">
-          {status !== 'fallback' && (
-            <PlanSvg
-              projection={reduced ? 'iso' : 'top'}
-              pans={defaultPans()}
-              showCoverage={reduced}
-              showCables={reduced}
-              showLabels={false}
-              selected={reduced ? 'CAM-01' : null}
-              className="hero__poster-svg"
-            />
-          )}
+          {status !== 'fallback' && <Poster reduced={reduced} />}
         </div>
         {status === 'fallback' && (
           <div className="hero__fallback">
@@ -163,6 +155,9 @@ export function Hero() {
           role="img"
         />
         <div ref={labelsRef} className="hero__labels" aria-hidden="true" />
+        <div ref={tourRef} className="hero__tour" aria-hidden="true">
+          {status === 'ready' && !state.done && <FloorTour floor={floor} />}
+        </div>
         <div className="hero__pov" data-open={!!state.pov && status === 'ready'} aria-hidden={!state.pov}>
           <div className="hero__pov-head">
             <span>
@@ -234,9 +229,6 @@ export function Hero() {
             View sample report
           </button>
         </div>
-        <p className="hero__note">
-          <span className="dot" aria-hidden="true" /> Illustrative planning demo · sample site and values
-        </p>
       </div>
 
       <Inspector ref={calloutRef} visible={showInspector} selected={state.selected} pans={displayedPans} />
@@ -247,6 +239,89 @@ export function Hero() {
 }
 
 const DOC_COLUMN = 252;
+
+const Poster = memo(function Poster({ reduced }: { reduced: boolean }) {
+  return (
+    <PlanSvg
+      projection={reduced ? 'iso' : 'top'}
+      pans={defaultPans()}
+      showCoverage={reduced}
+      showCables={reduced}
+      showLabels={false}
+      selected={reduced ? 'CAM-01' : null}
+      className="hero__poster-svg"
+    />
+  );
+});
+
+interface TourCam {
+  id: string;
+  kind: string;
+  lens: string;
+  resolution: string;
+  fov: string;
+  range: string;
+}
+
+/** Spec cards for each floor's cameras, shown during the intro's floor tour. */
+const TOUR: TourCam[][] = [
+  CAMERAS.map((c) => ({
+    id: c.id,
+    kind: KIND_LABEL[GROUND_KINDS[c.id]],
+    lens: `${c.focalMM} mm`,
+    resolution: c.resolutionName,
+    fov: `${hfovDegrees(c).toFixed(0)}°`,
+    range: fmt.m(recognitionMeters(c)),
+  })),
+  ...UPPER_FLOORS.map((plan) =>
+    plan.cameras.map((c) => ({
+      id: c.id,
+      kind: KIND_LABEL[c.kind],
+      lens: c.lens,
+      resolution: c.resolution,
+      fov: `${c.hfov}°`,
+      range: `${c.range.toFixed(1)} m`,
+    })),
+  ),
+];
+
+const FloorTour = memo(function FloorTour({ floor }: { floor: number }) {
+  return (
+    <>
+      {TOUR.map((cams, i) => (
+        <div key={i} className="hero__tour-group" data-floor={i + 1} data-active={floor === i + 1}>
+          {cams.map((c) => (
+            <div key={c.id} className="tour-card" data-cam={c.id}>
+              <div className="tour-card__head">
+                <strong>{c.id}</strong>
+                <span>{c.kind}</span>
+              </div>
+              <div className="tour-card__view" />
+              <dl className="tour-card__specs">
+                <div>
+                  <dt>Lens</dt>
+                  <dd>{c.lens}</dd>
+                </div>
+                <div>
+                  <dt>Sensor</dt>
+                  <dd>{c.resolution}</dd>
+                </div>
+                <div>
+                  <dt>FOV</dt>
+                  <dd>{c.fov}</dd>
+                </div>
+                <div>
+                  <dt>Range</dt>
+                  <dd>{c.range}</dd>
+                </div>
+              </dl>
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+});
 
 const Inspector = forwardRef<HTMLElement, { visible: boolean; selected: string; pans: Record<string, number> }>(
   function Inspector({ visible, selected, pans }, ref) {
@@ -296,7 +371,7 @@ const Inspector = forwardRef<HTMLElement, { visible: boolean; selected: string; 
   );
 });
 
-function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
+const DocPreview = memo(function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
   const totals = cableTotals();
   const rows = cableSchedule();
   return (
@@ -367,4 +442,4 @@ function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void 
       </div>
     </aside>
   );
-}
+});
