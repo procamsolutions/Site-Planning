@@ -73,10 +73,6 @@ export function ProductDetail() {
             decoding="async"
             alt="The Auvren macOS app in its 3D view: the three-story Harbor Supply sample building with cable runs from the NVR-01 recorder to labelled cameras, and the floor, recorder and camera lists in the sidebar."
           />
-          <figcaption className="app-window__caption">
-            <span className="status status--current">macOS app</span>
-            Screenshot of the macOS app (development build): the sample site in the 3D view.
-          </figcaption>
         </figure>
 
         {/* Composition 2: the documentation layer */}

@@ -621,10 +621,9 @@
   height: calc(100% - 25px);
 }
 
-/* Drawings get more height than the view strip and port grid, so they read at a glance. */
+/* Four equal sheets, each fully visible; they shrink a little on shorter screens. */
 .doc-stack {
-  --row: clamp(84px, calc((100dvh - 262px) / 3.26), 136px);
-  grid-template-rows: var(--row) calc(var(--row) * 0.63) var(--row) calc(var(--row) * 0.63);
+  grid-template-rows: repeat(4, clamp(84px, calc((100dvh - 262px) / 4), 110px));
 }
 
 .doc-sheet {
