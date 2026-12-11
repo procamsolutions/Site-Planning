@@ -16,6 +16,15 @@ export const T = {
 /** Seconds a floor takes to play its cameras and wiring. */
 const FLOOR_RUN = 1.9;
 
+/**
+ * Playback rate of the intro. The timeline above is authored at 1×; 1.35 plays the
+ * whole intro in about 15 s instead of 20 s without changing its choreography.
+ */
+export const INTRO_SPEED = 1.35;
+
+/** Settled interactions (view, floor and panel changes) ease this much faster than before. */
+const REACT = 1.45;
+
 /** The floor (1–3) highlighted at intro time `t`, or 0 for none. */
 export function floorAt(t: number): number {
   if (t >= T.tourEnd) return 0;
@@ -240,20 +249,20 @@ export class DemoController {
     this.last = now;
     const s = this.state;
     const target = s.view === 'iso' ? 1 : 0;
-    this.viewBlend += (target - this.viewBlend) * Math.min(1, dt * 5.5);
+    this.viewBlend += (target - this.viewBlend) * Math.min(1, dt * 5.5 * REACT);
     if (Math.abs(target - this.viewBlend) < 0.001) this.viewBlend = target;
     this.floorBlend = this.floorBlend.map((b, i) => {
       const goal = s.floor === i + 1 ? 1 : 0;
-      const next = b + (goal - b) * Math.min(1, dt * 6);
+      const next = b + (goal - b) * Math.min(1, dt * 6 * REACT);
       return Math.abs(goal - next) < 0.002 ? goal : next;
     });
     if (s.done) {
       const dt2 = s.docOpen ? 1 : 0;
-      this.docBlend += (dt2 - this.docBlend) * Math.min(1, dt * 4.5);
+      this.docBlend += (dt2 - this.docBlend) * Math.min(1, dt * 4.5 * REACT);
       if (Math.abs(dt2 - this.docBlend) < 0.001) this.docBlend = dt2;
     }
     if (!s.playing || s.done) return;
-    const t = Math.min(T.end, s.t + dt);
+    const t = Math.min(T.end, s.t + dt * INTRO_SPEED);
     const stage = stageAt(t);
     if (t >= T.end) {
       this.docBlend = 1;
@@ -273,7 +282,7 @@ export class DemoController {
     f.doc = this.docBlend;
     f.floorFocus = this.floorBlend;
     if (this.floorStart >= 0 && s.floor) {
-      const p = (performance.now() - this.floorStart) / (FLOOR_RUN * 1000);
+      const p = (performance.now() - this.floorStart) / ((FLOOR_RUN / INTRO_SPEED) * 1000);
       if (p >= 1) this.floorStart = -1;
       else {
         f.floorRun[s.floor - 1] = p;
@@ -282,7 +291,7 @@ export class DemoController {
       }
     }
     if (this.pulseStart >= 0) {
-      const p = (performance.now() - this.pulseStart) / 1100;
+      const p = (performance.now() - this.pulseStart) / 800;
       if (p >= 1) this.pulseStart = -1;
       else f.pulse = { ...f.pulse, [this.pulseCam]: p };
     }
