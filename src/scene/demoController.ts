@@ -8,22 +8,19 @@ export const T = {
   coverageEnd: 9.6,
   routeEnd: 11.8,
   /** Floor-by-floor tour: when each floor's highlight begins, then the building closes up. */
-  floors: [11.8, 14.4, 17.0],
-  tourEnd: 19.6,
-  end: 21.4,
+  floors: [11.8, 13.8, 16.0],
+  tourEnd: 18.2,
+  end: 20,
 };
 
 /** Seconds a floor takes to play its cameras and wiring. */
 const FLOOR_RUN = 1.9;
 
 /**
- * Playback rate of the intro. The timeline above is authored at 1×; 1.35 plays the
- * whole intro in about 16 s instead of 21 s without changing its choreography.
+ * Overall animation speed. The timeline above is authored at 1×; 1.2 plays the intro in about
+ * 17 s instead of 20 s, and settled transitions (view, floor, panel) ease 20% faster.
  */
-export const INTRO_SPEED = 1.35;
-
-/** Settled interactions (view, floor and panel changes) ease this much faster than before. */
-const REACT = 1.45;
+export const SPEED = 1.2;
 
 /** The floor (1–3) highlighted at intro time `t`, or 0 for none. */
 export function floorAt(t: number): number {
@@ -249,20 +246,20 @@ export class DemoController {
     this.last = now;
     const s = this.state;
     const target = s.view === 'iso' ? 1 : 0;
-    this.viewBlend += (target - this.viewBlend) * Math.min(1, dt * 5.5 * REACT);
+    this.viewBlend += (target - this.viewBlend) * Math.min(1, dt * 5.5 * SPEED);
     if (Math.abs(target - this.viewBlend) < 0.001) this.viewBlend = target;
     this.floorBlend = this.floorBlend.map((b, i) => {
       const goal = s.floor === i + 1 ? 1 : 0;
-      const next = b + (goal - b) * Math.min(1, dt * 6 * REACT);
+      const next = b + (goal - b) * Math.min(1, dt * 6 * SPEED);
       return Math.abs(goal - next) < 0.002 ? goal : next;
     });
     if (s.done) {
       const dt2 = s.docOpen ? 1 : 0;
-      this.docBlend += (dt2 - this.docBlend) * Math.min(1, dt * 4.5 * REACT);
+      this.docBlend += (dt2 - this.docBlend) * Math.min(1, dt * 4.5 * SPEED);
       if (Math.abs(dt2 - this.docBlend) < 0.001) this.docBlend = dt2;
     }
     if (!s.playing || s.done) return;
-    const t = Math.min(T.end, s.t + dt * INTRO_SPEED);
+    const t = Math.min(T.end, s.t + dt * SPEED);
     const stage = stageAt(t);
     if (t >= T.end) {
       this.docBlend = 1;
@@ -282,7 +279,7 @@ export class DemoController {
     f.doc = this.docBlend;
     f.floorFocus = this.floorBlend;
     if (this.floorStart >= 0 && s.floor) {
-      const p = (performance.now() - this.floorStart) / ((FLOOR_RUN / INTRO_SPEED) * 1000);
+      const p = (performance.now() - this.floorStart) / ((FLOOR_RUN / SPEED) * 1000);
       if (p >= 1) this.floorStart = -1;
       else {
         f.floorRun[s.floor - 1] = p;
@@ -291,7 +288,7 @@ export class DemoController {
       }
     }
     if (this.pulseStart >= 0) {
-      const p = (performance.now() - this.pulseStart) / 800;
+      const p = (performance.now() - this.pulseStart) / (1100 / SPEED);
       if (p >= 1) this.pulseStart = -1;
       else f.pulse = { ...f.pulse, [this.pulseCam]: p };
     }
