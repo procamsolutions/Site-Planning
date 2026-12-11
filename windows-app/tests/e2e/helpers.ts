@@ -1,5 +1,6 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -55,11 +56,30 @@ export const answerOpen = (app: ElectronApplication, path: string) =>
 export const answerSave = (app: ElectronApplication, path: string) =>
   app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: file })) as never }, path)
 
-/** Ends the app at once, unsaved work and all, where closing would stop to ask. */
+/** Closes the app, unsaved work and all, where closing would otherwise stop to ask. */
 export async function discardAndClose(app: ElectronApplication): Promise<void> {
-  const gone = app.waitForEvent('close')
-  await app.evaluate(({ app: electronApp }) => { setTimeout(() => electronApp.exit(0), 50) })
-  await gone
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.removeAllListeners('close')
+  })
+  await app.close()
+}
+
+/** Kills the app as a crash or power cut would, and waits until it can be started again. */
+export async function crash(app: ElectronApplication, userData: string): Promise<void> {
+  const child = app.process()
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  // On Windows the helper processes outlive the main one for a moment, still holding its lock.
+  if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'])
+  else child.kill('SIGKILL')
+  await exited
+  await expect.poll(() => {
+    try {
+      rmSync(join(userData, 'lockfile'), { force: true })
+      return true
+    } catch {
+      return false
+    }
+  }).toBe(true)
 }
 
 export const menu = (app: ElectronApplication, id: string) =>

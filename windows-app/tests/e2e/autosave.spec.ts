@@ -2,7 +2,7 @@
 import { test, expect, type ElectronApplication } from '@playwright/test'
 import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { discardAndClose, launch, root, temporary } from './helpers'
+import { crash, discardAndClose, launch, root, temporary } from './helpers'
 
 const fixture = join(root, 'tests/compat/fixtures/apple-full.camplan')
 
@@ -54,9 +54,7 @@ test('unsaved work is offered back after the app is killed', async () => {
   const sidebar = first.page.getByRole('navigation', { name: 'Project' })
   await sidebar.getByRole('radio', { name: 'Satellite' }).click()
   await expect.poll(() => recovery().length, { timeout: 10_000 }).toBe(1)
-  const exited = new Promise((resolve) => first.app.process().once('exit', resolve))
-  first.app.process().kill('SIGKILL')
-  await exited
+  await crash(first.app, userData)
 
   // The question is asked during startup, so its answer has to be in place first.
   const answer = join(temporary(), 'restore.cjs')
