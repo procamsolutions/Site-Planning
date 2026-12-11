@@ -30,7 +30,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - name: End-to-end tests (unpackaged app on Windows)
-        run: npx playwright test
+        run: npx playwright test --reporter=list,github # failures show as public annotations
       - name: Build installer
         run: npx electron-builder --win --x64 --publish never
       - name: Install, check the file association, launch with a project
