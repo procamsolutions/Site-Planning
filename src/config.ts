@@ -29,8 +29,8 @@ export const siteConfig = {
     /** Proposed launch prices: not yet a confirmed commercial offer. */
     status: 'proposed' as 'proposed' | 'confirmed',
     currency: 'USD',
-    monthly: 12,
-    yearly: 99,
+    monthly: 15,
+    yearly: 139,
     planName: 'Individual',
     features: [
       'Camera planning and coverage tools',
@@ -79,5 +79,5 @@ export const siteConfig = {
 
 export type SiteConfig = typeof siteConfig;
 
-export const annualSavings = siteConfig.pricing.monthly * 12 - siteConfig.pricing.yearly; // 45
-export const annualMonthlyEquivalent = siteConfig.pricing.yearly / 12; // 8.25
+export const annualSavings = siteConfig.pricing.monthly * 12 - siteConfig.pricing.yearly; // 41
+export const annualMonthlyEquivalent = siteConfig.pricing.yearly / 12; // 11.58

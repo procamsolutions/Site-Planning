@@ -54,7 +54,7 @@ All business settings are in **`src/config.ts`**: pricing and its status, platfo
 - The intro has no skip, pause or replay controls. A click during the intro doesn't skip it. After it settles, clicking a camera opens its POV panel at 1440, and the keyboard camera buttons open it at 390.
 - Reduced motion: shows the settled static plan.
 - Report dialog: opens, focus moves inside, Escape closes it, focus returns to the trigger. The PDF is served as `application/pdf`: 5 US Letter pages, each marked "Sample report".
-- Pricing: $99/yr ⇄ $12/mo, also with arrow keys. The yearly note shows $8.25/mo equivalent and $45 saved.
+- Pricing: $139/yr ⇄ $15/mo, also with arrow keys. The yearly note shows $11.58/mo equivalent and $41 saved.
 - Access form: submitting shows "Not sent… preview mode"; nothing is sent.
 - Mobile menu: opens, then closes with Escape. The first Tab goes to the skip link.
 
@@ -64,7 +64,7 @@ Fixed during QA: below 1180px the hero stage had collapsed to zero width, which 
 
 1. **Contact email**: `contact.email` in `src/config.ts` (currently none is shown).
 2. **Form endpoint**: `accessForm.endpoint`. Until it is set, the form stays in preview mode.
-3. **Pricing**: confirm $12/mo and $99/yr, then change `pricing.status` from `'proposed'`. No checkout or payment processing is built.
+3. **Pricing**: confirm $15/mo and $139/yr, then change `pricing.status` from `'proposed'`. No checkout or payment processing is built.
 4. **Platform status**: macOS and Windows are both "In development · not yet released". The app repo is macOS-only today, so confirm the Windows plan.
 5. **Licensing and terms**: no privacy policy, terms or license text exists yet.
 6. **Real app screenshots**: the product section uses an illustrative window. Swap in real captures when the UI is final.
