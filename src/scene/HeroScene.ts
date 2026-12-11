@@ -690,8 +690,8 @@ export class HeroScene {
       p.y = p.ty;
       return false;
     }
-    p.x += dx * 0.072;
-    p.y += dy * 0.072;
+    p.x += dx * 0.063;
+    p.y += dy * 0.063;
     return true;
   }
 

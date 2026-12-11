@@ -9,9 +9,9 @@
      behind the header would be recomputed each time. */
   background: linear-gradient(180deg, rgba(18, 16, 13, 0.6), rgba(18, 16, 13, 0.18));
   transition:
-    background-color 250ms var(--ease-out),
-    border-color 250ms var(--ease-out),
-    backdrop-filter 250ms var(--ease-out);
+    background-color 290ms var(--ease-out),
+    border-color 290ms var(--ease-out),
+    backdrop-filter 290ms var(--ease-out);
 }
 
 .site-header.is-solid {
@@ -101,7 +101,7 @@
   height: 1.8px;
   border-radius: 2px;
   background: currentColor;
-  transition: transform 200ms var(--ease-out), top 200ms var(--ease-out);
+  transition: transform 230ms var(--ease-out), top 230ms var(--ease-out);
 }
 
 .menu-toggle__bars span:first-child {
@@ -173,7 +173,7 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .mobile-menu li {
-      animation: menu-in 300ms var(--ease-out) both;
+      animation: menu-in 340ms var(--ease-out) both;
       animation-delay: inherit;
     }
   }
@@ -214,7 +214,7 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  transition: opacity 580ms var(--ease-out);
+  transition: opacity 670ms var(--ease-out);
 }
 
 .hero--ready .hero__canvas {
@@ -230,7 +230,7 @@
   right: 28px;
   display: grid;
   place-items: center;
-  transition: opacity 500ms var(--ease-out);
+  transition: opacity 570ms var(--ease-out);
 }
 
 .hero__poster {
@@ -410,23 +410,23 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .hero__content > * {
-    animation: hero-in 750ms var(--ease-out) both;
+    animation: hero-in 860ms var(--ease-out) both;
   }
 
   .hero__content > :nth-child(2) {
-    animation-delay: 70ms;
+    animation-delay: 80ms;
   }
 
   .hero__content > :nth-child(3) {
-    animation-delay: 130ms;
+    animation-delay: 150ms;
   }
 
   .hero__content > :nth-child(4) {
-    animation-delay: 190ms;
+    animation-delay: 220ms;
   }
 
   .hero__content > :nth-child(5) {
-    animation-delay: 250ms;
+    animation-delay: 290ms;
   }
 }
 
@@ -472,7 +472,7 @@
   padding: 13px 15px 12px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 350ms var(--ease-out);
+  transition: opacity 400ms var(--ease-out);
 }
 
 .hero__inspector[data-visible='true'] {
@@ -598,9 +598,9 @@
   opacity: 0;
   transform: translate(34px, 18px) rotate(3deg) scale(0.94);
   transition:
-    opacity 500ms var(--ease-out),
-    transform 580ms var(--ease-out);
-  transition-delay: calc(var(--i) * 100ms);
+    opacity 570ms var(--ease-out),
+    transform 670ms var(--ease-out);
+  transition-delay: calc(var(--i) * 110ms);
 }
 
 .hero__doc[data-visible='true'] .doc-sheet {
@@ -648,6 +648,27 @@
   color: #312f2b;
 }
 
+.mini-views {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.mini-views span {
+  display: flex;
+  align-items: flex-end;
+  aspect-ratio: 16 / 10;
+  padding: 3px 4px;
+  border-radius: 3px;
+  background:
+    linear-gradient(180deg, transparent 55%, rgba(255, 181, 71, 0.18) 56%, transparent 100%),
+    linear-gradient(180deg, #3a3d45, #17181c);
+  color: #f2efe9;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 .mini-ports {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -683,7 +704,7 @@
   backdrop-filter: blur(10px);
   font-size: 13px;
   opacity: 0;
-  transition: opacity 420ms var(--ease-out) 420ms;
+  transition: opacity 480ms var(--ease-out) 480ms;
 }
 
 .hero__doc-foot > span {
@@ -744,7 +765,7 @@
   align-items: center;
   gap: 7px;
   color: var(--text-3);
-  transition: color 250ms var(--ease-out);
+  transition: color 290ms var(--ease-out);
 }
 
 .stages li::before {
@@ -754,8 +775,8 @@
   border-radius: 50%;
   border: 1.5px solid currentColor;
   transition:
-    background-color 250ms,
-    box-shadow 250ms;
+    background-color 290ms,
+    box-shadow 290ms;
 }
 
 .stages li[data-state='active'] {
@@ -851,7 +872,7 @@
 
 .scene-label--room small,
 .scene-label--room.is-small {
-  transition: opacity 330ms var(--ease-out);
+  transition: opacity 380ms var(--ease-out);
 }
 
 .demo-controls {
@@ -865,8 +886,8 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   transition:
-    opacity 420ms var(--ease-out),
-    border-color 420ms var(--ease-out);
+    opacity 480ms var(--ease-out),
+    border-color 480ms var(--ease-out);
 }
 
 .demo-controls[data-active='false'] {
@@ -1148,9 +1169,9 @@ input[type='range']:focus-visible::-moz-range-thumb {
 .wf-plan .plan-cone,
 .wf-plan .plan-cable {
   transition:
-    fill-opacity 500ms var(--ease-out),
-    stroke-opacity 500ms var(--ease-out),
-    stroke-dashoffset 1000ms var(--ease-in-out);
+    fill-opacity 570ms var(--ease-out),
+    stroke-opacity 570ms var(--ease-out),
+    stroke-dashoffset 1140ms var(--ease-in-out);
 }
 
 .wf-plan--1 .plan-cone {
@@ -1194,8 +1215,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
   opacity: 0;
   transform: translateY(10px);
   transition:
-    opacity 400ms var(--ease-out),
-    transform 400ms var(--ease-out);
+    opacity 460ms var(--ease-out),
+    transform 460ms var(--ease-out);
 }
 
 .wf-visual[data-step='0'] .wf-card--coverage,
@@ -1261,9 +1282,9 @@ input[type='range']:focus-visible::-moz-range-thumb {
   opacity: 0;
   transform: translateX(16px);
   transition:
-    opacity 400ms var(--ease-out),
-    transform 400ms var(--ease-out);
-  transition-delay: calc(var(--i) * 80ms);
+    opacity 460ms var(--ease-out),
+    transform 460ms var(--ease-out);
+  transition-delay: calc(var(--i) * 90ms);
 }
 
 .wf-visual[data-step='2'] .wf-doc {
@@ -1336,7 +1357,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
   width: 2px;
   background: linear-gradient(180deg, var(--blue), var(--cyan));
   transform: scaleY(0);
-  transition: transform 420ms var(--ease-out);
+  transition: transform 480ms var(--ease-out);
 }
 
 .chapter[data-active='true']::before {
@@ -1344,7 +1365,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
 }
 
 .chapter > :not(.chapter__visual-mobile) {
-  transition: opacity 330ms var(--ease-out);
+  transition: opacity 380ms var(--ease-out);
 }
 
 .chapter[data-active='false'] > :not(.chapter__visual-mobile) {
@@ -1833,9 +1854,9 @@ input[type='range']:focus-visible::-moz-range-thumb {
   inset: 0;
   transform-origin: 50% 100%;
   transition:
-    transform 580ms var(--ease-out),
-    opacity 420ms var(--ease-out),
-    filter 420ms var(--ease-out);
+    transform 670ms var(--ease-out),
+    opacity 480ms var(--ease-out),
+    filter 480ms var(--ease-out);
   transform: translate(calc(var(--o) * 5.5%), calc(var(--o) * -2.4%)) rotate(calc(var(--o) * 2.2deg)) scale(calc(1 - var(--o) * 0.035));
   z-index: calc(10 - var(--o));
   filter: brightness(calc(1 - var(--o) * 0.12));
@@ -1857,7 +1878,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
 }
 
 .deliverable__viewer[data-settled='true'] .paper {
-  transition-delay: calc(var(--enter) * 80ms);
+  transition-delay: calc(var(--enter) * 90ms);
 }
 
 .deliverable__viewer[data-settled='true'] .paper.is-idle {
@@ -2017,7 +2038,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
   width: calc(50% - 3px);
   border-radius: 999px;
   background: var(--blue);
-  transition: transform 180ms var(--ease-out);
+  transition: transform 210ms var(--ease-out);
 }
 
 .billing-switch__thumb[data-pos='yearly'] {
@@ -2196,7 +2217,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
 
 @media (prefers-reduced-motion: no-preference) {
   .final__motif .plan-cable {
-    transition: stroke-dashoffset 1830ms var(--ease-in-out) 250ms;
+    transition: stroke-dashoffset 2100ms var(--ease-in-out) 290ms;
   }
 
   .final__motif[data-seen='false'] .plan-cable {
@@ -2204,7 +2225,7 @@ input[type='range']:focus-visible::-moz-range-thumb {
   }
 
   .final__motif {
-    transition: opacity 1000ms var(--ease-out);
+    transition: opacity 1140ms var(--ease-out);
   }
 
   .final__motif[data-seen='false'] {
@@ -2587,8 +2608,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
   transform: translateY(-6px);
   pointer-events: none;
   transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out);
+    opacity 250ms var(--ease-out),
+    transform 250ms var(--ease-out);
 }
 
 .hero__pov[data-open='true'] {
@@ -2810,8 +2831,8 @@ input[type='range']:focus-visible::-moz-range-thumb {
   opacity: 0;
   transform: translateY(8px);
   transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out);
+    opacity 250ms var(--ease-out),
+    transform 250ms var(--ease-out);
 }
 
 .hero__tour-group[data-active='true'] {

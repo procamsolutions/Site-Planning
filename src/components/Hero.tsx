@@ -2,8 +2,6 @@ import { forwardRef, memo, useCallback, useEffect, useMemo, useRef, useState, us
 import {
   CAMERAS,
   RECORDER,
-  cableSchedule,
-  cableTotals,
   defaultPans,
   entryZoneCoverage,
   fmt,
@@ -213,7 +211,7 @@ export function Hero() {
       )}
 
       <div className="hero__content container">
-        <p className="eyebrow hero__eyebrow">CCTV planning &amp; installation documentation</p>
+        <p className="eyebrow hero__eyebrow">CCTV planning, minus the guesswork</p>
         <h1 id="hero-title" className="hero__title">
           <span className="line">See the install.</span>
           <span className="line line--accent">Before it starts.</span>
@@ -372,56 +370,44 @@ const Inspector = forwardRef<HTMLElement, { visible: boolean; selected: string; 
 });
 
 const DocPreview = memo(function DocPreview({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
-  const totals = cableTotals();
-  const rows = cableSchedule();
   return (
     <aside className="hero__doc" data-visible={visible} aria-label="Installation package preview">
+      {/* Back to front: 04, 03, 02, then 01 on top, so the sheets read 01 → 04 from the front. */}
       <div className="doc-stack">
         <div className="doc-sheet" style={{ ['--i' as string]: 0 }}>
           <span className="doc-sheet__label">
-            Camera schedule <span>02</span>
-          </span>
-          <table className="mini-table">
-            <tbody>
-              {CAMERAS.map((c) => (
-                <tr key={c.id}>
-                  <td>{c.name}</td>
-                  <td>{c.focalMM} mm</td>
-                  <td>ch {c.channel}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="doc-sheet" style={{ ['--i' as string]: 1 }}>
-          <span className="doc-sheet__label">
-            Cable summary <span>03</span>
-          </span>
-          <table className="mini-table">
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.id}</td>
-                  <td>{r.to}</td>
-                  <td>{fmt.ft(r.totalFt)}</td>
-                </tr>
-              ))}
-              <tr className="is-total">
-                <td colSpan={2}>Total Cat6</td>
-                <td>{fmt.ft(totals.feet)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div className="doc-sheet" style={{ ['--i' as string]: 2 }}>
-          <span className="doc-sheet__label">
-            Port documentation <span>04</span>
+            Patch Panel Documentation <span>04</span>
           </span>
           <div className="mini-ports" aria-hidden="true">
             {Array.from({ length: 8 }, (_, i) => (
               <span key={i} className={i < 3 ? 'is-used' : ''}>
                 {i + 1}
               </span>
+            ))}
+          </div>
+        </div>
+        <div className="doc-sheet doc-sheet--layout" style={{ ['--i' as string]: 1 }}>
+          <span className="doc-sheet__label">
+            Cable Routing Map <span>03</span>
+          </span>
+          <PlanSvg
+            projection="top"
+            pans={defaultPans()}
+            showLabels={false}
+            showCoverage={false}
+            showCables
+            context={false}
+            paper
+            className="doc-sheet__plan"
+          />
+        </div>
+        <div className="doc-sheet" style={{ ['--i' as string]: 2 }}>
+          <span className="doc-sheet__label">
+            Simulated Camera Views <span>02</span>
+          </span>
+          <div className="mini-views" aria-hidden="true">
+            {CAMERAS.map((c) => (
+              <span key={c.id}>{c.id}</span>
             ))}
           </div>
         </div>

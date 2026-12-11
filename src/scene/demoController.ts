@@ -17,10 +17,10 @@ export const T = {
 const FLOOR_RUN = 1.9;
 
 /**
- * Overall animation speed. The timeline above is authored at 1×; 1.2 plays the intro in about
- * 17 s instead of 20 s, and settled transitions (view, floor, panel) ease 20% faster.
+ * Overall animation speed. The timeline above is authored at 1×; 1.05 plays the intro in about
+ * 19 s instead of 20 s, and settled transitions (view, floor, panel) ease 5% faster.
  */
-export const SPEED = 1.2;
+export const SPEED = 1.05;
 
 /** The floor (1–3) highlighted at intro time `t`, or 0 for none. */
 export function floorAt(t: number): number {
