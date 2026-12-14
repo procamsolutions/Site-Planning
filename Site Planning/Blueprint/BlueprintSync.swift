@@ -6,6 +6,7 @@ import MapKit
 private struct BlueprintInput: Equatable {
     var cameras: [CameraNode]
     var recorders: [RecorderNode]
+    var devices: [OfficeDevice]
     var cableRuns: [CableRun]
     var walls: [WallSegment]
     var doors: [Door]
@@ -32,6 +33,7 @@ struct BlueprintSync: ViewModifier {
         let input = BlueprintInput(
             cameras: store.project.cameras,
             recorders: store.project.recorders,
+            devices: store.project.devices,
             cableRuns: store.project.cableRuns,
             walls: store.project.walls,
             doors: store.project.doors,

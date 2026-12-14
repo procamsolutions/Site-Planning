@@ -46,8 +46,8 @@ struct RecorderInspector: View {
             }
 
             Section("Placement") {
-                NumberField(title: "X", value: $recorder.position.x.asDouble, unit: "m")
-                NumberField(title: "Y", value: $recorder.position.y.asDouble, unit: "m")
+                LengthField(title: "X", meters: $recorder.position.x.asDouble)
+                LengthField(title: "Y", meters: $recorder.position.y.asDouble)
                 VStack(alignment: .leading, spacing: 2) {
                     LabeledContent("Rotation") {
                         HStack(spacing: 6) {
@@ -111,7 +111,7 @@ struct RecorderInspector: View {
                         store.selection = .camera(camera.id)
                     } label: {
                         LabeledContent {
-                            Text(cableMeters > 0 ? LengthFormatting.metersAndFeet(cableMeters) : "Not wired")
+                            Text(cableMeters > 0 ? LengthFormatting.length(cableMeters) : "Not wired")
                                 .monospacedDigit()
                                 .foregroundStyle(cableMeters > 0 ? Color.secondary : Color.orange)
                         } label: {
@@ -127,9 +127,42 @@ struct RecorderInspector: View {
                 }
                 let totalCable = store.project.cableRuns(forRecorder: recorder.id).reduce(0) { $0 + $1.totalLengthMeters }
                 LabeledContent("Total Cable") {
-                    Text(LengthFormatting.metersAndFeet(totalCable))
+                    Text(LengthFormatting.length(totalCable))
                         .monospacedDigit()
                         .fontWeight(.semibold)
+                }
+            }
+
+            Section("Connected Office Devices") {
+                let wiredDevices = store.project.devices(wiredTo: recorder.id)
+                if wiredDevices.isEmpty {
+                    Text("No office devices wired").foregroundStyle(.secondary)
+                }
+                ForEach(wiredDevices) { device in
+                    let cableMeters = store.project.cableRuns(forDevice: device.id)
+                        .filter { $0.recorderID == recorder.id }
+                        .reduce(0) { $0 + $1.totalLengthMeters }
+                    Button {
+                        store.selection = .device(device.id)
+                    } label: {
+                        LabeledContent {
+                            Text(LengthFormatting.length(cableMeters))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(device.name)
+                                    Text(device.kindTitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: device.kind.systemImage)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 

@@ -34,6 +34,8 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 
     var cameras: [CameraNode] = []
     var recorders: [RecorderNode] = []
+    /// Printers, IP phones, access points and other networked office equipment.
+    var devices: [OfficeDevice] = []
     var cableRuns: [CableRun] = []
     var walls: [WallSegment] = []
     /// Building levels; there is always at least one.
@@ -62,6 +64,7 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         func scaled(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * factor, y: point.y * factor) }
         for index in cameras.indices { cameras[index].position = scaled(cameras[index].position) }
         for index in recorders.indices { recorders[index].position = scaled(recorders[index].position) }
+        for index in devices.indices { devices[index].position = scaled(devices[index].position) }
         for index in walls.indices {
             walls[index].start = scaled(walls[index].start)
             walls[index].end = scaled(walls[index].end)
@@ -117,6 +120,7 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         for index in walls.indices where walls[index].floorID == nil { walls[index].floorID = fallback }
         for index in cameras.indices where cameras[index].floorID == nil { cameras[index].floorID = fallback }
         for index in recorders.indices where recorders[index].floorID == nil { recorders[index].floorID = fallback }
+        for index in devices.indices where devices[index].floorID == nil { devices[index].floorID = fallback }
         for index in cableRuns.indices where cableRuns[index].floorID == nil { cableRuns[index].floorID = fallback }
         for index in photos.indices where photos[index].position != nil && photos[index].floorID == nil {
             photos[index].floorID = fallback
@@ -131,6 +135,7 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         copy.walls = walls.filter { isOnFloor($0.floorID) }
         copy.cameras = cameras.filter { isOnFloor($0.floorID) }
         copy.recorders = recorders.filter { isOnFloor($0.floorID) }
+        copy.devices = devices.filter { isOnFloor($0.floorID) }
         copy.cableRuns = cableRuns.filter { isOnFloor($0.floorID) }
         copy.photos = photos.filter { $0.position != nil && isOnFloor($0.floorID) }
         let wallIDs = Set(copy.walls.map(\.id))
@@ -146,6 +151,12 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 
     func camera(id: UUID?) -> CameraNode? { id.flatMap { id in cameras.first { $0.id == id } } }
     func recorder(id: UUID?) -> RecorderNode? { id.flatMap { id in recorders.first { $0.id == id } } }
+    func device(id: UUID?) -> OfficeDevice? { id.flatMap { id in devices.first { $0.id == id } } }
+
+    /// Name of what's at a cable's far end: its camera or office device, if either is attached.
+    func endDeviceName(of run: CableRun) -> String? {
+        camera(id: run.cameraID)?.name ?? device(id: run.deviceID)?.name
+    }
 
     func activeCameraCount(for recorder: RecorderNode) -> Int {
         recorder.activeCameraCount(in: cameras)
@@ -163,6 +174,16 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         cableRuns.filter { $0.cameraID == cameraID }
     }
 
+    func cableRuns(forDevice deviceID: UUID) -> [CableRun] {
+        cableRuns.filter { $0.deviceID == deviceID }
+    }
+
+    /// Office devices wired to a recorder's rack.
+    func devices(wiredTo recorderID: UUID) -> [OfficeDevice] {
+        let ids = Set(cableRuns.filter { $0.recorderID == recorderID }.compactMap(\.deviceID))
+        return devices.filter { ids.contains($0.id) }
+    }
+
     func cableRuns(forRecorder recorderID: UUID) -> [CableRun] {
         cableRuns.filter { $0.recorderID == recorderID }
     }
@@ -175,13 +196,13 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 
     // MARK: Cable maintenance
 
-    /// Keeps each cable's first/last waypoint attached to its recorder/camera after nodes move.
-    /// Open (unattached) ends stay where they were drawn.
+    /// Keeps each cable's first/last waypoint attached to its recorder and camera (or office
+    /// device) after nodes move. Open (unattached) ends stay where they were drawn.
     mutating func snapCableEndpoints() {
         for index in cableRuns.indices {
             let run = cableRuns[index]
             let start = recorder(id: run.recorderID)?.position
-            let end = camera(id: run.cameraID)?.position
+            let end = camera(id: run.cameraID)?.position ?? device(id: run.deviceID)?.position
             guard start != nil || end != nil else { continue }
             var points = run.waypoints
             if points.count < 2 {
@@ -210,6 +231,7 @@ extension ProjectModel {
             floorPlanRotationDegrees: try c.decode(.floorPlanRotationDegrees, default: 0),
             cameras: try c.decode(.cameras, default: []),
             recorders: try c.decode(.recorders, default: []),
+            devices: try c.decode(.devices, default: []),
             cableRuns: try c.decode(.cableRuns, default: []),
             walls: try c.decode(.walls, default: []),
             floors: try c.decode(.floors, default: [.ground()]),

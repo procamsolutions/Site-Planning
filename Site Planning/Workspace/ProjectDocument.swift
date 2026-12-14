@@ -134,6 +134,7 @@ extension ProjectModel {
         switch selection {
         case .camera(let id): cameras.contains { $0.id == id }
         case .recorder(let id): recorders.contains { $0.id == id }
+        case .device(let id): devices.contains { $0.id == id }
         case .cable(let id): cableRuns.contains { $0.id == id }
         case .wall(let id): walls.contains { $0.id == id }
         case .photo(let id): photos.contains { $0.id == id }

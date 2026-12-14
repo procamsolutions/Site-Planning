@@ -746,6 +746,31 @@ struct DoorTests {
         #expect(reopened.doors[0].heightMeters == 2.4)
     }
 
+    @Test("The door height slider changes the 3D door on full walls, low fences and doorways", arguments: [WallKind.fullWall, .lowFence, .doorway])
+    func doorHeightOnEveryWallKind(kind: WallKind) throws {
+        let (store, wall) = try storeWithWall()
+        store.project.walls[0].kind = kind
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        let doorID = try #require(store.project.doors.first?.id)
+        let door = try #require(store.binding(for: doorID, in: \.doors))
+
+        /// Top of the door leaves in 3D after setting the height like the inspector slider does.
+        func leafTop(at height: Double) throws -> Double {
+            door.wrappedValue.heightMeters = height
+            let controller = BlueprintSceneController()
+            controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+            let node = try #require(controller.scene.rootNode.childNode(withName: "door:\(doorID.uuidString)", recursively: true))
+            return node.childNodes.compactMap { child -> Double? in
+                guard let box = child.geometry as? SCNBox else { return nil }
+                return Double(child.simdWorldPosition.y) + Double(box.height) / 2
+            }.max() ?? 0
+        }
+        let low = try leafTop(at: 1.8), high = try leafTop(at: 2.4)
+        #expect(abs(low - 1.78) < 0.01 && abs(high - 2.38) < 0.01, "\(kind): \(low) → \(high)")
+        #expect(wall.heightMeters >= 2.4)
+    }
+
     @Test("Doorway walls drawn with Draw Wall don't block coverage and draw a floor threshold in 3D")
     func doorwayWallKind() throws {
         let (store, _) = try storeWithWall()
@@ -2058,5 +2083,261 @@ struct DeviceLoginTests {
 
         let legacy = try JSONDecoder().decode(CameraNode.self, from: Data(#"{"name":"Old","position":[0,0]}"#.utf8))
         #expect(legacy.logins.isEmpty)
+    }
+}
+
+@Suite("Office devices")
+@MainActor
+struct OfficeDeviceTests {
+    /// A PNG of the given pixel size.
+    private func pngData(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+
+    private func store() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Add Office Device places the chosen kind, numbered per kind, on the current floor")
+    func placement() throws {
+        let store = store()
+        store.tool = .device
+        store.newDeviceKind = .ipPhone
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 3))
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 3))
+        store.newDeviceKind = .printer
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 3))
+
+        #expect(store.project.devices.map(\.name) == ["IP Phone 1", "IP Phone 2", "Printer 1"])
+        #expect(store.project.devices.allSatisfy { $0.floorID == store.currentFloorID })
+        #expect(store.project.devices[0].mountingHeightMeters == OfficeDeviceKind.ipPhone.defaultMountingHeightMeters)
+        let printer = try #require(store.project.devices.last)
+        #expect(store.selection == .device(printer.id))
+
+        // Select-tool taps find devices, and they can be dragged.
+        #expect(store.item(at: CGPoint(x: 6.1, y: 3), deviceRadius: 0.5, lineRadius: 0.1) == .device(printer.id))
+        store.move(.device(printer.id), to: CGPoint(x: 8, y: 8))
+        #expect(store.project.device(id: printer.id)?.position == CGPoint(x: 8, y: 8))
+    }
+
+    @Test("Route Cable wires a recorder to a device in either direction, one home run per device")
+    func cabling() throws {
+        let store = store()
+        store.addRecorder(at: CGPoint(x: 0, y: 0))
+        store.newDeviceKind = .accessPoint
+        store.addDevice(at: CGPoint(x: 10, y: 0))
+        let recorderID = try #require(store.project.recorders.first?.id)
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.tool = .cable
+
+        // Recorder → device.
+        store.handleItemClick(.recorder(recorderID))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 2))
+        store.handleItemClick(.device(deviceID))
+        let run = try #require(store.project.cableRuns.last)
+        #expect(run.recorderID == recorderID && run.deviceID == deviceID && run.cameraID == nil)
+        #expect(run.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 2), CGPoint(x: 10, y: 0)])
+        #expect(run.verticalRunMeters == OfficeDeviceKind.accessPoint.defaultMountingHeightMeters)
+        #expect(store.project.endDeviceName(of: run) == "Access Point 1")
+
+        // Device → recorder replaces the old run and is stored recorder-first.
+        store.handleItemClick(.device(deviceID))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: -2))
+        store.handleItemClick(.recorder(recorderID))
+        #expect(store.project.cableRuns.count == 1)
+        let rerouted = try #require(store.project.cableRuns.first)
+        #expect(rerouted.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: -2), CGPoint(x: 10, y: 0)])
+        #expect(store.project.devices(wiredTo: recorderID).map(\.id) == [deviceID])
+        // Devices don't use recorder channels.
+        #expect(store.project.activeCameraCount(for: try #require(store.project.recorders.first)) == 0)
+
+        // Moving the device drags the cable's end with it.
+        store.move(.device(deviceID), to: CGPoint(x: 12, y: 1))
+        #expect(store.project.cableRuns.first?.waypoints.last == CGPoint(x: 12, y: 1))
+    }
+
+    @Test("Deleting a device removes its cable and unlinks its photos and rack ports")
+    func deletion() throws {
+        let store = store()
+        store.addRecorder(at: .zero)
+        store.addDevice(at: CGPoint(x: 5, y: 0))
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.project.cableRuns = [CableRun(recorderID: store.project.recorders[0].id, deviceID: deviceID,
+                                            waypoints: [.zero, CGPoint(x: 5, y: 0)])]
+        var panel = RackDevice(kind: .patchPanel, name: "Panel", portCount: 2)
+        panel.ports[0].deviceID = deviceID
+        panel.ports[0].connection = "Printer"
+        store.project.recorders[0].rackDevices = [panel]
+        store.addPhotos([try pngData(width: 40, height: 30)], linkedTo: .device(deviceID))
+
+        store.selection = .device(deviceID)
+        store.deleteSelection()
+        #expect(store.project.devices.isEmpty)
+        #expect(store.project.cableRuns.isEmpty)
+        #expect(store.project.photos.count == 1 && store.project.photos[0].subject == nil)
+        let port = store.project.recorders[0].rackDevices[0].ports[0]
+        #expect(port.deviceID == nil && port.connection == "Printer")
+    }
+
+    @Test("Deleting a floor removes its devices and their cables")
+    func floorDeletion() throws {
+        let store = store()
+        store.addRecorder(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        let upstairs = try #require(store.currentFloorID)
+        store.addDevice(at: CGPoint(x: 3, y: 3))
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.project.cableRuns = [CableRun(recorderID: recorderID, deviceID: deviceID, waypoints: [.zero, CGPoint(x: 3, y: 3)],
+                                            floorID: store.project.defaultFloorID)]
+        store.deleteFloor(upstairs)
+        #expect(store.project.devices.isEmpty)
+        #expect(store.project.cableRuns.isEmpty)
+        #expect(store.project.recorders.count == 1)
+    }
+
+    @Test("Devices save with the project; older files open with none")
+    func persistence() throws {
+        var project = ProjectModel()
+        var device = OfficeDevice(name: "Time Clock", kind: .other, position: CGPoint(x: 1, y: 2))
+        device.customKindName = "Time Clock"
+        device.ipAddress = "10.0.0.5"
+        device.logins = [DeviceLogin(role: "Admin", username: "admin", password: "pw")]
+        project.devices = [device]
+        project.cableRuns = [CableRun(deviceID: device.id, waypoints: [.zero, device.position])]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.devices == [device])
+        #expect(reopened.devices[0].kindTitle == "Time Clock")
+        #expect(reopened.cableRuns[0].deviceID == device.id)
+
+        let legacy = try JSONDecoder().decode(ProjectModel.self, from: Data(#"{"name":"Old"}"#.utf8))
+        #expect(legacy.devices.isEmpty)
+        let minimal = try JSONDecoder().decode(OfficeDevice.self, from: Data(#"{"kind":"ipPhone","position":[1,1]}"#.utf8))
+        #expect(minimal.name == "IP Phone" && minimal.mountingHeightMeters == OfficeDeviceKind.ipPhone.defaultMountingHeightMeters)
+    }
+
+    @Test("Schedules list devices with their wiring; the port map links devices by name")
+    func exports() throws {
+        var project = ProjectModel()
+        let recorder = RecorderNode(name: "Main NVR", position: .zero)
+        var printer = OfficeDevice(name: "Front Printer", kind: .printer, position: CGPoint(x: 10, y: 0))
+        printer.ipAddress = "192.168.1.20"
+        printer.jackLabel = "D-1"
+        let phone = OfficeDevice(name: "Desk Phone", kind: .ipPhone, position: CGPoint(x: 0, y: 10))
+        project.recorders = [recorder]
+        project.devices = [phone, printer]
+        project.cableRuns = [CableRun(recorderID: recorder.id, deviceID: printer.id, waypoints: [.zero, printer.position], slackPercentage: 0)]
+
+        let schedule = InstallationSchedule(project: project)
+        // Sorted by type order: printers before phones.
+        #expect(schedule.devices.map(\.name) == ["Front Printer", "Desk Phone"])
+        #expect(schedule.devices[0].recorderName == "Main NVR" && schedule.devices[0].cableMeters == 10)
+        #expect(schedule.cables.first?.to == "Front Printer")
+        let csv = schedule.deviceCSV()
+        #expect(csv.contains("Printer,Front Printer,,,192.168.1.20,,,,D-1,Main NVR,Cat6,33,"))
+        #expect(SiteReport.pages(for: schedule).contains { if case .devices = $0 { true } else { false } })
+        #expect(!SiteReport.pages(for: InstallationSchedule(project: ProjectModel())).contains { if case .devices = $0 { true } else { false } })
+
+        var panel = RackDevice(kind: .patchPanel, name: "Panel", portCount: 1)
+        panel.ports[0].deviceID = printer.id
+        let portCSV = PortMapDocument.csv(for: [panel], cameras: [], officeDevices: project.devices)
+        let imported = try PortMapDocument.devices(fromCSV: portCSV, cameras: [], officeDevices: project.devices)
+        #expect(imported[0].ports[0].deviceID == printer.id)
+    }
+}
+
+@Suite("Display units", .serialized)
+@MainActor
+struct DisplayUnitTests {
+    /// Runs `body` with `system` selected, then restores the user's choice.
+    private func with(_ system: UnitSystem, _ body: () throws -> Void) rethrows {
+        let saved = UnitSettings.shared.system
+        UnitSettings.shared.system = system
+        defer { UnitSettings.shared.system = saved }
+        try body()
+    }
+
+    @Test("Feet show lengths in ft and small sizes in inches; values are stored in meters")
+    func feet() {
+        with(.feet) {
+            #expect(LengthFormatting.length(3.048) == "10.0 ft")
+            #expect(LengthFormatting.small(0.0254) == "1 in")
+            #expect(LengthFormatting.symbol == "ft")
+            #expect(abs(LengthFormatting.fromDisplay(10) - 3.048) < 1e-9)
+            #expect(abs(LengthFormatting.toDisplay(LengthFormatting.fromDisplay(12.5)) - 12.5) < 1e-9)
+        }
+    }
+
+    @Test("Meters show and read values unchanged")
+    func meters() {
+        with(.meters) {
+            #expect(LengthFormatting.length(3.048) == "3.0 m")
+            #expect(LengthFormatting.small(0.03) == "0.03 m")
+            #expect(LengthFormatting.fromDisplay(10) == 10)
+        }
+    }
+
+    @Test("The camera schedule CSV lists mount height and ID distance in feet")
+    func csvInFeet() {
+        var project = ProjectModel()
+        project.cameras = [CameraNode(name: "Lobby", position: .zero, mountingHeightMeters: 3.048)]
+        let csv = InstallationSchedule(project: project).cameraCSV()
+        #expect(csv.contains("Mount Height (ft)") && csv.contains("Max ID Distance (ft)"))
+        #expect(csv.contains(",10.0,"))
+    }
+}
+
+@Suite("Office device 3D models")
+struct OfficeDeviceModelTests {
+    /// A wall along y = 0; devices are placed on its +y side.
+    private let walls = [WallSegment(start: CGPoint(x: -5, y: 0), end: CGPoint(x: 5, y: 0))]
+
+    @Test("Every device type builds its own model", arguments: OfficeDeviceKind.allCases)
+    func everyKindBuilds(kind: OfficeDeviceKind) {
+        let device = OfficeDevice(name: kind.shortName, kind: kind, position: CGPoint(x: 0, y: 0.5))
+        let built = OfficeDeviceModel.build(device, walls: walls, selected: false)
+        var parts = 0
+        built.node.enumerateHierarchy { node, _ in if node.geometry != nil { parts += 1 } }
+        #expect(parts > 3, "a real model, not a single box")
+        #expect(built.labelAnchor.y > Float(device.mountingHeightMeters))
+    }
+
+    @Test("Wall devices hang on the wall face and face into the room")
+    func wallDevicesHangOnWall() {
+        for kind in [OfficeDeviceKind.accessControl, .intercom, .display, .networkSwitch] {
+            let device = OfficeDevice(name: "D", kind: kind, position: CGPoint(x: 1, y: 0.6))
+            let built = OfficeDeviceModel.build(device, walls: walls, selected: false)
+            #expect(built.isOnWall)
+            let rig = built.node.childNodes[0]
+            #expect(abs(rig.simdPosition.z - Float(WallSegment.defaultThicknessMeters / 2)) < 0.001)
+            #expect(abs(rig.simdPosition.x - 1) < 0.001)
+            // Local front (+z) points along plan +y, away from the wall.
+            #expect(simd_distance(rig.simdOrientation.act(SIMD3(0, 0, 1)), SIMD3(0, 0, 1)) < 0.001)
+        }
+    }
+
+    @Test("Wall devices far from any wall stand on their own")
+    func wallDevicesWithoutWall() {
+        let device = OfficeDevice(name: "TV", kind: .display, position: CGPoint(x: 0, y: 4))
+        #expect(!OfficeDeviceModel.build(device, walls: walls, selected: false).isOnWall)
+    }
+
+    @Test("Access points and high speakers go on the ceiling")
+    func ceilingMounts() {
+        #expect(OfficeDeviceModel.mount(for: OfficeDevice(name: "AP", kind: .accessPoint, position: .zero)) == .ceiling)
+        var speaker = OfficeDevice(name: "S", kind: .speaker, position: .zero)
+        #expect(OfficeDeviceModel.mount(for: speaker) == .ceiling)
+        speaker.mountingHeightMeters = 1.5
+        #expect(OfficeDeviceModel.mount(for: speaker) == .wall)
     }
 }

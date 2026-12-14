@@ -29,6 +29,8 @@ enum BlueprintPalette {
     static let cameraBody = PlatformColor(hex: 0xE9EFF6)
     static let pole = PlatformColor(hex: 0x8FA3B8)
     static let rack = PlatformColor(hex: 0x1A2533)
+    /// Office devices (printers, phones, access points…).
+    static let officeDevice = PlatformColor(hex: 0x3FC8B8)
     static let selection = PlatformColor(hex: 0xFFC94A)
     static let doorLeaf = PlatformColor(hex: 0x9CB9DA)
     static let garageDoor = PlatformColor(hex: 0x7F95B0)
@@ -237,7 +239,8 @@ final class BlueprintSceneController {
         if options.showWiring {
             let ceiling = floor.walls.map(\.heightMeters).max().map { max($0 - 0.2, 2.2) } ?? BlueprintGeometry.defaultCeilingHeight
             for run in floor.cableRuns {
-                let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters ?? ceiling
+                let cameraHeight = project.camera(id: run.cameraID)?.mountingHeightMeters
+                    ?? project.device(id: run.deviceID)?.mountingHeightMeters ?? ceiling
                 let rackHeight = project.recorders.first { $0.id == run.recorderID }?.rackHeightMeters ?? BlueprintGeometry.rackHeight
                 parent.addChildNode(cableNode(run, cameraHeight: cameraHeight, rackHeight: rackHeight, ceiling: ceiling, elevated: options.elevatedCableRouting))
             }
@@ -252,6 +255,9 @@ final class BlueprintSceneController {
         for camera in floor.cameras {
             parent.addChildNode(cameraNode(camera, walls: floor.walls, selected: isCurrent && selection == .camera(camera.id), showLabel: showLabels))
         }
+        for device in floor.devices {
+            parent.addChildNode(officeDeviceNode(device, walls: floor.walls, selected: isCurrent && selection == .device(device.id), showLabel: showLabels))
+        }
     }
 
     /// Resolves a hit-tested node to the plan item it belongs to.
@@ -263,6 +269,7 @@ final class BlueprintSceneController {
                 switch name[..<separator] {
                 case "camera": return .camera(id)
                 case "recorder": return .recorder(id)
+                case "device": return .device(id)
                 case "wall": return .wall(id)
                 case "cable": return .cable(id)
                 case "door": return .door(id)
@@ -419,7 +426,9 @@ final class BlueprintSceneController {
             for piece in wall.pieces(cutBy: doors) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
             for door in doors {
                 guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
-                let doorHeight = min(door.effectiveHeightMeters, height)
+                // The door's own height (its inspector slider), up to the wall's set height. A low
+                // fence is drawn shorter than that, so a gate in it can stand taller than the fence.
+                let doorHeight = min(door.effectiveHeightMeters, wall.heightMeters)
                 if height > doorHeight + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: doorHeight, top: height) }
                 node.addChildNode(doorNode(door, geometry: geometry, height: doorHeight))
             }
@@ -442,6 +451,11 @@ final class BlueprintSceneController {
                 stripNode.eulerAngles.y = SCNFloat(angle)
                 node.addChildNode(stripNode)
                 offset += dash + gap
+            }
+            // Doors placed on a doorway still stand in it, at their own height.
+            for door in doors {
+                guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
+                node.addChildNode(doorNode(door, geometry: geometry, height: min(door.effectiveHeightMeters, wall.heightMeters)))
             }
         }
         return node
@@ -796,6 +810,19 @@ final class BlueprintSceneController {
                 "\(activeCount)/\(recorder.totalChannels) Ch · \(recorder.storageCapacityTB.formatted()) TB",
             ]
             node.addChildNode(labelNode(lines: lines, at: SIMD3(0, Float(height + 0.7), 0)))
+        }
+        return node
+    }
+
+    /// An office device: a small box at its mount height on a thin stand, with a label.
+    private func officeDeviceNode(_ device: OfficeDevice, walls: [WallSegment], selected: Bool, showLabel: Bool) -> SCNNode {
+        // Each kind gets its own model (printer, phone, wall TV, ceiling access point…).
+        let model = OfficeDeviceModel.build(device, walls: walls, selected: selected)
+        let node = model.node
+        node.name = "device:\(device.id.uuidString)"
+        if showLabel {
+            let lines = [device.name, device.kindTitle, device.ipAddress.isEmpty ? "No IP" : device.ipAddress]
+            node.addChildNode(labelNode(lines: lines, at: model.labelAnchor))
         }
         return node
     }

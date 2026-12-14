@@ -73,14 +73,14 @@ struct RackEquipmentSection: View {
     }
 
     private func exportCSV() {
-        let csv = PortMapDocument.csv(for: recorder.rackDevices, cameras: store.project.cameras)
+        let csv = PortMapDocument.csv(for: recorder.rackDevices, cameras: store.project.cameras, officeDevices: store.project.devices)
         save(Data(csv.utf8), type: .commaSeparatedText)
     }
 
     private func exportPDF() {
         let pdf = PortMapDocument.pdf(
             for: recorder.rackDevices, recorderName: recorder.name.isEmpty ? "Recorder" : recorder.name,
-            projectName: store.project.name, cameras: store.project.cameras
+            projectName: store.project.name, cameras: store.project.cameras, officeDevices: store.project.devices
         )
         save(pdf, type: .pdf)
     }
@@ -94,7 +94,7 @@ struct RackEquipmentSection: View {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
-            let imported = try PortMapDocument.devices(fromFileAt: url, cameras: store.project.cameras)
+            let imported = try PortMapDocument.devices(fromFileAt: url, cameras: store.project.cameras, officeDevices: store.project.devices)
             recorder.rackDevices = PortMapDocument.merge(imported, into: recorder.rackDevices)
             let count = imported.count
             message = ("Imported \(count) \(count == 1 ? "device" : "devices") from \(url.lastPathComponent)", false)
@@ -232,21 +232,21 @@ private struct PatchPanelPortRow: View {
     private var switches: [RackDevice] { rack.filter { $0.kind == .networkSwitch } }
 
     var body: some View {
-        let camera = port.cameraID.flatMap(store.project.camera(id:))
+        let linked = linkedDetails
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 PortNumber(number: number)
                 switchMenu
                 Spacer(minLength: 0)
-                cameraMenu(camera)
+                linkMenu(linked)
             }
             Group {
-                TextField("Device", text: $port.connection, prompt: Text(camera?.name ?? "e.g. Lobby Dome"))
-                TextField("IP Address", text: $port.deviceAddress, prompt: Text(camera?.ipAddress.nilIfEmpty ?? "e.g. 192.168.1.20"))
+                TextField("Device", text: $port.connection, prompt: Text(linked?.name ?? "e.g. Lobby Dome"))
+                TextField("IP Address", text: $port.deviceAddress, prompt: Text(linked?.ipAddress.nilIfEmpty ?? "e.g. 192.168.1.20"))
                     .autocorrectionDisabled()
-                TextField("MAC Address", text: $port.macAddress, prompt: Text(camera?.macAddress.nilIfEmpty ?? "e.g. 00:11:22:33:44:55"))
+                TextField("MAC Address", text: $port.macAddress, prompt: Text(linked?.macAddress.nilIfEmpty ?? "e.g. 00:11:22:33:44:55"))
                     .autocorrectionDisabled()
-                TextField("Location", text: $port.location, prompt: Text(camera?.coverageAreaLabel.nilIfEmpty ?? "e.g. Warehouse, NE corner"))
+                TextField("Location", text: $port.location, prompt: Text(linked?.location.nilIfEmpty ?? "e.g. Warehouse, NE corner"))
             }
             .padding(.leading, 30)
         }
@@ -289,26 +289,60 @@ private struct PatchPanelPortRow: View {
         return title
     }
 
-    /// Links a project camera; fills in its name, address, MAC and area where those are blank.
-    private func cameraMenu(_ camera: CameraNode?) -> some View {
+    /// The details of the camera or office device this port is linked to, if any.
+    private var linkedDetails: (name: String, ipAddress: String, macAddress: String, location: String, systemImage: String)? {
+        if let camera = port.cameraID.flatMap(store.project.camera(id:)) {
+            return (camera.name, camera.ipAddress, camera.macAddress, camera.coverageAreaLabel, "video.fill")
+        }
+        if let device = port.deviceID.flatMap(store.project.device(id:)) {
+            return (device.name, device.ipAddress, device.macAddress, device.locationLabel, device.kind.systemImage)
+        }
+        return nil
+    }
+
+    /// Links a project camera or office device; fills in its name, address, MAC and location
+    /// where those are blank. A port links to one of them at a time.
+    private func linkMenu(_ linked: (name: String, ipAddress: String, macAddress: String, location: String, systemImage: String)?) -> some View {
         Menu {
-            Button("No Camera") { port.cameraID = nil }
-            if !store.project.cameras.isEmpty { Divider() }
-            ForEach(store.project.cameras) { camera in
-                Button(camera.name) {
-                    port.cameraID = camera.id
-                    if port.connection.isEmpty { port.connection = camera.name }
-                    if port.deviceAddress.isEmpty { port.deviceAddress = camera.ipAddress }
-                    if port.macAddress.isEmpty { port.macAddress = camera.macAddress }
-                    if port.location.isEmpty { port.location = camera.coverageAreaLabel }
+            Button("Not Linked") {
+                port.cameraID = nil
+                port.deviceID = nil
+            }
+            if !store.project.cameras.isEmpty {
+                Section("Cameras") {
+                    ForEach(store.project.cameras) { camera in
+                        Button(camera.name) {
+                            port.cameraID = camera.id
+                            port.deviceID = nil
+                            fillBlanks(name: camera.name, ipAddress: camera.ipAddress, macAddress: camera.macAddress, location: camera.coverageAreaLabel)
+                        }
+                    }
+                }
+            }
+            if !store.project.devices.isEmpty {
+                Section("Office Devices") {
+                    ForEach(store.project.devices) { device in
+                        Button(device.name) {
+                            port.deviceID = device.id
+                            port.cameraID = nil
+                            fillBlanks(name: device.name, ipAddress: device.ipAddress, macAddress: device.macAddress, location: device.locationLabel)
+                        }
+                    }
                 }
             }
         } label: {
-            Image(systemName: camera == nil ? "video" : "video.fill")
+            Image(systemName: linked?.systemImage ?? "link")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(camera.map { "Linked to \($0.name)" } ?? "Link this port to a camera and fill in its details")
+        .help(linked.map { "Linked to \($0.name)" } ?? "Link this port to a camera or office device and fill in its details")
+    }
+
+    private func fillBlanks(name: String, ipAddress: String, macAddress: String, location: String) {
+        if port.connection.isEmpty { port.connection = name }
+        if port.deviceAddress.isEmpty { port.deviceAddress = ipAddress }
+        if port.macAddress.isEmpty { port.macAddress = macAddress }
+        if port.location.isEmpty { port.location = location }
     }
 }
 

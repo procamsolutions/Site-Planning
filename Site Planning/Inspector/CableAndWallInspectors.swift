@@ -8,7 +8,11 @@ struct CableInspector: View {
         Form {
             Section("Route") {
                 LabeledContent("From", value: endName(store.project.recorder(id: cable.recorderID)?.name, id: cable.recorderID, missing: "Missing recorder"))
-                LabeledContent("To", value: endName(store.project.camera(id: cable.cameraID)?.name, id: cable.cameraID, missing: "Missing camera"))
+                if cable.deviceID != nil {
+                    LabeledContent("To", value: endName(store.project.device(id: cable.deviceID)?.name, id: cable.deviceID, missing: "Missing device"))
+                } else {
+                    LabeledContent("To", value: endName(store.project.camera(id: cable.cameraID)?.name, id: cable.cameraID, missing: "Missing camera"))
+                }
                 Picker("Cable Type", selection: $cable.cableType) {
                     ForEach(CableType.allCases, id: \.self) { type in
                         Label(type.rawValue, systemImage: "circle.fill")
@@ -30,11 +34,11 @@ struct CableInspector: View {
             }
 
             Section("Length") {
-                NumberField(title: "Vertical Run", value: $cable.verticalRunMeters, unit: "m")
+                LengthField(title: "Vertical Run", meters: $cable.verticalRunMeters)
                 NumberField(title: "Service Slack", value: $cable.slackPercentage, unit: "%", fractionDigits: 0...1)
-                LabeledContent("Routed", value: "\(cable.routedLengthMeters.formatted(.number.precision(.fractionLength(1)))) m")
+                LabeledContent("Routed", value: LengthFormatting.length(cable.routedLengthMeters))
                 LabeledContent("Total") {
-                    Text("\(cable.totalLengthMeters.formatted(.number.precision(.fractionLength(1)))) m · \(cable.totalLengthFeet.formatted(.number.precision(.fractionLength(0)))) ft")
+                    Text(LengthFormatting.length(cable.totalLengthMeters))
                         .fontWeight(.semibold)
                 }
             }
@@ -73,15 +77,15 @@ struct WallInspector: View {
             }
 
             Section("Endpoints") {
-                NumberField(title: "Start X", value: $wall.start.x.asDouble, unit: "m")
-                NumberField(title: "Start Y", value: $wall.start.y.asDouble, unit: "m")
-                NumberField(title: "End X", value: $wall.end.x.asDouble, unit: "m")
-                NumberField(title: "End Y", value: $wall.end.y.asDouble, unit: "m")
-                LabeledContent("Length", value: "\(wall.lengthMeters.formatted(.number.precision(.fractionLength(2)))) m")
+                LengthField(title: "Start X", meters: $wall.start.x.asDouble)
+                LengthField(title: "Start Y", meters: $wall.start.y.asDouble)
+                LengthField(title: "End X", meters: $wall.end.x.asDouble)
+                LengthField(title: "End Y", meters: $wall.end.y.asDouble)
+                LabeledContent("Length", value: LengthFormatting.length(wall.lengthMeters, fractionDigits: 2))
             }
 
             Section {
-                SliderRow(title: "Thickness", value: $wall.thicknessMeters, range: ProjectStore.wallThicknessRange, step: 0.01)
+                SliderRow(title: "Thickness", value: $wall.thicknessMeters, range: ProjectStore.wallThicknessRange, step: 0.01, isSmall: true)
                 SliderRow(title: "Height", value: $wall.heightMeters, range: 0.5...10, step: 0.05)
             } header: {
                 Text("Dimensions")
@@ -209,16 +213,19 @@ struct DoorInspector: View {
 }
 
 /// A labeled slider with its value in meters, for live adjustments.
+/// A labeled slider for a length stored in meters; the label shows it in the chosen units.
 struct SliderRow: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double = 0.01
+    /// Small sizes (wall thickness) read in inches when showing feet.
+    var isSmall = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             LabeledContent(title) {
-                Text("\(value, format: .number.precision(.fractionLength(2))) m")
+                Text(isSmall ? LengthFormatting.small(value) : LengthFormatting.length(value, fractionDigits: 2))
                     .monospacedDigit()
             }
             Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { value = $0 }), in: range, step: step)
@@ -251,11 +258,11 @@ struct MultiWallInspector: View {
         Form {
             Section("Selection") {
                 LabeledContent("Walls", value: "\(walls.count)")
-                LabeledContent("Total Length", value: "\(totalLength.formatted(.number.precision(.fractionLength(2)))) m")
+                LabeledContent("Total Length", value: LengthFormatting.length(totalLength, fractionDigits: 2))
             }
 
             Section {
-                SliderRow(title: "Thickness", value: dimension(\.thicknessMeters), range: ProjectStore.wallThicknessRange, step: 0.01)
+                SliderRow(title: "Thickness", value: dimension(\.thicknessMeters), range: ProjectStore.wallThicknessRange, step: 0.01, isSmall: true)
                 SliderRow(title: "Height", value: dimension(\.heightMeters), range: 0.5...10, step: 0.05)
             } header: {
                 Text("Dimensions")

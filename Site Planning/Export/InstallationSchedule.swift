@@ -46,6 +46,22 @@ nonisolated struct InstallationSchedule: Sendable {
         }
     }
 
+    struct DeviceRow: Hashable, Sendable {
+        var type: String
+        var name: String
+        var location: String
+        var floor: String
+        var ipAddress: String
+        var macAddress: String
+        var serialNumber: String
+        var modelNumber: String
+        var jack: String
+        var recorderName: String?
+        var cableType: CableType?
+        var cableMeters: Double?
+        var notes: String
+    }
+
     struct CableRow: Hashable, Sendable {
         var number: Int
         var from: String
@@ -70,6 +86,7 @@ nonisolated struct InstallationSchedule: Sendable {
 
     var recorders: [RecorderRow]
     var cameras: [CameraRow]
+    var devices: [DeviceRow]
     var cables: [CableRow]
     var cableTotals: [CableTotal]
 
@@ -114,11 +131,31 @@ nonisolated struct InstallationSchedule: Sendable {
             )
         }
 
+        // Office devices grouped by type (in picker order), then by name.
+        let kindOrder = Dictionary(uniqueKeysWithValues: OfficeDeviceKind.allCases.enumerated().map { ($1, $0) })
+        let sortedDevices = project.devices.sorted { a, b in
+            if a.kind != b.kind { return kindOrder[a.kind, default: 0] < kindOrder[b.kind, default: 0] }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        let showsFloors = project.floors.count > 1
+        devices = sortedDevices.map { device in
+            let run = project.cableRuns(forDevice: device.id).first
+            return DeviceRow(
+                type: device.kindTitle, name: device.name, location: device.locationLabel,
+                floor: showsFloors ? project.floor(id: device.floorID ?? project.defaultFloorID)?.name ?? "" : "",
+                ipAddress: device.ipAddress, macAddress: device.macAddress,
+                serialNumber: device.serialNumber, modelNumber: device.modelNumber, jack: device.jackLabel,
+                recorderName: run.flatMap { project.recorder(id: $0.recorderID)?.name },
+                cableType: run?.cableType, cableMeters: run?.totalLengthMeters,
+                notes: device.notes
+            )
+        }
+
         cables = project.cableRuns.enumerated().map { index, run in
             CableRow(
                 number: index + 1,
                 from: project.recorder(id: run.recorderID)?.name ?? "—",
-                to: project.camera(id: run.cameraID)?.name ?? "—",
+                to: project.endDeviceName(of: run) ?? "—",
                 type: run.cableType, routedMeters: run.routedLengthMeters,
                 slackPercent: run.slackPercentage, totalMeters: run.totalLengthMeters
             )
@@ -135,8 +172,8 @@ nonisolated struct InstallationSchedule: Sendable {
 
     static let cameraCSVHeader = [
         "Recorder", "Channel", "Camera Name", "Coverage Area", "IP Address", "MAC Address",
-        "Serial Number", "Model Number", "Lens", "Sensor", "Resolution", "Mount Height (m)",
-        "Yaw (°)", "Tilt (°)", "HFOV (°)", "Max ID Distance (m)", "Cable Type", "Cable Length (ft)",
+        "Serial Number", "Model Number", "Lens", "Sensor", "Resolution", "Mount Height (ft)",
+        "Yaw (°)", "Tilt (°)", "HFOV (°)", "Max ID Distance (ft)", "Cable Type", "Cable Length (ft)",
     ]
 
     /// Camera / IP / serial schedule as RFC 4180 CSV (CRLF line endings, UTF-8 with BOM so
@@ -150,13 +187,33 @@ nonisolated struct InstallationSchedule: Sendable {
             [
                 row.recorderName ?? "", row.channel.map(String.init) ?? "", row.name, row.coverageArea,
                 row.ipAddress, row.macAddress, row.serialNumber, row.modelNumber, row.lensDescription,
-                row.sensor, row.resolution, number(row.mountHeightMeters, digits: 2),
+                row.sensor, row.resolution, number(row.mountHeightMeters * CableRun.metersToFeet, digits: 1),
                 number(row.yawDegrees, digits: 0), number(row.tiltDegrees, digits: 0),
-                number(row.horizontalFOVDegrees), number(row.maxIdentificationMeters),
+                number(row.horizontalFOVDegrees), number(row.maxIdentificationMeters * CableRun.metersToFeet),
                 row.cableType?.rawValue ?? "", row.cableMeters.map { number($0 * CableRun.metersToFeet, digits: 0) } ?? "",
             ]
         }
         let lines = ([Self.cameraCSVHeader] + rows).map { $0.map(Self.csvField).joined(separator: ",") }
+        return "\u{FEFF}" + lines.joined(separator: "\r\n") + "\r\n"
+    }
+
+    static let deviceCSVHeader = [
+        "Type", "Device Name", "Location", "Floor", "IP Address", "MAC Address", "Serial Number",
+        "Model Number", "Wall Jack", "Wired To", "Cable Type", "Cable Length (ft)", "Notes",
+    ]
+
+    /// Office device / IP / serial schedule, in the same CSV format as the camera schedule.
+    func deviceCSV() -> String {
+        let rows = devices.map { row in
+            [
+                row.type, row.name, row.location, row.floor, row.ipAddress, row.macAddress,
+                row.serialNumber, row.modelNumber, row.jack, row.recorderName ?? "",
+                row.cableType?.rawValue ?? "",
+                row.cableMeters.map { String(format: "%.0f", $0 * CableRun.metersToFeet) } ?? "",
+                row.notes,
+            ]
+        }
+        let lines = ([Self.deviceCSVHeader] + rows).map { $0.map(Self.csvField).joined(separator: ",") }
         return "\u{FEFF}" + lines.joined(separator: "\r\n") + "\r\n"
     }
 

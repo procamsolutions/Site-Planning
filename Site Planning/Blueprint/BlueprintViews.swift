@@ -292,10 +292,12 @@ struct BlueprintPane: View {
     /// Thickness for every wall on the current floor (and new walls). Single walls can still be
     /// set in the wall inspector.
     private var wallThicknessControl: some View {
+        // Shown in inches when the app uses feet.
         let thickness = Binding(
-            get: { store.currentFloorWallThickness },
-            set: { store.setWallThickness($0) }
+            get: { LengthFormatting.toSmallDisplay(store.currentFloorWallThickness) },
+            set: { store.setWallThickness(LengthFormatting.fromSmallDisplay($0)) }
         )
+        let range = LengthFormatting.toSmallDisplay(ProjectStore.wallThicknessRange.lowerBound)...LengthFormatting.toSmallDisplay(ProjectStore.wallThicknessRange.upperBound)
         return HStack(spacing: 4) {
             Image(systemName: "rectangle.portrait")
                 .accessibilityHidden(true)
@@ -304,8 +306,8 @@ struct BlueprintPane: View {
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .frame(width: PlatformInfo.isTouchDevice ? 64 : 48)
-            Text("m").foregroundStyle(.secondary)
-            Stepper("Wall Thickness", value: thickness, in: ProjectStore.wallThicknessRange, step: 0.05)
+            Text(LengthFormatting.smallSymbol).foregroundStyle(.secondary)
+            Stepper("Wall Thickness", value: thickness, in: range, step: LengthFormatting.system == .feet ? 1 : 0.05)
                 .labelsHidden()
         }
         .help("Wall thickness for every wall on this floor and for new walls; change one wall in its inspector")

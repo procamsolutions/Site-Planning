@@ -27,6 +27,10 @@ struct MapCanvasView: View {
     @State private var style: SatelliteStyle = .hybrid
 
     @State private var query = ""
+
+    /// Lets a click on the plan take keyboard focus away from the search box.
+
+    @FocusState private var isSearchFocused: Bool
     @State private var results: [MKMapItem] = []
     @State private var isSearching = false
     @State private var searchMessage: String?
@@ -151,7 +155,11 @@ struct MapCanvasView: View {
                 .foregroundStyle(.secondary)
             TextField("Search address or place", text: $query)
                 .textFieldStyle(.plain)
+                .focused($isSearchFocused)
                 .onSubmit { Task { await search() } }
+                // Clicking the plan hands focus to the canvas, so Delete removes the selection
+                // instead of editing the search text.
+                .onChange(of: store.canvasFocusRequests) { isSearchFocused = false }
             if isSearching {
                 ProgressView().controlSize(.small)
             } else if !query.isEmpty {

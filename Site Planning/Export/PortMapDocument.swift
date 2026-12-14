@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// The PDF is a printable port map; it also carries the same CSV in its metadata, so PDFs this
 /// app exported can be imported back. Other PDFs can't be read reliably — import their CSV.
 enum PortMapDocument {
-    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera", "Patch Panel", "Patch Port", "IP Address", "MAC Address", "Location"]
+    static let csvHeader = ["Device Type", "Device Name", "Model", "PoE", "Port", "Connected To", "Camera", "Patch Panel", "Patch Port", "IP Address", "MAC Address", "Location", "Office Device"]
     /// Prefix of the PDF Subject that carries the port data for re-import.
     private static let pdfDataPrefix = "SitePlanningPortMap:v1:"
 
@@ -30,18 +30,19 @@ enum PortMapDocument {
 
     // MARK: CSV
 
-    static func csv(for devices: [RackDevice], cameras: [CameraNode]) -> String {
+    static func csv(for devices: [RackDevice], cameras: [CameraNode], officeDevices: [OfficeDevice] = []) -> String {
         var lines = [csvHeader]
         for device in devices {
             for (index, port) in device.ports.enumerated() {
                 let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
+                let officeDevice = port.deviceID.flatMap { id in officeDevices.first { $0.id == id } }
                 let panel = port.patchPanelID.flatMap { id in devices.first { $0.id == id } }
                 lines.append([
                     device.kind.rawValue, device.name, device.model,
                     device.kind == .networkSwitch ? (device.isPoE ? "Yes" : "No") : "",
                     String(index + 1), port.connection, camera?.name ?? "",
                     panel?.name ?? "", panel == nil ? "" : port.patchPanelPort.map(String.init) ?? "",
-                    port.deviceAddress, port.macAddress, port.location,
+                    port.deviceAddress, port.macAddress, port.location, officeDevice?.name ?? "",
                 ])
             }
         }
@@ -49,8 +50,9 @@ enum PortMapDocument {
         return "\u{FEFF}" + lines.map { $0.map(InstallationSchedule.csvField).joined(separator: ",") }.joined(separator: "\r\n") + "\r\n"
     }
 
-    /// Reads devices from port-map CSV. Cameras are linked by name; unknown names stay as text.
-    static func devices(fromCSV text: String, cameras: [CameraNode]) throws -> [RackDevice] {
+    /// Reads devices from port-map CSV. Cameras and office devices are linked by name; unknown
+    /// names stay as text.
+    static func devices(fromCSV text: String, cameras: [CameraNode], officeDevices: [OfficeDevice] = []) throws -> [RackDevice] {
         let rows = parseCSV(text).filter { !$0.allSatisfy(\.isEmpty) }
         guard let header = rows.first?.map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) else { throw ImportError.noDevices }
         func column(_ name: String) -> Int? { header.firstIndex(of: name.lowercased()) }
@@ -58,7 +60,7 @@ enum PortMapDocument {
             throw ImportError.missingColumns
         }
         let modelColumn = column("Model"), poeColumn = column("PoE")
-        let connectionColumn = column("Connected To"), cameraColumn = column("Camera")
+        let connectionColumn = column("Connected To"), cameraColumn = column("Camera"), officeDeviceColumn = column("Office Device")
         let patchPanelColumn = column("Patch Panel"), patchPortColumn = column("Patch Port")
         let addressColumn = column("IP Address"), macColumn = column("MAC Address"), locationColumn = column("Location")
 
@@ -88,10 +90,13 @@ enum PortMapDocument {
             if devices[index].ports.count < portNumber {
                 devices[index].ports += Array(repeating: RackPort(), count: portNumber - devices[index].ports.count)
             }
-            let cameraName = value(cameraColumn)
+            let cameraName = value(cameraColumn), officeDeviceName = value(officeDeviceColumn)
+            let cameraID = cameraName.isEmpty ? nil : cameras.first { $0.name == cameraName }?.id
             devices[index].ports[portNumber - 1] = RackPort(
                 connection: value(connectionColumn),
-                cameraID: cameraName.isEmpty ? nil : cameras.first { $0.name == cameraName }?.id,
+                cameraID: cameraID,
+                // A port links to one device; a camera link wins.
+                deviceID: cameraID != nil || officeDeviceName.isEmpty ? nil : officeDevices.first { $0.name == officeDeviceName }?.id,
                 deviceAddress: value(addressColumn),
                 macAddress: value(macColumn),
                 location: value(locationColumn)
@@ -137,7 +142,7 @@ enum PortMapDocument {
     // MARK: Import
 
     /// Devices from a port-map CSV, or a PDF exported by this app.
-    static func devices(fromFileAt url: URL, cameras: [CameraNode]) throws -> [RackDevice] {
+    static func devices(fromFileAt url: URL, cameras: [CameraNode], officeDevices: [OfficeDevice] = []) throws -> [RackDevice] {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true {
@@ -146,11 +151,11 @@ enum PortMapDocument {
                   subject.hasPrefix(pdfDataPrefix),
                   let data = Data(base64Encoded: String(subject.dropFirst(pdfDataPrefix.count))),
                   let csv = String(data: data, encoding: .utf8) else { throw ImportError.foreignPDF }
-            return try devices(fromCSV: csv, cameras: cameras)
+            return try devices(fromCSV: csv, cameras: cameras, officeDevices: officeDevices)
         }
         guard let data = try? Data(contentsOf: url) else { throw ImportError.unreadable }
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { throw ImportError.unreadable }
-        return try devices(fromCSV: text, cameras: cameras)
+        return try devices(fromCSV: text, cameras: cameras, officeDevices: officeDevices)
     }
 
     /// Imported devices replace existing ones with the same type and name; the rest are added.
@@ -181,7 +186,7 @@ enum PortMapDocument {
 
     /// A printable port map (US Letter), one table per device, paginated.
     @MainActor
-    static func pdf(for devices: [RackDevice], recorderName: String, projectName: String, cameras: [CameraNode]) -> Data {
+    static func pdf(for devices: [RackDevice], recorderName: String, projectName: String, cameras: [CameraNode], officeDevices: [OfficeDevice] = []) -> Data {
         let pageSize = CGSize(width: 612, height: 792)
         var lines: [PortMapLine] = []
         for device in devices {
@@ -191,10 +196,11 @@ enum PortMapDocument {
                 if device.kind == .networkSwitch {
                     lines.append(.port(device.kind, cells: ["\(number)", devices.patchLabel(for: port) ?? "—", port.connection]))
                 } else {
-                    let camera = port.cameraID.flatMap { id in cameras.first { $0.id == id } }
+                    let linkedName = port.cameraID.flatMap { id in cameras.first { $0.id == id } }?.name
+                        ?? port.deviceID.flatMap { id in officeDevices.first { $0.id == id } }?.name
                     let feed = devices.switchPort(patchedTo: device.id, port: number)
                     lines.append(.port(device.kind, cells: [
-                        "\(number)", port.connection.isEmpty ? (camera?.name ?? "—") : port.connection,
+                        "\(number)", port.connection.isEmpty ? (linkedName ?? "—") : port.connection,
                         feed.map { "\($0.device.name) · \($0.port)" } ?? "",
                         port.deviceAddress, port.macAddress, port.location,
                     ]))
@@ -207,7 +213,7 @@ enum PortMapDocument {
 
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: pageSize)
-        let csvData = Data(csv(for: devices, cameras: cameras).utf8)
+        let csvData = Data(csv(for: devices, cameras: cameras, officeDevices: officeDevices).utf8)
         let info: [CFString: Any] = [
             kCGPDFContextTitle: "\(recorderName) – Network Port Map",
             kCGPDFContextCreator: "Site Planning",

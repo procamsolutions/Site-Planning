@@ -4,7 +4,7 @@ import AppKit
 #endif
 import UniformTypeIdentifiers
 
-/// File > Export Installation Package…: PDF site report and CSV camera schedule.
+/// File > Export Installation Package…: PDF site report and CSV camera and device schedules.
 struct ExportPackageSheet: View {
     var store: ProjectStore
 
@@ -43,8 +43,9 @@ struct ExportPackageSheet: View {
                     LabeledContent("Site layout", value: store.project.canvasMode == .map ? "Satellite basemap" : "Floor plan")
                     LabeledContent("Recorder schedule", value: "\(schedule.recorders.count) recorders")
                     LabeledContent("Camera & network schedule", value: "\(schedule.cameras.count) cameras")
+                    LabeledContent("Office device schedule", value: "\(schedule.devices.count) devices")
                     LabeledContent("Cable bill of materials") {
-                        Text("\(schedule.cables.count) runs · \(LengthFormatting.metersAndFeet(schedule.totalCableMeters))")
+                        Text("\(schedule.cables.count) runs · \(LengthFormatting.length(schedule.totalCableMeters))")
                     }
                 }
             }
@@ -71,8 +72,13 @@ struct ExportPackageSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Export CSV…") { exportCSV(schedule) }
-                    .help("Camera / IP / serial schedule for Numbers or Excel")
+                Menu("Export CSV…") {
+                    Button("Camera Schedule…") { exportCSV(schedule) }
+                    Button("Office Device Schedule…") { exportDeviceCSV(schedule) }
+                        .disabled(schedule.devices.isEmpty)
+                }
+                .fixedSize()
+                .help("Camera or office device IP / serial schedule for Numbers or Excel")
                 Button("Export PDF…") { Task { await exportPDF() } }
                     .keyboardShortcut(.defaultAction)
             }
@@ -97,6 +103,11 @@ struct ExportPackageSheet: View {
     private func exportCSV(_ schedule: InstallationSchedule) {
         pendingFile = ExportedFile(data: Data(schedule.cameraCSV().utf8), contentType: .commaSeparatedText,
                                    filename: "\(options.title) Camera Schedule.csv")
+    }
+
+    private func exportDeviceCSV(_ schedule: InstallationSchedule) {
+        pendingFile = ExportedFile(data: Data(schedule.deviceCSV().utf8), contentType: .commaSeparatedText,
+                                   filename: "\(options.title) Office Device Schedule.csv")
     }
 
     private func exportPDF() async {
