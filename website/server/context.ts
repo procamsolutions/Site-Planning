@@ -9,7 +9,8 @@
 //   RESEND_API_KEY, MAIL_FROM
 //                           Sends verification and reset codes (Resend). Without them sign-up answers
 //                           503 in production; in local development codes are printed to the console.
-//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_MONTHLY, STRIPE_PRICE_YEARLY
+//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_MONTHLY, STRIPE_PRICE_YEARLY,
+//   STRIPE_PRICE_TEAM_MONTHLY, STRIPE_PRICE_TEAM_YEARLY (per person, volume tiers 5–10 / 11–29 / 30+)
 //                           Optional until Stripe is set up; purchases answer 503 without them.
 import { loadKeyMaterial, type Plan } from './crypto.js';
 import { Accounts, ResendMailer, type Mailer } from './accounts.js';
@@ -35,6 +36,10 @@ export async function createContext(env: Env, query: Query, devMailer: Mailer | 
   if (env.STRIPE_PRICE_MONTHLY) priceFor.monthly = env.STRIPE_PRICE_MONTHLY;
   if (env.STRIPE_PRICE_YEARLY) priceFor.yearly = env.STRIPE_PRICE_YEARLY;
   const prices = Object.fromEntries(Object.entries(priceFor).map(([plan, price]) => [price, plan as Plan]));
+  // Team plans: one per-person price per billing period, with the 5–10 / 11–29 / 30+ volume tiers set in Stripe.
+  const teamPrices: Record<string, Plan> = {};
+  if (env.STRIPE_PRICE_TEAM_MONTHLY) teamPrices[env.STRIPE_PRICE_TEAM_MONTHLY] = 'monthly';
+  if (env.STRIPE_PRICE_TEAM_YEARLY) teamPrices[env.STRIPE_PRICE_TEAM_YEARLY] = 'yearly';
   const payments = env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET
     ? new StripePayments(env.STRIPE_SECRET_KEY, env.STRIPE_WEBHOOK_SECRET) : null;
 
@@ -42,8 +47,9 @@ export async function createContext(env: Env, query: Query, devMailer: Mailer | 
 
   const now = () => Math.floor(Date.now() / 1000);
   return {
-    licensing: new Licensing(store, keys, prices, now), accounts: new Accounts(store, mailer, now),
-    store, payments, priceFor, siteURL, ipSalt: salt, now,
+    licensing: new Licensing(store, keys, prices, now, teamPrices), accounts: new Accounts(store, mailer, now),
+    store, payments, priceFor, teamPriceFor: { monthly: env.STRIPE_PRICE_TEAM_MONTHLY, yearly: env.STRIPE_PRICE_TEAM_YEARLY },
+    siteURL, ipSalt: salt, now,
   };
 }
 

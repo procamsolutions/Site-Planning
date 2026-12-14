@@ -43,8 +43,16 @@ CREATE TABLE IF NOT EXISTS licenses (
   email TEXT,
   owner_account TEXT NOT NULL REFERENCES accounts(id),
   assigned_email TEXT NOT NULL,
-  created_at DOUBLE PRECISION NOT NULL
+  created_at DOUBLE PRECISION NOT NULL,
+  -- Team plans: the purchase's own key holds the number of people paid for. The keys the owner
+  -- creates for employees point to it and follow its subscription.
+  seats INTEGER,
+  team_id TEXT REFERENCES licenses(id) ON DELETE CASCADE
 );
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS seats INTEGER;
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS team_id TEXT REFERENCES licenses(id) ON DELETE CASCADE;
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS created_seq BIGSERIAL;
+CREATE INDEX IF NOT EXISTS licenses_team ON licenses (team_id);
 CREATE INDEX IF NOT EXISTS licenses_owner ON licenses (owner_account);
 CREATE TABLE IF NOT EXISTS activations (
   license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
@@ -89,6 +97,10 @@ export interface License {
   /** Only an account with this (verified) email can use the key; the owner can change it. */
   assignedEmail: string;
   createdAt: number;
+  /** Team purchase: how many people are paid for (on the purchase's own key only). */
+  seats: number | null;
+  /** Team key: the purchase it belongs to and follows. */
+  teamID: string | null;
 }
 
 export interface Account {
@@ -113,12 +125,13 @@ const toLicense = (r: Record<string, unknown>): License => ({
   status: String(r.status), periodEnd: Number(r.period_end), checkoutSession: String(r.checkout_session),
   stripeCustomer: (r.stripe_customer as string | null) ?? null, stripeSubscription: (r.stripe_subscription as string | null) ?? null,
   email: (r.email as string | null) ?? null, ownerAccount: String(r.owner_account), assignedEmail: String(r.assigned_email),
-  createdAt: Number(r.created_at),
+  createdAt: Number(r.created_at), seats: r.seats == null ? null : Number(r.seats), teamID: (r.team_id as string | null) ?? null,
 });
 
 export class Store {
   constructor(private query: Query) {}
 
+  /** Statements are split on semicolons, so the schema (comments included) must not contain any others. */
   async migrate(): Promise<void> {
     for (const statement of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) await this.query(statement);
   }
@@ -137,22 +150,54 @@ export class Store {
   async insertLicense(l: License): Promise<License> {
     await this.query(
       `INSERT INTO licenses (id, key_hash, key_sealed, plan, status, period_end, checkout_session, stripe_customer,
-         stripe_subscription, email, owner_account, assigned_email, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         stripe_subscription, email, owner_account, assigned_email, created_at, seats, team_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        ON CONFLICT (checkout_session) DO NOTHING`,
       [l.id, l.keyHash, l.keySealed, l.plan, l.status, l.periodEnd, l.checkoutSession, l.stripeCustomer,
-        l.stripeSubscription, l.email, l.ownerAccount, l.assignedEmail, l.createdAt],
+        l.stripeSubscription, l.email, l.ownerAccount, l.assignedEmail, l.createdAt, l.seats, l.teamID],
     );
     return (await this.licenseBySession(l.checkoutSession))!;
   }
 
-  /** Applies Stripe's latest view of a subscription. The plan follows its price. */
-  async updateSubscription(subscription: string, status: string, periodEnd: number, plan: Plan | null): Promise<boolean> {
+  /** Applies Stripe's latest view of a subscription. The plan follows its price; a team's size, its quantity. */
+  async updateSubscription(subscription: string, status: string, periodEnd: number, plan: Plan | null, seats: number | null = null): Promise<boolean> {
     const rows = await this.query(
-      `UPDATE licenses SET status = $2, period_end = $3, plan = COALESCE($4, plan)
+      `UPDATE licenses SET status = $2, period_end = $3, plan = COALESCE($4, plan),
+         seats = CASE WHEN seats IS NULL THEN NULL ELSE COALESCE($5, seats) END
        WHERE stripe_subscription = $1 RETURNING id`,
-      [subscription, status, periodEnd, plan],
+      [subscription, status, periodEnd, plan, seats],
     );
+    return rows.length > 0;
+  }
+
+  async licenseByID(id: string): Promise<License | null> {
+    const [row] = await this.query('SELECT * FROM licenses WHERE id = $1', [id]);
+    return row ? toLicense(row) : null;
+  }
+
+  /** A team's keys, the purchase's own key first, then the others in the order they were made. */
+  async teamKeys(teamID: string): Promise<License[]> {
+    return (await this.query(
+      'SELECT * FROM licenses WHERE id = $1 OR team_id = $1 ORDER BY (team_id IS NOT NULL), created_seq', [teamID])).map(toLicense);
+  }
+
+  /** Adds a team key unless the team already has as many as it paid for. */
+  async insertTeamKey(l: License, team: License): Promise<boolean> {
+    const rows = await this.query(
+      `INSERT INTO licenses (id, key_hash, key_sealed, plan, status, period_end, checkout_session, stripe_customer,
+         stripe_subscription, email, owner_account, assigned_email, created_at, seats, team_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, $8, $9, $10, NULL, $11
+       WHERE (SELECT count(*) FROM licenses WHERE id = $11 OR team_id = $11) < $12
+       RETURNING id`,
+      [l.id, l.keyHash, l.keySealed, l.plan, l.status, l.periodEnd, l.checkoutSession, l.ownerAccount, l.assignedEmail,
+        l.createdAt, team.id, team.seats ?? 0],
+    );
+    return rows.length > 0;
+  }
+
+  async deleteTeamKey(id: string, ownerAccount: string): Promise<boolean> {
+    const rows = await this.query(
+      'DELETE FROM licenses WHERE id = $1 AND owner_account = $2 AND team_id IS NOT NULL RETURNING id', [id, ownerAccount]);
     return rows.length > 0;
   }
 

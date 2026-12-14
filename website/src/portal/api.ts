@@ -16,6 +16,12 @@ export interface LicenseInfo {
   owned: boolean;
   hint: string;
   devices: Device[];
+  /** Team purchase: people paid for and keys made. */
+  team: { seats: number; used: number } | null;
+  /** Team key: the purchase it belongs to. */
+  teamID: string | null;
+  /** Past the team's paid size: switched off until a key is removed or people are added. */
+  overTeamSize: boolean;
 }
 
 export class ApiError extends Error {

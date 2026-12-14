@@ -311,3 +311,68 @@
 .steps--big li::marker { color: var(--blue); font-weight: 700; }
 .steps { list-style: decimal; }
 .portal__inner > .lede { margin: -12px 0 8px; }
+
+/* Pricing page */
+.pricing-hero { text-align: center; display: grid; justify-items: center; gap: 14px; margin: 8px auto 44px; max-width: 760px; }
+.pricing-hero .eyebrow { margin: 0; }
+.pricing-hero__title { font-family: var(--font-display); font-size: clamp(34px, 4.6vw, 54px); line-height: 1.05; letter-spacing: -0.02em; margin: 0; }
+.pricing-hero .lede { margin: 0 0 8px; }
+.cycle-switch { display: inline-flex; padding: 4px; gap: 4px; background: var(--raised); border: 1px solid var(--border-2); border-radius: 999px; }
+.cycle-switch button { border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 15px; font-weight: 500; padding: 9px 20px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: background var(--t-ui), color var(--t-ui); }
+.cycle-switch button:hover { color: var(--text); }
+.cycle-switch button.is-on { background: var(--blue); color: #fff; }
+.cycle-switch__save { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgba(61, 220, 151, 0.16); color: var(--green); }
+.cycle-switch button.is-on .cycle-switch__save { background: rgba(255, 255, 255, 0.22); color: #fff; }
+
+.plan-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+@media (max-width: 1100px) { .plan-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .plan-grid { grid-template-columns: 1fr; } }
+.plan-card { position: relative; display: flex; flex-direction: column; gap: 18px; padding: 28px 24px 26px; background: var(--bg-2); border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); transition: border-color var(--t-ui), transform var(--t-ui); }
+.plan-card:hover { border-color: var(--border-3); }
+.plan-card--highlight { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue), 0 24px 60px -28px rgba(255, 106, 43, 0.65); background: linear-gradient(180deg, rgba(255, 106, 43, 0.1), transparent 40%), var(--bg-2); }
+.plan-card--highlight:hover { border-color: var(--blue); }
+.plan-card__badge { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; padding: 4px 12px; border-radius: 999px; background: var(--blue); color: #fff; white-space: nowrap; }
+.plan-card__head { display: grid; gap: 4px; min-height: 104px; align-content: start; }
+.plan-card__name { font-family: var(--font-display); font-size: 22px; margin: 0; }
+.plan-card__people { color: var(--cyan); font-weight: 600; font-size: 14px; margin: 0; }
+.plan-card__blurb { margin: 4px 0 0; color: var(--text-2); font-size: 14.5px; line-height: 1.45; }
+.plan-card__pricing { display: grid; gap: 2px; padding: 16px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.plan-card__price { font-family: var(--font-display); font-size: 44px; font-weight: 600; letter-spacing: -0.02em; margin: 0; line-height: 1; }
+.plan-card__unit { margin: 4px 0 0; color: var(--text-3); font-size: 14px; }
+.plan-card__detail { margin: 8px 0 0; font-size: 13.5px; color: var(--text-2); min-height: 1.5em; }
+.plan-card__save { color: var(--green); font-weight: 600; }
+.plan-card__features { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; align-content: start; font-size: 14.5px; line-height: 1.4; }
+.plan-card__features li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; }
+.plan-card__features li::before { content: '✓'; color: var(--green); font-weight: 700; }
+
+.plan-common { margin-top: 56px; text-align: center; }
+.plan-common__title { font-family: var(--font-display); font-size: 26px; margin: 0 0 20px; }
+.plan-common__list { list-style: none; padding: 0; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 980px; }
+.plan-common__list li { padding: 8px 16px; border: 1px solid var(--border-2); border-radius: 999px; background: var(--bg-2); font-size: 14.5px; }
+.plan-common__list li::before { content: '✓'; color: var(--green); margin-right: 8px; font-weight: 700; }
+
+.faq { margin-top: 64px; }
+.faq .plan-common__title { text-align: center; }
+.faq__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 1040px; margin: 0 auto; }
+@media (max-width: 760px) { .faq__grid { grid-template-columns: 1fr; } }
+.faq__item { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; }
+.faq__item summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+.faq__item summary::after { content: '+'; color: var(--text-3); font-size: 20px; line-height: 1; }
+.faq__item[open] summary::after { content: '–'; }
+.faq__item p { margin: 10px 0 0; color: var(--text-2); font-size: 14.5px; line-height: 1.55; }
+.plan-choice--four { grid-template-columns: 1fr 1fr; margin-top: 16px; }
+.people-picker { display: grid; gap: 6px; margin: 4px 0 10px; }
+.people-picker label { font-size: 14px; color: var(--text-2); }
+.people-picker__row { display: flex; align-items: center; gap: 8px; }
+.people-picker input { width: 80px; text-align: center; padding: 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-2); background: var(--raised); color: var(--text); font: inherit; }
+.purchase-total { display: flex; align-items: baseline; gap: 8px; padding: 14px 0; margin: 6px 0 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.purchase-total span { flex: 1; color: var(--text-2); }
+.purchase-total b { font-family: var(--font-display); font-size: 26px; }
+.purchase-features { margin: 4px 0 14px; }
+.purchase .cycle-switch { margin-bottom: 4px; }
+
+/* Team plans on the account page */
+.team-card__seats { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-2); }
+.team-card__bar { display: inline-block; width: 140px; height: 6px; border-radius: 99px; background: var(--raised-2); overflow: hidden; margin-left: 6px; }
+.team-card__bar span { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
+.team-card__create { padding: 14px 0 6px; }
