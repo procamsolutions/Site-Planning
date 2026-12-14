@@ -2987,3 +2987,34 @@ input[type='range']:focus-visible::-moz-range-thumb {
     display: none;
   }
 }
+
+/* Download buttons with platform logos (main page). */
+.download-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin-top: 28px;
+}
+.download-card {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 24px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.download-card__os {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-display);
+  font-size: 22px;
+}
+.download-card__os svg {
+  flex: none;
+}
+.download-card .btn {
+  justify-content: center;
+  gap: 10px;
+}

@@ -162,6 +162,8 @@ export interface Project {
   floors: Floor[]
   photos: SitePhoto[]
   doors: Door[]
+  /** Who changed what and when. Left out of the file when empty, as the Apple app writes it. */
+  activity?: import('./activity').ActivityEntry[]
 }
 
 export const WALL_KINDS: WallKind[] = ['Full Wall', 'Doorway', 'Low Fence']

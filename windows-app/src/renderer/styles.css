@@ -187,3 +187,41 @@ dialog.export input[type=password] { width: 100%; }
 .feed .name { left: 0; top: 0; }
 .feed .optics { left: 0; bottom: 0; font-weight: 400; }
 .feed .simulated { right: 0; top: 0; color: #ff6961; }
+
+/* Sign-in, email code, free week or license key (License.tsx). */
+.license-gate { height: 100vh; display: grid; grid-template-columns: minmax(300px, 42%) 1fr; }
+.license-brand {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 28px; padding: 40px; color: #fff;
+  background:
+    radial-gradient(120% 70% at 0% 100%, rgba(255, 106, 43, 0.45), transparent 60%),
+    radial-gradient(90% 60% at 100% 0%, rgba(255, 181, 71, 0.22), transparent 60%),
+    #0d0e10;
+}
+.license-logo { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: 0.3em; }
+.license-brand h1 { font-size: 30px; line-height: 1.15; margin: 0 0 10px; }
+.license-sub { color: rgba(255, 255, 255, 0.65); margin: 0 0 22px; font-size: 16px; }
+.license-features { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; color: rgba(255, 255, 255, 0.85); }
+.license-features li::before { content: '◆'; color: #ffb547; margin-right: 10px; font-size: 11px; }
+.license-foot { color: rgba(255, 255, 255, 0.55); margin: 0; }
+.license-main { overflow: auto; display: grid; place-items: start center; padding: 56px 32px; }
+.license-card { width: min(420px, 100%); display: grid; gap: 16px; }
+.license-card[aria-busy='true'] { opacity: 0.7; pointer-events: none; }
+.license-card h2 { margin: 0 0 6px; font-size: 26px; }
+.license-card form { display: grid; gap: 12px; }
+.license-card label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+.license-card input { padding: 10px 12px; font: inherit; border-radius: 9px; }
+.license-card .segmented { display: flex; }
+.license-card .segmented button { flex: 1; }
+.license-card button.primary { background: #ff6a2b; border-color: #ff6a2b; color: #fff; }
+.license-card button.big { padding: 10px; font-size: 15px; }
+.license-option { display: grid; gap: 8px; padding: 18px; border: 1px solid rgba(128, 128, 128, 0.3); border-radius: 14px; background: rgba(128, 128, 128, 0.07); }
+.license-option h3 { margin: 0; font-size: 15px; }
+.license-card .notice { padding: 10px 12px; border-radius: 10px; background: rgba(255, 149, 0, 0.14); }
+.license-error { padding: 10px 12px; border-radius: 10px; background: rgba(255, 59, 48, 0.12); color: #ff453a; }
+@media (max-width: 760px) { .license-gate { grid-template-columns: 1fr; } .license-brand { display: none; } }
+.history { list-style: none; padding: 0; margin: 0; max-height: 360px; overflow: auto; display: grid; gap: 10px; min-width: 420px; }
+.history li { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid rgba(128, 128, 128, 0.25); }
+.license-card .buttons { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.license-card .buttons .spacer { flex: 1; }
+.license-card h2 { color: CanvasText; }
+.license-card .segmented button.on { background: #ff6a2b; border-color: #ff6a2b; color: #fff; }

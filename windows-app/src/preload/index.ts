@@ -8,6 +8,20 @@ function listen<T>(channel: string, listener: (value: T) => void): () => void {
 }
 
 const api: DesktopAPI = {
+  license: {
+    state: () => ipcRenderer.invoke('license:state'),
+    signUp: (name, email, password) => ipcRenderer.invoke('license:signUp', name, email, password),
+    signIn: (email, password) => ipcRenderer.invoke('license:signIn', email, password),
+    verify: (code) => ipcRenderer.invoke('license:verify', code),
+    resend: () => ipcRenderer.invoke('license:resend'),
+    signOut: () => ipcRenderer.invoke('license:signOut'),
+    startTrial: () => ipcRenderer.invoke('license:trial'),
+    activate: (key) => ipcRenderer.invoke('license:activate', key),
+    deactivate: () => ipcRenderer.invoke('license:deactivate'),
+    editor: () => ipcRenderer.invoke('license:editor'),
+    open: (page) => ipcRenderer.send('license:open', page),
+    onChange: (listener) => listen('license:changed', listener),
+  },
   initialDocument: () => ipcRenderer.invoke('doc:initial'),
   setDirty: (dirty) => ipcRenderer.send('doc:dirty', dirty),
   save: (text, saveAs, suggestedName) => ipcRenderer.invoke('doc:save', text, saveAs, suggestedName),

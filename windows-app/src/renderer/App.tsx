@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AccountDialog, HistoryDialog, LicenseGate, useLicense } from './components/License'
 import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
 import type { DocumentContent, MenuAction } from '../shared/ipc'
@@ -86,7 +87,8 @@ function Workspace({ session }: { session: Session }) {
   useEffect(() => {
     if (!store.isDirty) return
     const timer = setTimeout(async () => {
-      const saving = store.project
+      const current = store.project
+      const saving = store.projectForSaving()
       let text: string
       try {
         text = encodeCamPlan({ ...file, project: saving })
@@ -94,7 +96,7 @@ function Workspace({ session }: { session: Session }) {
         return // Save reports why.
       }
       const result = await window.api.autosave(text)
-      if (result.status === 'saved') store.markSaved(saving)
+      if (result.status === 'saved') store.markSaved(current)
       // Say so once, not after every later edit.
       if ('message' in result && !autosaveFailed.current) setError(result.message)
       autosaveFailed.current = 'message' in result
@@ -140,7 +142,8 @@ function Workspace({ session }: { session: Session }) {
   }, [importData])
 
   const save = useCallback(async (saveAs: boolean) => {
-    const saving = store.project
+    const current = store.project
+    const saving = store.projectForSaving()
     let text: string
     try {
       text = encodeCamPlan({ ...file, project: saving })
@@ -149,7 +152,7 @@ function Workspace({ session }: { session: Session }) {
       return
     }
     const result = await window.api.save(text, saveAs, saving.name)
-    if (result.status === 'saved') store.markSaved(saving)
+    if (result.status === 'saved') store.markSaved(current)
     else if (result.status === 'error') setError(result.message)
   }, [store, file])
 
@@ -189,11 +192,22 @@ function Workspace({ session }: { session: Session }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [store])
 
+  // Sign in and a free week or license key come first; history records the signed-in person.
+  const license = useLicense()
+  const [dialog, setDialog] = useState<'account' | 'history' | null>(null)
+  useEffect(() => {
+    store.editor = license && license.phase !== 'signedOut' && license.account.verified
+      ? { name: license.account.name, employeeID: license.account.employeeID } : null
+  }, [license, store])
+  if (!license) return null
+  if (license.phase !== 'licensed') return <LicenseGate state={license} />
+
   return (
     <AddPhotos.Provider value={addPhotos}>
     <UnderlayContext.Provider value={underlay}>
     <div className="app">
-      <Toolbar store={store} onImport={chooseFloorPlan} onExport={() => setExporting(true)} onToggleInspector={() => setInspector(!inspector)} />
+      <Toolbar store={store} onImport={chooseFloorPlan} onExport={() => setExporting(true)} onToggleInspector={() => setInspector(!inspector)}
+        onAccount={() => setDialog('account')} onHistory={() => setDialog('history')} />
       <div className="columns">
         <Sidebar store={store} onImport={chooseFloorPlan} />
         <main>
@@ -206,6 +220,8 @@ function Workspace({ session }: { session: Session }) {
         </main>
         {inspector && <Inspector store={store} />}
       </div>
+      {dialog === 'account' && <AccountDialog state={license} onClose={() => setDialog(null)} />}
+      {dialog === 'history' && <HistoryDialog activity={store.activity} onClose={() => setDialog(null)} />}
       {exporting && <ExportDialog store={store} image={image} onClose={() => setExporting(false)} />}
       {error && (
         <div className="alert" role="alertdialog" aria-label="Error">

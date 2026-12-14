@@ -13,6 +13,7 @@ import { GEOCODER, searchAddress } from './search'
 import { registerScheme, serve } from './protocol'
 import { renderPDF } from './report'
 import * as check from './validate'
+import { LicenseError, LicenseManager, SERVER } from './license'
 
 /** One window per project, as the Mac app does. */
 interface Editor {
@@ -172,7 +173,53 @@ async function writeFile(path: string, data: string | Uint8Array, backup: boolea
   }
 }
 
+export const license = new LicenseManager()
+
+/** Runs a license action for the window and reports a refusal as a message, never a stack. */
+async function licenseCall(work: () => Promise<void>): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    await work()
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: error instanceof LicenseError ? error.message : 'Something went wrong. Try again.' }
+  }
+}
+
+/** Text from the window: a string of sane length, or the call is refused. */
+const field = (value: unknown, max: number): string => {
+  if (typeof value !== 'string' || value.length > max) throw new Error('Invalid argument')
+  return value
+}
+
+function registerLicenseIPC(): void {
+  ipcMain.handle('license:state', (event) => { senderOf(event); return license.state() })
+  ipcMain.handle('license:signUp', (event, name, email, password) => {
+    senderOf(event)
+    return licenseCall(() => license.signUp(field(name, 80), field(email, 254), field(password, 200)))
+  })
+  ipcMain.handle('license:signIn', (event, email, password) => {
+    senderOf(event)
+    return licenseCall(() => license.signIn(field(email, 254), field(password, 200)))
+  })
+  ipcMain.handle('license:verify', (event, code) => { senderOf(event); return licenseCall(() => license.verify(field(code, 12))) })
+  ipcMain.handle('license:resend', (event) => { senderOf(event); return licenseCall(() => license.resend()) })
+  ipcMain.handle('license:signOut', (event) => { senderOf(event); return licenseCall(() => license.signOut()) })
+  ipcMain.handle('license:trial', (event) => { senderOf(event); return licenseCall(() => license.startTrial()) })
+  ipcMain.handle('license:activate', (event, key) => { senderOf(event); return licenseCall(() => license.activate(field(key, 80))) })
+  ipcMain.handle('license:deactivate', (event) => { senderOf(event); return licenseCall(() => license.deactivate()) })
+  ipcMain.handle('license:editor', (event) => { senderOf(event); return license.editor })
+  // Only these two pages of our own website, in the default browser.
+  ipcMain.on('license:open', (event, page) => {
+    senderOf(event)
+    if (page === 'account' || page === 'purchase') void shell.openExternal(`${SERVER}/${page}.html`)
+  })
+  license.onChange((state) => {
+    for (const editor of editors.values()) if (editor.ready) editor.window.webContents.send('license:changed', state)
+  })
+}
+
 function registerIPC(): void {
+  registerLicenseIPC()
   ipcMain.handle('doc:initial', (event): DocumentContent | null => {
     const editor = senderOf(event)
     const content = editor.pending ?? null
@@ -521,7 +568,8 @@ else {
     await loadImageryKey()
     autosave = await readAutosaveSetting(settingsFile())
     // Project data stays on this computer. The only network use is the satellite view's
-    // imagery and its address search, made by this process. No permissions are ever granted.
+    // imagery and its address search, and the account and license checks (made by this
+    // process with Node's fetch, never by the window). No permissions are ever granted.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
     session.defaultSession.webRequest.onBeforeRequest(({ url }, callback) => {
@@ -533,6 +581,7 @@ else {
       callback({ cancel: !local && !dev && !maps })
     })
     registerIPC()
+    await license.start()
     buildMenu()
     const files = [...check.projectArguments(process.argv), ...filesToOpen.splice(0)]
     for (const file of files) await openProject(file)

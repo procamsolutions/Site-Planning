@@ -1,18 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Logo } from './Logo';
-import { useAccess } from './access';
-import { siteConfig } from '../config';
 
 const NAV = [
   { href: '#product', label: 'Product' },
   { href: '#workflow', label: 'Workflow' },
-  ...(siteConfig.downloads.installer ? [{ href: '#download', label: 'Download' }] : []),
+  { href: '#download', label: 'Download' },
   { href: '#pricing', label: 'Pricing' },
   { href: '#company', label: 'Company' },
 ];
 
 export function Header() {
-  const { openAccess } = useAccess();
   const [solid, setSolid] = useState(false);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -73,9 +70,12 @@ export function Header() {
           </ul>
         </nav>
         <div className="site-header__actions">
-          <button className="btn btn--primary btn--sm site-header__cta" onClick={() => openAccess()}>
-            Request access
-          </button>
+          <a className="btn btn--ghost btn--sm site-header__cta" href="/account.html">
+            Sign in
+          </a>
+          <a className="btn btn--primary btn--sm site-header__cta" href="#download">
+            Try free
+          </a>
           <button
             ref={toggleRef}
             className="icon-btn menu-toggle"
@@ -104,15 +104,12 @@ export function Header() {
             ))}
           </ul>
         </nav>
-        <button
-          className="btn btn--primary btn--block"
-          onClick={() => {
-            setOpen(false);
-            openAccess();
-          }}
-        >
-          Request access
-        </button>
+        <a className="btn btn--ghost btn--block" href="/account.html">
+          Sign in
+        </a>
+        <a className="btn btn--primary btn--block" href="#download" onClick={() => setOpen(false)}>
+          Try free for a week
+        </a>
       </div>
     </header>
   );

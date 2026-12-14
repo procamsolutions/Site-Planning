@@ -66,6 +66,9 @@ struct ContentView: View {
                 .help("Show or hide coverage cones, callouts and badges, and choose feet or meters")
             }
             ToolbarItem {
+                ProjectHistoryButton(store: store)
+            }
+            ToolbarItem {
                 Button("Export Installation Package", systemImage: "square.and.arrow.up") {
                     store.isExportSheetPresented = true
                 }

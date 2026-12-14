@@ -37,7 +37,10 @@ export async function launch(files: string[] = [], userData = temporary(), befor
   const software = process.env.CI ? ['--enable-unsafe-swiftshader'] : []
   // No test reaches the internet: names don't resolve, and the services are stood in for.
   const offline = '--host-resolver-rules=MAP * ~NOTFOUND'
-  const app = await electron.launch({ args: [...software, ...before, root, offline, `--user-data-dir=${userData}`], cwd: root })
+  const app = await electron.launch({
+    args: [...software, ...before, root, offline, `--user-data-dir=${userData}`], cwd: root,
+    env: { ...process.env, AUVREN_E2E_UNLOCKED: "1" },
+  })
   const page = await app.firstWindow()
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))

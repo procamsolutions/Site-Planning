@@ -37,8 +37,9 @@ function toHex(color: string): string {
   return hex({ red: r / 255, green: g / 255, blue: b / 255, opacity: 1 })
 }
 
-export function Toolbar({ store, onImport, onExport, onToggleInspector }: {
+export function Toolbar({ store, onImport, onExport, onToggleInspector, onAccount, onHistory }: {
   store: ProjectStore; onImport: () => void; onExport: () => void; onToggleInspector: () => void
+  onAccount: () => void; onHistory: () => void
 }) {
   const [displayOpen, setDisplayOpen] = useState(false)
   const toggle = (label: string, key: 'showCoverage' | 'showCameraCallouts' | 'showRecorderBadges') => (
@@ -86,6 +87,8 @@ export function Toolbar({ store, onImport, onExport, onToggleInspector }: {
           </div>
         )}
       </div>
+      <button title="Project History: who created and changed this project" aria-label="Project History" onClick={onHistory}><Icon name="history" /></button>
+      <button title="Account & License" aria-label="Account & License" onClick={onAccount}><Icon name="account" /></button>
       <button title="Export Installation Package (Ctrl+Shift+E)" aria-label="Export Installation Package" onClick={onExport}><Icon name="export" /></button>
       <button title="Import Floor Plan" aria-label="Import Floor Plan" onClick={onImport}><Icon name="import" /></button>
       <button title="Toggle Inspector" aria-label="Toggle Inspector" onClick={onToggleInspector}><Icon name="inspector" /></button>

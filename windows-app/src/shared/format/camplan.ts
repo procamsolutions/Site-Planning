@@ -253,6 +253,14 @@ const photo: Check = (v, p) => {
   return r.o
 }
 
+const activityEntry: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.defaulted('at', date, () => '1970-01-01T00:00:00Z')
+  for (const key of ['employeeID', 'name', 'summary']) r.defaulted(key, string, () => '')
+  return r.o
+}
+
 const project: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('name', string, () => 'Untitled Layout')
@@ -269,6 +277,8 @@ const project: Check = (v, p) => {
   r.defaulted('floors', arrayOf(floor), () => [newFloor(0)])
   r.defaulted('photos', arrayOf(photo), () => [])
   r.defaulted('doors', arrayOf(door), () => [])
+  r.optional('activity', arrayOf(activityEntry))
+  if (Array.isArray(r.o.activity) && r.o.activity.length === 0) delete r.o.activity
   return r.o
 }
 
@@ -314,7 +324,10 @@ export function stableStringify(value: unknown): string {
 }
 
 export function encodeCamPlan(doc: CamPlanDocument, savedAt: Date = new Date()): string {
-  return stableStringify({ ...doc.envelope, formatVersion: CURRENT_FORMAT_VERSION, savedAt: isoDate(savedAt), project: doc.project })
+  // Like the Apple app, no `activity` key when there's no history.
+  const { activity, ...rest } = doc.project
+  const project = activity && activity.length > 0 ? doc.project : rest
+  return stableStringify({ ...doc.envelope, formatVersion: CURRENT_FORMAT_VERSION, savedAt: isoDate(savedAt), project })
 }
 
 export const newDocument = (initial: Project): CamPlanDocument => ({ envelope: {}, project: initial })

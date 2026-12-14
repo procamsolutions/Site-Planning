@@ -23,6 +23,8 @@ const PATHS = {
   inspector: 'M3 4h18v16H3z M15 4v16',
   trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 14h10l1-14',
   plus: 'M12 5v14 M5 12h14',
+  history: 'M3 12a9 9 0 1 0 3-6.7 M3 4v5h5 M12 7v5l3 3',
+  account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21a8 8 0 0 1 16 0',
 } as const
 
 export type IconName = keyof typeof PATHS

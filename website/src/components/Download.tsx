@@ -1,9 +1,13 @@
 import { siteConfig } from '../config';
+import { AppleLogo, WindowsLogo } from './PlatformLogos';
 
-/** The free Windows preview. Renders nothing until there is an installer to link to. */
+/** Downloads for macOS and Windows. Each button appears once its installer URL is set in config. */
 export function Download() {
-  const url = siteConfig.downloads.installer;
-  if (!url) return null;
+  const { mac, windows } = siteConfig.downloads;
+  const platforms = [
+    { name: 'macOS', logo: <AppleLogo size={30} />, url: mac, detail: 'macOS 14 Sonoma or later · Apple silicon and Intel' },
+    { name: 'Windows', logo: <WindowsLogo size={28} />, url: windows, detail: 'Windows 10 and 11, 64-bit' },
+  ];
 
   return (
     <section className="section" id="download" aria-labelledby="download-title">
@@ -11,22 +15,36 @@ export function Download() {
         <header className="section-head">
           <p className="eyebrow">Download</p>
           <h2 id="download-title" className="h2">
-            Try the Windows preview.
+            Try it free for a week.
           </h2>
           <p className="lede">
-            Free while it&apos;s in preview: no account and no payment. For Windows 10 and 11 (64-bit), about 124 MB.
+            Download the app, create an account and start planning. The first 7 days are free with no key and no card;
+            after that, a monthly or yearly key keeps it going.
           </p>
         </header>
-        <p>
-          <a className="btn btn--primary btn--lg" href={url}>
-            Download for Windows
-          </a>
-        </p>
+        <div className="download-grid">
+          {platforms.map((p) => (
+            <div className="download-card" key={p.name}>
+              <p className="download-card__os">{p.logo}{p.name}</p>
+              <p className="muted">{p.detail}</p>
+              {p.url ? (
+                <a className="btn btn--primary btn--lg" href={p.url} download>
+                  {p.logo} Download for {p.name}
+                </a>
+              ) : (
+                <button className="btn btn--ghost btn--lg" disabled>
+                  {p.logo} Coming soon
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
         <ul className="fineprint">
-          <li>This is an early preview that hasn&apos;t been fully tested on real PCs. Keep copies of important projects.</li>
-          <li>The installer isn&apos;t signed yet, so Windows will warn you. Choose More info, then Run anyway.</li>
-          <li>The app currently installs under the name “Site Planning”.</li>
-          <li>Device usernames and passwords are stored unencrypted inside project files.</li>
+          <li>One free week per person and per computer. You’ll need an internet connection to start it.</li>
+          <li>
+            Already bought a key? Sign in to the app with the email the key is assigned to, then enter it. Manage your keys on{' '}
+            <a href="/account.html">your account page</a>.
+          </li>
         </ul>
       </div>
     </section>

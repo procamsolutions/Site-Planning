@@ -11,13 +11,14 @@ test('the window is sandboxed and offline', async () => {
   const reach = await page.evaluate(async () => ({
     node: typeof (window as any).require, process: typeof (window as any).process,
     api: Object.keys(window.api).sort(),
+    license: Object.keys(window.api.license).sort(),
     fetch: await fetch('https://example.com/').then(() => 'reached', () => 'blocked'),
     popup: window.open('https://example.com/') === null,
   }))
   expect(reach).toMatchObject({ node: 'undefined', process: 'undefined', fetch: 'blocked', popup: true })
   expect(reach.api).toEqual([
-    'autosave', 'copyText', 'exportCSV', 'exportPDF', 'exportPortMapCSV', 'exportPortMapPDF', 'initialDocument', 'mapStatus', 'onLoad',
-    'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'save', 'searchAddress', 'setDirty', 'setMapKey', 'showLastExport'])
+    'autosave', 'copyText', 'exportCSV', 'exportPDF', 'exportPortMapCSV', 'exportPortMapPDF', 'initialDocument', 'license', 'mapStatus',
+    'onLoad', 'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'save', 'searchAddress', 'setDirty', 'setMapKey', 'showLastExport'])
   await app.close()
 })
 

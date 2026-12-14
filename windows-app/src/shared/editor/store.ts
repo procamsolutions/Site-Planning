@@ -16,6 +16,7 @@ import { regionFor, type MapCamera } from '../geometry/mapview'
 import { DEFAULT_BLUEPRINT_OPTIONS, type BlueprintOptions, type OrbitCamera } from '../geometry/blueprint'
 import { FEET_PER_METER } from '../geometry/optics'
 import { swiftRound } from '../geometry/swift'
+import { describeChanges, isEmptyProject, type ActivityEntry } from '../model/activity'
 
 export type CanvasTool = 'select' | 'camera' | 'recorder' | 'cable' | 'wall' | 'door' | 'reference'
 export const TOOL_TITLES: Record<CanvasTool, string> = {
@@ -93,7 +94,62 @@ export class ProjectStore {
   private listeners = new Set<() => void>()
   version = 0
 
+  // MARK: History
+
+  /** Who changed this project and what they did, newest last. Kept outside `project` so undo
+   *  never rewinds it; `projectForSaving` adds it back. */
+  activity: ActivityEntry[] = []
+  /** The signed-in person making changes (set from the license state). */
+  editor: { name: string; employeeID: string } | null = null
+  private activitySession: { id: UUID; employeeID: string; baseline: Project; first: boolean } | null = null
+  private activityTimer: ReturnType<typeof setTimeout> | null = null
+  static readonly ACTIVITY_PAUSE_MS = 20 * 60 * 1000
+  static readonly ACTIVITY_LIMIT = 1000
+
+  /** The model as it's written to the file: with its history. */
+  projectForSaving(): Project {
+    const { activity, ...rest } = this.project
+    void activity
+    return this.activity.length ? { ...rest, activity: this.activity } : rest
+  }
+
+  /** Starts or continues the current history entry, and summarises it once editing pauses. */
+  private noteActivity(before: Project): void {
+    const editor = this.editor
+    if (!editor) return
+    const last = this.activity.at(-1)
+    const paused = !!last && last.id === this.activitySession?.id && this.clock() - Date.parse(last.at) > ProjectStore.ACTIVITY_PAUSE_MS
+    if (!this.activitySession || this.activitySession.employeeID !== editor.employeeID || paused) {
+      this.activitySession = { id: newID(), employeeID: editor.employeeID, baseline: before, first: !this.activity.length && isEmptyProject(before) }
+    }
+    if (this.activityTimer) clearTimeout(this.activityTimer)
+    this.activityTimer = setTimeout(() => this.updateActivityEntry(), 400)
+  }
+
+  /** Writes the current entry from the changes since it started, or removes it if they were undone. */
+  updateActivityEntry(): void {
+    const session = this.activitySession, editor = this.editor
+    if (!session || !editor) return
+    let summary = describeChanges(session.baseline, this.project)
+    if (summary && session.first) summary = `Created the project. ${summary}`
+    const at = isoDate(new Date(this.clock()))
+    const index = this.activity.findIndex((e) => e.id === session.id)
+    let next = this.activity
+    if (index >= 0) {
+      next = summary
+        ? this.activity.map((e, i) => (i === index ? { ...e, summary, at, name: editor.name } : e))
+        : this.activity.filter((_, i) => i !== index)
+    } else if (summary) {
+      next = [...this.activity, { id: session.id, at, employeeID: editor.employeeID, name: editor.name, summary }].slice(-ProjectStore.ACTIVITY_LIMIT)
+    }
+    if (next !== this.activity) {
+      this.activity = next
+      this.changed()
+    }
+  }
+
   constructor(project: Project = emptyProject(), private clock: () => number = () => Date.now()) {
+    this.activity = project.activity ?? []
     this.project = produce(project, (p) => assignMissingFloors(p as Project))
     this.savedProject = this.project
     this.currentFloorID = defaultFloorID(this.project)
@@ -154,7 +210,9 @@ export class ProjectStore {
     }
     this.lastChange = now
     this.redoStack = []
+    const before = this.project
     this.project = next
+    this.noteActivity(before)
     this.changed()
   }
 
@@ -165,7 +223,9 @@ export class ProjectStore {
     const state = from.pop()
     if (!state) return
     to.push(this.project)
+    const before = this.project
     this.project = state
+    this.noteActivity(before)
     this.lastChange = -Infinity
     if (!floorByID(this.project, this.currentFloorID)) this.currentFloorID = defaultFloorID(this.project)
     this.viewport = { ...this.viewport, rotation: (this.project.floorPlanRotationDegrees * Math.PI) / 180 }

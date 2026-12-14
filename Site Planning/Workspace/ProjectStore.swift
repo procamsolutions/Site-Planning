@@ -108,11 +108,34 @@ final class ProjectStore {
         didSet {
             snapshotBox?.project = project
             recordUndoableChange(from: oldValue)
+            noteActivity(from: oldValue)
         }
     }
 
     /// Mirror of `project` that the document reads on its background save thread.
-    @ObservationIgnored var snapshotBox: ProjectSnapshotBox?
+    @ObservationIgnored var snapshotBox: ProjectSnapshotBox? {
+        didSet { snapshotBox?.activity = activity }
+    }
+
+    // MARK: History
+
+    /// Who changed this project and what they did, newest last. Kept outside `project` so undo
+    /// doesn't rewind it; it's added to the model when the file is saved.
+    private(set) var activity: [ProjectActivity] = [] {
+        didSet { snapshotBox?.activity = activity }
+    }
+
+    /// The person making changes now: the signed-in account. Tests can replace it.
+    @ObservationIgnored static var currentEditor: @MainActor () -> (name: String, employeeID: String)? = {
+        LicenseManager.shared.account.map { ($0.name, $0.employeeID) }
+    }
+
+    /// The entry being written: edits by the same person, until they pause for a while.
+    @ObservationIgnored private var activitySession: (id: UUID, employeeID: String, baseline: ProjectModel, isFirst: Bool)?
+    @ObservationIgnored private var activityUpdate: Task<Void, Never>?
+    /// A pause this long starts a new history entry.
+    static let activityPause: TimeInterval = 20 * 60
+    static let activityLimit = 1000
 
     // MARK: Undo bookkeeping (see ProjectDocument.swift)
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -274,6 +297,7 @@ final class ProjectStore {
         var project = project
         project.assignMissingFloors()
         self.project = project
+        activity = project.activity
         currentFloorID = project.defaultFloorID
         floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         reloadFloorPlanImage()
@@ -1234,5 +1258,48 @@ final class ProjectStore {
                 self.project.snapCableEndpoints()
             }
         )
+    }
+}
+
+extension ProjectStore {
+    /// Starts or continues the current history entry, then summarises it once editing pauses
+    /// (comparing whole projects on every frame of a drag would be wasteful).
+    func noteActivity(from oldValue: ProjectModel) {
+        guard let editor = Self.currentEditor() else { return }
+        let now = Date.now
+        let last = activity.last
+        if activitySession == nil || activitySession?.employeeID != editor.employeeID
+            || last.map({ now.timeIntervalSince($0.at) > Self.activityPause }) == true && activitySession?.id == last?.id {
+            let isFirst = activity.isEmpty && oldValue.cameras.isEmpty && oldValue.walls.isEmpty && oldValue.recorders.isEmpty
+                && oldValue.devices.isEmpty && oldValue.floorPlanImageData == nil
+            activitySession = (UUID(), editor.employeeID, oldValue, isFirst)
+        }
+        activityUpdate?.cancel()
+        activityUpdate = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.updateActivityEntry(editor: editor)
+        }
+    }
+
+    /// Writes the current entry from the changes since it started (or removes it if they were undone).
+    func updateActivityEntry(editor: (name: String, employeeID: String)? = nil) {
+        guard let session = activitySession, let editor = editor ?? Self.currentEditor() else { return }
+        var summary = ProjectChangeSummary.describe(from: session.baseline, to: project)
+        if session.isFirst, let text = summary { summary = "Created the project. \(text)" }
+        var updated = activity
+        if let index = updated.firstIndex(where: { $0.id == session.id }) {
+            if let summary {
+                updated[index].summary = summary
+                updated[index].at = .now
+                updated[index].name = editor.name
+            } else {
+                updated.remove(at: index)
+            }
+        } else if let summary {
+            updated.append(ProjectActivity(id: session.id, at: .now, employeeID: editor.employeeID, name: editor.name, summary: summary))
+            if updated.count > Self.activityLimit { updated.removeFirst(updated.count - Self.activityLimit) }
+        }
+        if updated != activity { activity = updated }
     }
 }

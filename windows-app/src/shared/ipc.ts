@@ -14,7 +14,31 @@ export type MenuAction =
   | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
   | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
 
+export interface LicenseAccount { name: string; email: string; employeeID: string; verified: boolean }
+/** The app's license state; tokens and keys stay in the main process. */
+export type LicenseState =
+  | { phase: 'signedOut' }
+  | { phase: 'verifying'; account: LicenseAccount }
+  | { phase: 'needsLicense'; account: LicenseAccount; reason?: string }
+  | { phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean }
+export type LicenseResult = { ok: true } | { ok: false; message: string }
+
 export interface DesktopAPI {
+  license: {
+    state(): Promise<LicenseState>
+    signUp(name: string, email: string, password: string): Promise<LicenseResult>
+    signIn(email: string, password: string): Promise<LicenseResult>
+    verify(code: string): Promise<LicenseResult>
+    resend(): Promise<LicenseResult>
+    signOut(): Promise<LicenseResult>
+    startTrial(): Promise<LicenseResult>
+    activate(key: string): Promise<LicenseResult>
+    deactivate(): Promise<LicenseResult>
+    /** Name and employee ID of the signed-in person, for project history. */
+    editor(): Promise<{ name: string; employeeID: string } | null>
+    open(page: 'account' | 'purchase'): void
+    onChange(listener: (state: LicenseState) => void): () => void
+  }
   initialDocument(): Promise<DocumentContent | null>
   setDirty(dirty: boolean): void
   save(text: string, saveAs: boolean, suggestedName: string): Promise<SaveResult>

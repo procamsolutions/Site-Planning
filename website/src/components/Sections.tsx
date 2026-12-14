@@ -89,12 +89,15 @@ export function Pricing() {
             ))}
           </ul>
 
-          <button className="btn btn--primary btn--block btn--lg" onClick={() => openAccess('individual')}>
-            Request access
-          </button>
+          <a className="btn btn--primary btn--block btn--lg" href={`/purchase.html?plan=${cycle}`}>
+            Buy {yearly ? 'yearly' : 'monthly'} key
+          </a>
+          <a className="btn btn--ghost btn--block" href="#download">
+            Or try it free for 7 days
+          </a>
           <p className="fineprint">
-            No purchase today. Auvren isn&apos;t released yet, and requesting access doesn&apos;t start a subscription.
-            {!siteConfig.subscriptionsActive && ' Licensing across platforms will be confirmed before launch.'}
+            One key works for one person on up to 2 computers, on macOS and Windows. Buy keys for your team and assign each
+            to an employee’s email from your account. Cancel any time.
           </p>
 
           <div className="price-card__team">

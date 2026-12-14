@@ -44,6 +44,9 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var photos: [SitePhoto] = []
     /// Doors and openings, each on a wall.
     var doors: [Door] = []
+    /// Who changed what and when. Saved only when there's some, so files without history are
+    /// unchanged (older apps ignore the key).
+    var activity: [ProjectActivity] = []
 
     // MARK: Scale calibration
 
@@ -218,6 +221,33 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 }
 
 extension ProjectModel {
+    /// Written out because both coding directions are custom.
+    enum CodingKeys: String, CodingKey {
+        case name, canvasMode, pixelsPerMeter, mapRegion, mapOrigin, floorPlanImageData
+        case floorPlanRotationDegrees, cameras, recorders, devices, cableRuns, walls, floors, photos, doors, activity
+    }
+
+    /// Same keys as the synthesized encoding, except `activity` is left out when empty.
+    nonisolated func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(canvasMode, forKey: .canvasMode)
+        try c.encode(pixelsPerMeter, forKey: .pixelsPerMeter)
+        try c.encodeIfPresent(mapRegion, forKey: .mapRegion)
+        try c.encodeIfPresent(mapOrigin, forKey: .mapOrigin)
+        try c.encodeIfPresent(floorPlanImageData, forKey: .floorPlanImageData)
+        try c.encode(floorPlanRotationDegrees, forKey: .floorPlanRotationDegrees)
+        try c.encode(cameras, forKey: .cameras)
+        try c.encode(recorders, forKey: .recorders)
+        try c.encode(devices, forKey: .devices)
+        try c.encode(cableRuns, forKey: .cableRuns)
+        try c.encode(walls, forKey: .walls)
+        try c.encode(floors, forKey: .floors)
+        try c.encode(photos, forKey: .photos)
+        try c.encode(doors, forKey: .doors)
+        if !activity.isEmpty { try c.encode(activity, forKey: .activity) }
+    }
+
     /// Tolerant decoding: keys added in later versions fall back to their defaults.
     nonisolated init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -236,7 +266,8 @@ extension ProjectModel {
             walls: try c.decode(.walls, default: []),
             floors: try c.decode(.floors, default: [.ground()]),
             photos: try c.decode(.photos, default: []),
-            doors: try c.decode(.doors, default: [])
+            doors: try c.decode(.doors, default: []),
+            activity: try c.decode(.activity, default: [])
         )
     }
 }
