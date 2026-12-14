@@ -117,3 +117,20 @@ struct ProjectHistoryTests {
         #expect(!(String(data: data, encoding: .utf8) ?? "").contains("\"activity\""))
     }
 }
+
+@Suite("Project history on save", .serialized)
+@MainActor
+struct ProjectHistorySaveTests {
+    @Test("Saving right after an edit includes it, before its summary is written")
+    func saveRightAway() throws {
+        let saved = ProjectStore.currentEditor
+        defer { ProjectStore.currentEditor = saved }
+        ProjectStore.currentEditor = { ("Wren Worker", "E-7K3QX9") }
+        let document = CamPlanDocument()
+        document.store.project.cameras.append(CameraNode(name: "Lobby", position: .zero))
+        // No pause, no updateActivityEntry(): save at once.
+        let snapshot = try document.snapshot(contentType: .cameraPlan)
+        #expect(snapshot.activity.map(\.summary) == ["Created the project. Added 1 camera"])
+        #expect(snapshot.activity.first?.employeeID == "E-7K3QX9")
+    }
+}

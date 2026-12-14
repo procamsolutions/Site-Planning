@@ -73,3 +73,36 @@ nonisolated enum ProjectChangeSummary {
         return text
     }
 }
+
+extension ProjectActivity {
+    /// The entry still being written: who, and the project as it was when they started.
+    nonisolated struct Pending: Sendable {
+        var id: UUID
+        var employeeID: String
+        var name: String
+        var baseline: ProjectModel
+        var isFirst: Bool
+    }
+
+    /// `history` with the pending entry written in (added, updated, or removed if its changes
+    /// were undone), summarising the changes from its baseline to `current`.
+    nonisolated static func merging(_ pending: Pending?, into history: [ProjectActivity],
+                                    current: ProjectModel, at date: Date = .now) -> [ProjectActivity] {
+        guard let pending else { return history }
+        var summary = ProjectChangeSummary.describe(from: pending.baseline, to: current)
+        if pending.isFirst, let text = summary { summary = "Created the project. \(text)" }
+        var result = history
+        if let index = result.firstIndex(where: { $0.id == pending.id }) {
+            if let summary {
+                result[index].summary = summary
+                result[index].at = date
+                result[index].name = pending.name
+            } else {
+                result.remove(at: index)
+            }
+        } else if let summary {
+            result.append(ProjectActivity(id: pending.id, at: date, employeeID: pending.employeeID, name: pending.name, summary: summary))
+        }
+        return result
+    }
+}

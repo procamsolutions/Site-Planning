@@ -108,6 +108,12 @@ export class ProjectStore {
 
   /** The model as it's written to the file: with its history. */
   projectForSaving(): Project {
+    // A save right after an edit must include it, even if its summary hasn't been written yet.
+    if (this.activityTimer) {
+      clearTimeout(this.activityTimer)
+      this.activityTimer = null
+      this.updateActivityEntry()
+    }
     const { activity, ...rest } = this.project
     void activity
     return this.activity.length ? { ...rest, activity: this.activity } : rest
@@ -123,7 +129,7 @@ export class ProjectStore {
       this.activitySession = { id: newID(), employeeID: editor.employeeID, baseline: before, first: !this.activity.length && isEmptyProject(before) }
     }
     if (this.activityTimer) clearTimeout(this.activityTimer)
-    this.activityTimer = setTimeout(() => this.updateActivityEntry(), 400)
+    this.activityTimer = setTimeout(() => { this.activityTimer = null; this.updateActivityEntry() }, 400)
   }
 
   /** Writes the current entry from the changes since it started, or removes it if they were undone. */

@@ -78,3 +78,13 @@ describe('project history', () => {
     expect(encodeCamPlan(newDocument(emptyProject()))).not.toContain('"activity"')
   })
 })
+
+describe('project history on save', () => {
+  it('includes an edit saved right away, before its summary is written', () => {
+    const store = new ProjectStore(emptyProject())
+    store.editor = { name: 'Wren Worker', employeeID: 'E-7K3QX9' }
+    store.update((p) => { p.cameras.push(newCamera('Lobby', [1, 1])) })
+    // No pause: save at once.
+    expect(store.projectForSaving().activity?.map((e) => e.summary)).toEqual(['Created the project. Added 1 camera'])
+  })
+})

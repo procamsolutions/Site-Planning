@@ -1274,6 +1274,10 @@ extension ProjectStore {
                 && oldValue.devices.isEmpty && oldValue.floorPlanImageData == nil
             activitySession = (UUID(), editor.employeeID, oldValue, isFirst)
         }
+        if let session = activitySession {
+            snapshotBox?.pending = .init(id: session.id, employeeID: editor.employeeID, name: editor.name,
+                                         baseline: session.baseline, isFirst: session.isFirst)
+        }
         activityUpdate?.cancel()
         activityUpdate = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -1285,21 +1289,10 @@ extension ProjectStore {
     /// Writes the current entry from the changes since it started (or removes it if they were undone).
     func updateActivityEntry(editor: (name: String, employeeID: String)? = nil) {
         guard let session = activitySession, let editor = editor ?? Self.currentEditor() else { return }
-        var summary = ProjectChangeSummary.describe(from: session.baseline, to: project)
-        if session.isFirst, let text = summary { summary = "Created the project. \(text)" }
-        var updated = activity
-        if let index = updated.firstIndex(where: { $0.id == session.id }) {
-            if let summary {
-                updated[index].summary = summary
-                updated[index].at = .now
-                updated[index].name = editor.name
-            } else {
-                updated.remove(at: index)
-            }
-        } else if let summary {
-            updated.append(ProjectActivity(id: session.id, at: .now, employeeID: editor.employeeID, name: editor.name, summary: summary))
-            if updated.count > Self.activityLimit { updated.removeFirst(updated.count - Self.activityLimit) }
-        }
+        let pending = ProjectSnapshotBox.PendingEntry(id: session.id, employeeID: editor.employeeID, name: editor.name,
+                                                      baseline: session.baseline, isFirst: session.isFirst)
+        var updated = ProjectActivity.merging(pending, into: activity, current: project)
+        if updated.count > Self.activityLimit { updated.removeFirst(updated.count - Self.activityLimit) }
         if updated != activity { activity = updated }
     }
 }
