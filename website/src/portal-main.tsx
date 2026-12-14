@@ -5,11 +5,11 @@ import '@fontsource-variable/inter';
 import './styles/base.css';
 import './styles/site.css';
 import './styles/portal.css';
-import { AccountPage, DownloadPage, PurchasePage, SuccessPage } from './portal/Pages';
+import { AccountPage, DownloadPage, PricingPage, PurchasePage, SuccessPage } from './portal/Pages';
 
 const root = document.getElementById('root')!;
-const Page = { account: AccountPage, purchase: PurchasePage, success: SuccessPage, download: DownloadPage }[
-  root.dataset.page as 'account' | 'purchase' | 'success' | 'download'
+const Page = { account: AccountPage, purchase: PurchasePage, success: SuccessPage, download: DownloadPage, pricing: PricingPage }[
+  root.dataset.page as 'account' | 'purchase' | 'success' | 'download' | 'pricing'
 ];
 
 createRoot(root).render(

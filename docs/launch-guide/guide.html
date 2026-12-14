@@ -238,8 +238,8 @@
     <div class="step-head"><div class="num-badge">6</div><h3>Stripe account and products</h3><span class="pill must">Must</span><span class="step-cost">2.9% + 30¢ + 0.7% per sale</span></div>
     <ul class="todo">
       <li>Create the Stripe account; add business details and a bank account for payouts.</li>
-      <li>Products → <b>Site Planning</b> with two recurring prices: <b>$14.99 monthly</b> and <b>$139.99 yearly</b>.</li>
-      <li>Copy each price's ID (<code>price_…</code>) into Vercel as <code>STRIPE_PRICE_MONTHLY</code> and <code>STRIPE_PRICE_YEARLY</code>. The plan a key gets comes from these, never from the browser.</li>
+      <li>Product <b>Site Planning Individual</b>: two recurring prices, <b>$14.99 monthly</b> and <b>$139.99 yearly</b> → <code>STRIPE_PRICE_MONTHLY</code>, <code>STRIPE_PRICE_YEARLY</code>.</li>
+      <li>Product <b>Site Planning Team</b>: two recurring prices, per unit, with <b>volume tiers</b>: 1–10 at $9.99, 11–29 at $7.99, 30+ at $5.99 (monthly), and $99.99 / $79.99 / $59.99 (yearly) → <code>STRIPE_PRICE_TEAM_MONTHLY</code>, <code>STRIPE_PRICE_TEAM_YEARLY</code>. The website sends the team size as the quantity; the plan and size a buyer gets always come from Stripe, never from the browser.</li>
       <li>Developers → API keys: copy the <b>secret key</b> into <code>STRIPE_SECRET_KEY</code>.</li>
     </ul>
   </div>
@@ -419,11 +419,13 @@ IP_HASH_SALT=…<br />
 SITE_URL=https://auvren.com<br />
 RESEND_API_KEY=re_…<br />
 MAIL_FROM=Auvren &lt;no-reply@auvren.com&gt;<br /><br />
-<span class="c"># Payments (purchases stay closed until all four are set)</span><br />
+<span class="c"># Payments (purchases stay closed until these are set)</span><br />
 STRIPE_SECRET_KEY=sk_live_…<br />
 STRIPE_WEBHOOK_SECRET=whsec_…<br />
 STRIPE_PRICE_MONTHLY=price_…<br />
-STRIPE_PRICE_YEARLY=price_…
+STRIPE_PRICE_YEARLY=price_…<br />
+STRIPE_PRICE_TEAM_MONTHLY=price_…          <span class="c"># per person, volume tiers</span><br />
+STRIPE_PRICE_TEAM_YEARLY=price_…
   </div>
   <h3>In the code</h3>
   <table>

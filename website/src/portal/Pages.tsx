@@ -9,8 +9,10 @@ import { AuthForms, VerifyEmail } from './AuthForms';
 const money = (n: number) => `$${n.toFixed(2)}`;
 const planName = (plan: 'monthly' | 'yearly') => (plan === 'monthly' ? 'Monthly' : 'Yearly');
 
-function Shell({ title, children, account, onSignOut }: {
+function Shell({ title, children, account, onSignOut, hero }: {
   title: string; children: ReactNode; account?: AccountInfo | null; onSignOut?: () => void;
+  /** Replaces the plain page title with a centred header (the pricing page). */
+  hero?: ReactNode;
 }) {
   return (
     <>
@@ -19,7 +21,7 @@ function Shell({ title, children, account, onSignOut }: {
           <a href="/" aria-label="Auvren home"><Logo /></a>
           <nav className="portal-header__nav" aria-label="Account">
             <a href="/download.html">Download</a>
-            <a href="/purchase.html">Buy</a>
+            <a href="/pricing.html">Pricing</a>
             <a href="/account.html">Account</a>
             {account && onSignOut && <button className="link-btn" onClick={onSignOut}>Sign out</button>}
           </nav>
@@ -27,7 +29,7 @@ function Shell({ title, children, account, onSignOut }: {
       </header>
       <main id="main" className="portal">
         <div className="container portal__inner">
-          <h1 className="h2">{title}</h1>
+          {hero ?? <h1 className="h2">{title}</h1>}
           {children}
         </div>
       </main>
@@ -49,12 +51,15 @@ function useAccount() {
   return { account, setAccount, error, signOut };
 }
 
-function Gate({ account, setAccount, intro, children }: {
+function Gate({ account, setAccount, intro, children, compact = false }: {
   account: AccountInfo | null | undefined; setAccount: (a: AccountInfo) => void; intro?: ReactNode; children: (a: AccountInfo) => ReactNode;
+  /** Inside a narrow column: the form alone, without the brand panel. */
+  compact?: boolean;
 }) {
+  const Wrap = compact ? ({ children: c }: { children: ReactNode }) => <>{c}</> : AuthSplit;
   if (account === undefined) return <p className="muted">Loading…</p>;
-  if (!account) return <AuthSplit>{intro}<AuthForms onAccount={setAccount} /></AuthSplit>;
-  if (!account.verified) return <AuthSplit><VerifyEmail account={account} onVerified={setAccount} /></AuthSplit>;
+  if (!account) return <Wrap>{intro}<AuthForms onAccount={setAccount} /></Wrap>;
+  if (!account.verified) return <Wrap><VerifyEmail account={account} onVerified={setAccount} /></Wrap>;
   return <>{children(account)}</>;
 }
 
@@ -115,6 +120,8 @@ function Dashboard({ account, onAccount }: { account: AccountInfo; onAccount: (a
   useEffect(() => { void load(); }, [load]);
 
   const owned = licenses?.filter((l) => l.owned) ?? [];
+  const individual = owned.filter((l) => !l.team && !l.teamID);
+  const teams = owned.filter((l) => l.team);
   const assigned = licenses?.filter((l) => !l.owned) ?? [];
 
   return (
@@ -133,8 +140,11 @@ function Dashboard({ account, onAccount }: { account: AccountInfo; onAccount: (a
         {error && <p className="form-result form-result--error" role="alert">{error}</p>}
         {licenses === null && !error && <p className="muted">Loading…</p>}
         {licenses && !owned.length && <p className="muted">You haven’t bought a key yet. The app’s free week doesn’t need one.</p>}
-        {owned.map((l) => <LicenseCard key={l.id} license={l} onChange={load} />)}
+        {individual.map((l) => <LicenseCard key={l.id} license={l} onChange={load} />)}
       </section>
+      {teams.map((team) => (
+        <TeamCard key={team.id} team={team} keys={owned.filter((l) => l.id === team.id || l.teamID === team.id)} onChange={load} />
+      ))}
       {assigned.length > 0 && (
         <section className="portal-card" aria-labelledby="assigned-title">
           <h2 id="assigned-title" className="portal-card__title">Keys assigned to you</h2>
@@ -183,7 +193,55 @@ function Profile({ account, onAccount }: { account: AccountInfo; onAccount: (a: 
   );
 }
 
-function LicenseCard({ license, onChange }: { license: LicenseInfo; onChange: () => Promise<void> }) {
+/** A team plan: its size, a form to make keys for employees, and each key. */
+function TeamCard({ team, keys, onChange }: { team: LicenseInfo; keys: LicenseInfo[]; onChange: () => Promise<void> }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = useId();
+  const seats = team.team!;
+  const full = seats.used >= seats.seats;
+  const create = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const email = String(new FormData(form).get('email'));
+    setBusy(true);
+    setError(null);
+    void api('account/create-key', { teamId: team.id, email })
+      .then(async () => { form.reset(); await onChange(); })
+      .catch((err) => setError(message(err)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="portal-card team-card" aria-labelledby={`${id}-title`}>
+      <div className="portal-card__head">
+        <div>
+          <h2 id={`${id}-title`} className="portal-card__title">Team plan · {planName(team.plan)}</h2>
+          <p className="team-card__seats">
+            <b>{seats.used}</b> of <b>{seats.seats}</b> keys in use
+            <span className="team-card__bar" aria-hidden="true"><span style={{ width: `${Math.min(100, (seats.used / seats.seats) * 100)}%` }} /></span>
+          </p>
+        </div>
+        <button className="btn btn--ghost btn--sm" disabled={busy}
+          onClick={() => { setBusy(true); void api<{ url: string }>('account/portal', { licenseId: team.id }).then((r) => { window.location.href = r.data.url; }, (err) => { setError(message(err)); setBusy(false); }); }}>
+          Billing · add people
+        </button>
+      </div>
+      <form className="inline-form team-card__create" onSubmit={create}>
+        <label htmlFor={id}>Make a key for an employee</label>
+        <input id={id} name="email" type="email" required placeholder="employee@company.com" disabled={full} />
+        <button className="btn btn--primary btn--sm" type="submit" disabled={busy || full}>Create key</button>
+        <p className="fineprint">
+          {full ? 'Every key is in use. Add people in Billing, or remove a key below.'
+            : 'They sign in to the app with this email and enter the key. You can move it to someone else later.'}
+        </p>
+      </form>
+      {error && <p className="form-result form-result--error" role="alert">{error}</p>}
+      {keys.map((l) => <LicenseCard key={l.id} license={l} onChange={onChange} removable={l.id !== team.id} />)}
+    </section>
+  );
+}
+
+function LicenseCard({ license, onChange, removable = false }: { license: LicenseInfo; onChange: () => Promise<void>; removable?: boolean }) {
   const [key, setKey] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +268,8 @@ function LicenseCard({ license, onChange }: { license: LicenseInfo; onChange: ()
     <article className="license">
       <header className="license__head">
         <div>
-          <p className="license__plan">{planName(license.plan)} key <span className="mono muted">…{license.hint}</span></p>
+          <p className="license__plan">{license.team || license.teamID ? 'Team key' : `${planName(license.plan)} key`} <span className="mono muted">…{license.hint}</span></p>
+          {license.overTeamSize && <p className="form-result form-result--error">Switched off: the team has more keys than people paid for. Remove a key or add people in Billing.</p>}
           <span className={`status ${license.active ? 'status--current' : 'status--planned'}`}>
             {license.active ? 'Active' : license.status === 'canceled' ? 'Cancelled' : 'Not active'}
           </span>{' '}
@@ -223,10 +282,16 @@ function LicenseCard({ license, onChange }: { license: LicenseInfo; onChange: ()
               Show key
             </button>
           )}
-          {license.owned && (
+          {license.owned && !license.team && !license.teamID && (
             <button className="btn btn--ghost btn--sm" disabled={busy}
               onClick={() => act(async () => { window.location.href = (await api<{ url: string }>('account/portal', { licenseId: license.id })).data.url; })}>
               Billing
+            </button>
+          )}
+          {removable && (
+            <button className="btn btn--ghost btn--sm" disabled={busy}
+              onClick={() => { if (window.confirm('Remove this key? It stops working on its computers, and its place is freed.')) void act(async () => { await api('account/remove-key', { licenseId: license.id }); await onChange(); }); }}>
+              Remove key
             </button>
           )}
         </div>
@@ -281,17 +346,28 @@ function LicenseCard({ license, onChange }: { license: LicenseInfo; onChange: ()
 
 export function PurchasePage() {
   const { account, setAccount, signOut } = useAccount();
-  const initial = new URLSearchParams(window.location.search).get('plan') === 'monthly' ? 'monthly' : 'yearly';
-  const [plan, setPlan] = useState<'monthly' | 'yearly'>(initial);
+  const { plans } = siteConfig.pricing;
+  const params = new URLSearchParams(window.location.search);
+  // ?plan=team&cycle=yearly from the pricing page; ?plan=monthly|yearly from older links.
+  const legacy = params.get('plan') === 'monthly' || params.get('plan') === 'yearly' ? params.get('plan') : null;
+  const [planID, setPlanID] = useState(() => plans.find((p) => p.id === params.get('plan'))?.id ?? 'individual');
+  const [cycle, setCycle] = useState<'monthly' | 'yearly'>(() => ((legacy ?? params.get('cycle')) === 'yearly' ? 'yearly' : 'monthly'));
+  const plan = plans.find((p) => p.id === planID)!;
+  const range = TEAM_RANGES[planID] ?? [1, 1];
+  const [people, setPeople] = useState(range[0]);
+  useEffect(() => setPeople(TEAM_RANGES[planID]?.[0] ?? 1), [planID]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const p = siteConfig.pricing;
+  const each = cycle === 'monthly' ? plan.monthly : plan.yearly;
+  const total = Math.round(each * people * 100) / 100;
+  const team = planID !== 'individual';
 
   const checkout = async () => {
     setBusy(true);
     setError(null);
     try {
-      window.location.href = (await api<{ url: string }>('checkout', { plan })).data.url;
+      const body = team ? { plan: 'team', cycle, people } : { plan: 'individual', cycle };
+      window.location.href = (await api<{ url: string }>('checkout', body)).data.url;
     } catch (e) {
       setError(e instanceof ApiError && e.code === 'checkout_closed'
         ? 'Checkout isn’t open yet. Your account is ready, and the app’s free week works now.'
@@ -301,37 +377,65 @@ export function PurchasePage() {
   };
 
   return (
-    <Shell title="Buy a license key" account={account} onSignOut={signOut}>
+    <Shell title="Buy license keys" account={account} onSignOut={signOut}>
       <div className="purchase">
         <section className="portal-card" aria-labelledby="plan-title">
-          <h2 id="plan-title" className="portal-card__title">{p.planName} plan</h2>
-          <fieldset className="plan-choice">
-            <legend className="visually-hidden">Billing period</legend>
+          <h2 id="plan-title" className="portal-card__title">Your plan</h2>
+          <div className="cycle-switch" role="radiogroup" aria-label="Billing period">
             {(['monthly', 'yearly'] as const).map((c) => (
-              <label key={c} className={`plan-option${plan === c ? ' is-on' : ''}`}>
-                <input type="radio" name="plan" value={c} checked={plan === c} onChange={() => setPlan(c)} />
-                <span className="plan-option__name">{planName(c)}</span>
-                <span className="plan-option__price num">{money(c === 'monthly' ? p.monthly : p.yearly)}<small>/{c === 'monthly' ? 'month' : 'year'}</small></span>
+              <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
+                {c === 'monthly' ? 'Monthly' : 'Yearly'}
+                {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+              </button>
+            ))}
+          </div>
+          <fieldset className="plan-choice plan-choice--four">
+            <legend className="visually-hidden">Plan</legend>
+            {plans.map((p) => (
+              <label key={p.id} className={`plan-option${planID === p.id ? ' is-on' : ''}`}>
+                <input type="radio" name="plan" value={p.id} checked={planID === p.id} onChange={() => setPlanID(p.id)} />
+                <span className="plan-option__name">{p.name} · {p.people}</span>
+                <span className="plan-option__price num">{money(cycle === 'monthly' ? p.monthly : p.yearly)}
+                  <small>{p.id === 'individual' ? '' : '/person'}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
               </label>
             ))}
           </fieldset>
-          <ul className="price-card__features">{p.features.map((f) => <li key={f}>{f}</li>)}</ul>
+          {team && (
+            <div className="people-picker">
+              <label htmlFor="people">Number of people</label>
+              <div className="people-picker__row">
+                <button type="button" className="btn btn--ghost btn--sm" aria-label="Fewer people" disabled={people <= range[0]}
+                  onClick={() => setPeople(Math.max(range[0], people - 1))}>−</button>
+                <input id="people" type="number" inputMode="numeric" min={range[0]} max={range[1]} value={people}
+                  onChange={(e) => setPeople(Math.min(range[1], Math.max(range[0], Math.trunc(Number(e.target.value) || range[0]))))} />
+                <button type="button" className="btn btn--ghost btn--sm" aria-label="More people" disabled={people >= range[1]}
+                  onClick={() => setPeople(Math.min(range[1], people + 1))}>+</button>
+                <span className="muted">{plan.people}</span>
+              </div>
+            </div>
+          )}
+          <p className="purchase-total num">
+            <span>Total</span>
+            <b>{money(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
+          </p>
+          <ul className="plan-card__features purchase-features">{plan.features.map((f) => <li key={f}>{f}</li>)}</ul>
           <p className="fineprint">
-            Your key appears on the next page and in your account as soon as the payment goes through. It works for the
-            email it’s assigned to (yours, until you give it to someone), on up to 2 computers, on macOS and Windows.
-            Cancel any time in Billing; the key keeps working until the end of the period you paid for.
+            {team
+              ? `You get ${people} keys. Create one for each employee on your account page and assign it to their email; each works on up to 2 computers.`
+              : 'Your key appears on the next page and in your account as soon as the payment goes through. It works on up to 2 computers.'}
+            {' '}Cancel any time in Billing; keys keep working until the end of the period you paid for. <a href="/pricing.html">Compare plans</a>
           </p>
         </section>
         <section className="portal-card" aria-labelledby="buyer-title">
           <h2 id="buyer-title" className="portal-card__title">{account?.verified ? 'Checkout' : 'Your account'}</h2>
-          <Gate account={account} setAccount={setAccount}
+          <Gate account={account} setAccount={setAccount} compact
             intro={<p className="auth__intro">Keys belong to an account, so you can manage them and give them to employees. Sign in or create one to continue.</p>}>
             {(a) => (
               <>
                 <p>Buying as <strong>{a.name}</strong> ({a.email}).</p>
                 {error && <p className="form-result form-result--error" role="alert">{error}</p>}
                 <button className="btn btn--primary btn--block btn--lg" onClick={checkout} disabled={busy}>
-                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${money(plan === 'monthly' ? p.monthly : p.yearly)}`}
+                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${money(total)}`}
                 </button>
                 <p className="fineprint">Payment is handled by Stripe. Auvren never sees your card details.</p>
               </>
@@ -342,6 +446,9 @@ export function PurchasePage() {
     </Shell>
   );
 }
+
+/** People allowed on each team plan. */
+const TEAM_RANGES: Record<string, [number, number]> = { individual: [1, 1], team: [5, 10], business: [11, 29], enterprise: [30, 500] };
 
 // MARK: Purchase success
 
@@ -430,3 +537,93 @@ export function DownloadPage() {
     </Shell>
   );
 }
+
+// MARK: Pricing
+
+type Cycle = 'monthly' | 'yearly';
+
+export function PricingPage() {
+  const { account, signOut } = useAccount();
+  const [cycle, setCycle] = useState<Cycle>('monthly');
+  const { plans, features } = siteConfig.pricing;
+  const hero = (
+    <header className="pricing-hero">
+      <p className="eyebrow">Pricing</p>
+      <h1 className="pricing-hero__title">Simple pricing that grows with your team</h1>
+      <p className="lede">One price per person, and the bigger the team, the less each person costs. Try it free for 7 days first.</p>
+      <div className="cycle-switch" role="radiogroup" aria-label="Billing period">
+        {(['monthly', 'yearly'] as const).map((c) => (
+          <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
+            {c === 'monthly' ? 'Monthly' : 'Yearly'}
+            {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+          </button>
+        ))}
+      </div>
+    </header>
+  );
+  return (
+    <Shell title="Pricing" account={account} onSignOut={signOut} hero={hero}>
+      <div className="plan-grid">
+        {plans.map((plan) => {
+          const price = cycle === 'monthly' ? plan.monthly : plan.yearly;
+          const team = plan.id !== 'individual';
+          const highlight = 'highlight' in plan && plan.highlight;
+          const saving = Math.round((plan.monthly * 12 - plan.yearly) * 100) / 100;
+          return (
+            <article key={plan.id} className={`plan-card${highlight ? ' plan-card--highlight' : ''}`}>
+              {highlight && <span className="plan-card__badge">Most popular</span>}
+              <header className="plan-card__head">
+                <h2 className="plan-card__name">{plan.name}</h2>
+                <p className="plan-card__people">{plan.people}</p>
+                <p className="plan-card__blurb">{plan.blurb}</p>
+              </header>
+              <div className="plan-card__pricing">
+                <p className="plan-card__price num">{money(price)}</p>
+                <p className="plan-card__unit">{team ? 'per person, ' : ''}per {cycle === 'monthly' ? 'month' : 'year'}</p>
+                <p className="plan-card__detail num">
+                  {cycle === 'yearly'
+                    ? <>{money(Math.round((price / 12) * 100) / 100)}/month · <span className="plan-card__save">save {money(saving)}{team ? '/person' : ''}</span></>
+                    : team ? `From ${money(Math.round(price * plan.minPeople * 100) / 100)}/month for ${plan.minPeople} people` : 'Billed monthly · cancel any time'}
+                </p>
+              </div>
+              <a className={`btn ${highlight ? 'btn--primary' : 'btn--ghost'} btn--block`} href={`/purchase.html?plan=${plan.id}&cycle=${cycle}`}>
+                {team ? `Choose ${plan.name}` : 'Buy Individual'}
+              </a>
+              <ul className="plan-card__features">
+                {plan.features.map((f) => <li key={f}>{f}</li>)}
+              </ul>
+            </article>
+          );
+        })}
+      </div>
+
+      <section className="plan-common" aria-labelledby="included-title">
+        <h2 id="included-title" className="plan-common__title">Every plan includes</h2>
+        <ul className="plan-common__list">
+          {[...features, 'macOS and Windows apps', 'Up to 2 computers per person', '7-day free trial, no card needed'].map((f) => <li key={f}>{f}</li>)}
+        </ul>
+      </section>
+
+      <section className="faq" aria-labelledby="faq-title">
+        <h2 id="faq-title" className="plan-common__title">Questions</h2>
+        <div className="faq__grid">
+          {FAQ.map(([q, a]) => (
+            <details key={q} className="faq__item">
+              <summary>{q}</summary>
+              <p>{a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+    </Shell>
+  );
+}
+
+const FAQ: [string, string][] = [
+  ['How do team keys work?', 'After you buy a team plan, create a key for each employee on your account page and assign it to their email. They sign in to the app with that email and enter the key. You can move a key to someone else at any time.'],
+  ['What happens after the free week?', 'The app asks for a license key. Your projects stay on your computer and open again as soon as a key is entered.'],
+  ['Can I change plans or team size?', 'Yes. Add or remove people, or switch between monthly and yearly, from Billing on your account page. Stripe adjusts the next bill.'],
+  ['How do I cancel?', 'Open Billing on your account page and cancel. Keys keep working until the end of the period you paid for.'],
+  ['Where can I buy?', 'Keys are sold only here on the website, so you always know you have a genuine key.'],
+  ['Does it work offline?', 'Yes. The app checks in with us now and then, and keeps working for up to 14 days without an internet connection.'],
+];

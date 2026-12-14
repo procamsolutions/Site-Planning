@@ -19,12 +19,12 @@ const clock = { now: 1_800_000_000 };
 class FakePayments implements Payments {
   sessions = new Map<string, CheckoutInfo>();
   created: string[] = [];
-  async createCheckout(priceId: string, _success: string, _cancel: string, accountId: string, email: string) {
+  async createCheckout(priceId: string, _success: string, _cancel: string, accountId: string, email: string, quantity = 1) {
     const id = `cs_test_${randomBytes(24).toString('hex')}`;
     this.created.push(priceId);
     this.sessions.set(id, {
       sessionId: id, complete: false, paid: false, customerId: 'cus_1', subscriptionId: `sub_${id.slice(-8)}`,
-      priceId, subscriptionStatus: 'incomplete', periodEnd: null, email, created: clock.now, accountId,
+      priceId, subscriptionStatus: 'incomplete', periodEnd: null, email, created: clock.now, accountId, quantity,
     });
     return { url: `https://checkout.stripe.test/${id}` };
   }
@@ -60,6 +60,8 @@ beforeEach(async () => {
     SITE_URL: `${SITE}/`,
     STRIPE_PRICE_MONTHLY: 'price_month',
     STRIPE_PRICE_YEARLY: 'price_year',
+    STRIPE_PRICE_TEAM_MONTHLY: 'price_team_month',
+    STRIPE_PRICE_TEAM_YEARLY: 'price_team_year',
   };
   const mailer = { send: async (to: string, _subject: string, text: string) => { outbox.push({ to, text }); } };
   ctx = (await createContext(env, async (text: string, params: unknown[] = []) =>
@@ -406,6 +408,117 @@ describe('when not set up', () => {
     const owner = await webUser('tia@example.com');
     expect((await call('checkout', { plan: 'monthly' }, owner)).status).toBe(503);
     expect(await createContext({}, async () => [])).toBeNull();
+  });
+});
+
+describe('team plans', () => {
+  /** Buys a team plan for `people` people; returns the owner's key and the team's ID. */
+  async function buyTeam(owner: Caller, people: number, cycle: 'monthly' | 'yearly' = 'monthly') {
+    const res = await call('checkout', { plan: 'team', cycle, people }, owner);
+    expect(res.status).toBe(200);
+    const sessionId = (await res.json()).url.split('/').pop();
+    payments.pay(sessionId, clock.now + 30 * 86400);
+    const { key } = await (await call('checkoutSession', { sessionId }, owner)).json();
+    const team = (await ctx.store.licenseBySession(sessionId))!;
+    return { key, teamId: team.id, sessionId, team };
+  }
+
+  it('charges per person at the team price, for 5 to 500 people', async () => {
+    const owner = await webUser('teamboss@example.com');
+    for (const people of [4, 501, 2.5, '10', null]) {
+      expect((await call('checkout', { plan: 'team', cycle: 'monthly', people }, owner)).status, String(people)).toBe(400);
+    }
+    const { team } = await buyTeam(owner, 7, 'yearly');
+    expect(payments.created.at(-1)).toBe('price_team_year');
+    const session = [...payments.sessions.values()].at(-1)!;
+    expect(session.quantity).toBe(7);
+    expect(team).toMatchObject({ seats: 7, plan: 'yearly' });
+    // Individual checkouts stay at one person, whatever the browser says.
+    await call('checkout', { plan: 'individual', cycle: 'monthly', people: 40 }, owner);
+    expect([...payments.sessions.values()].at(-1)!.quantity).toBe(1);
+  });
+
+  it('lets the owner create keys up to the team size, each working only for its employee', async () => {
+    const owner = await webUser('crew@example.com', 'Crew Boss');
+    const { teamId } = await buyTeam(owner, 5);
+    const made: string[] = [];
+    for (let n = 1; n <= 4; n++) {
+      const res = await call('createTeamKey', { teamId, email: `tech${n}@example.com` }, owner);
+      expect(res.status).toBe(200);
+      made.push((await res.json()).id);
+    }
+    const full = await call('createTeamKey', { teamId, email: 'tech5@example.com' }, owner);
+    expect(full.status).toBe(409);
+    expect((await full.json()).error).toBe('team_full');
+
+    const list = (await (await call('licenses', {}, owner)).json()).licenses;
+    expect(list.find((l: { id: string }) => l.id === teamId).team).toEqual({ seats: 5, used: 5 });
+    // The owner reveals the key and gives it to the employee.
+    const { key } = await (await call('revealKey', { licenseId: made[0] }, owner)).json();
+    const tech = await appUser('tech1@example.com', 'Tech One');
+    expect((await call('activate', { key, deviceId: device(31), deviceName: 'Van laptop' }, tech)).status).toBe(200);
+    expect((await (await call('activate', { key, deviceId: device(32), deviceName: 'PC' }, await appUser('tech2@example.com'))).json()).error)
+      .toBe('email_mismatch');
+
+    // Removing a key frees its place; the purchase's own key can't be removed.
+    expect((await call('removeTeamKey', { licenseId: made[3] }, owner)).status).toBe(200);
+    expect((await call('removeTeamKey', { licenseId: teamId }, owner)).status).toBe(404);
+    expect((await call('createTeamKey', { teamId, email: 'tech5@example.com' }, owner)).status).toBe(200);
+  });
+
+  it('only the owner can make or remove team keys', async () => {
+    const owner = await webUser('own@example.com');
+    const { teamId } = await buyTeam(owner, 5);
+    const other = await webUser('other@example.com');
+    expect((await call('createTeamKey', { teamId, email: 'x@example.com' }, other)).status).toBe(404);
+    const { id } = await (await call('createTeamKey', { teamId, email: 'x@example.com' }, owner)).json();
+    expect((await call('removeTeamKey', { licenseId: id }, other)).status).toBe(404);
+    expect((await call('createTeamKey', { teamId, email: 'x@example.com' }, { ...owner, origin: 'https://evil.example' })).status).toBe(403);
+  });
+
+  it('follows the team subscription, and a smaller team switches off its newest keys', async () => {
+    const owner = await webUser('shrink@example.com');
+    const { teamId, team } = await buyTeam(owner, 6);
+    const ids: string[] = [];
+    for (let n = 1; n <= 5; n++) ids.push((await (await call('createTeamKey', { teamId, email: `w${n}@example.com` }, owner)).json()).id);
+    const keyOf = async (id: string) => (await (await call('revealKey', { licenseId: id }, owner)).json()).key;
+    const first = await appUser('w1@example.com'), last = await appUser('w5@example.com');
+    const firstKey = await keyOf(ids[0]), lastKey = await keyOf(ids[4]);
+    expect((await call('activate', { key: lastKey, deviceId: device(41), deviceName: 'PC' }, last)).status).toBe(200);
+
+    const change = async (status: string, quantity: number, id: string) => {
+      const raw = JSON.stringify({ id, type: 'subscription.changed', subscription: {
+        subscriptionId: team.stripeSubscription, status, priceId: 'price_team_month', periodEnd: clock.now + 30 * 86400, quantity } });
+      expect((await call('stripeWebhook', null, {}, { raw, headers: { 'stripe-signature': sign(raw) } })).status).toBe(200);
+    };
+    await change('active', 5, 'evt_shrink');
+    const refused = await call('validate', { key: lastKey, deviceId: device(41) }, last);
+    expect((await refused.json()).error).toBe('over_team_size');
+    expect((await call('activate', { key: firstKey, deviceId: device(42), deviceName: 'PC' }, first)).status).toBe(200);
+    const view = (await (await call('licenses', {}, owner)).json()).licenses;
+    expect(view.find((l: { id: string }) => l.id === ids[4]).overTeamSize).toBe(true);
+
+    // Cancelling the team stops every key.
+    await change('canceled', 5, 'evt_cancel_team');
+    expect((await (await call('validate', { key: firstKey, deviceId: device(42) }, first)).json()).error).toBe('subscription_inactive');
+  });
+});
+
+describe('the session cookie', () => {
+  it('is Secure with the __Host- prefix on https, and plain on local http so every browser keeps it', async () => {
+    const https = await call('signup', { name: 'A', email: 'a1@example.com', password: 'long enough pass' });
+    expect(https.headers.get('set-cookie')).toMatch(/^__Host-auvren_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax/);
+    ctx.siteURL = 'http://localhost:5180';
+    const local = await handlers.signup(ctx, new Request('http://localhost:5180/api/auth/signup', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost:5180', 'x-real-ip': '10.9.9.9' },
+      body: JSON.stringify({ name: 'B', email: 'b1@example.com', password: 'long enough pass' }) }));
+    const header = local.headers.get('set-cookie')!;
+    expect(header).toMatch(/^auvren_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+    expect(header).not.toMatch(/Secure/);
+    const token = /auvren_session=([^;]+)/.exec(header)![1];
+    const me = await handlers.me(ctx, new Request('http://localhost:5180/api/auth/me', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost:5180', cookie: `auvren_session=${token}` }, body: '{}' }));
+    expect(me.status).toBe(200);
   });
 });
 

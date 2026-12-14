@@ -11,6 +11,15 @@ function devApi(): Plugin {
     name: 'auvren-dev-api',
     apply: 'serve',
     configureServer(server) {
+      // AUVREN_DEV_SEED=1 adds demo accounts with keys (see server/devSeed.ts).
+      if (process.env.AUVREN_DEV_SEED === '1') {
+        server.httpServer?.once('listening', async () => {
+          const { context } = (await server.ssrLoadModule(resolve(import.meta.dirname, 'server/context.ts'))) as typeof import('./server/context');
+          const { seedDemo } = (await server.ssrLoadModule(resolve(import.meta.dirname, 'server/devSeed.ts'))) as typeof import('./server/devSeed');
+          const ctx = await context();
+          if (ctx) await seedDemo(ctx);
+        });
+      }
       server.middlewares.use(async (req, res, next) => {
         if (!req.url?.startsWith('/api/')) return next();
         try {
@@ -57,6 +66,7 @@ const config = {
         purchase: resolve(import.meta.dirname, 'purchase.html'),
         success: resolve(import.meta.dirname, 'purchase-success.html'),
         download: resolve(import.meta.dirname, 'download.html'),
+        pricing: resolve(import.meta.dirname, 'pricing.html'),
       },
     },
   },

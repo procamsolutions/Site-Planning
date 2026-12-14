@@ -3018,3 +3018,4 @@ input[type='range']:focus-visible::-moz-range-thumb {
   justify-content: center;
   gap: 10px;
 }
+.price-card__compare { display: block; text-align: center; margin-top: 12px; }

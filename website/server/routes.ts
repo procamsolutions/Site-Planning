@@ -17,6 +17,8 @@ export const ROUTES: Record<string, HandlerName> = {
   'account/assign': 'assign',
   'account/remove-device': 'removeDevice',
   'account/portal': 'portal',
+  'account/create-key': 'createTeamKey',
+  'account/remove-key': 'removeTeamKey',
   'app/trial': 'trial',
   'app/activate': 'activate',
   'app/validate': 'validate',

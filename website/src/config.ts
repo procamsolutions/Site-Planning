@@ -46,6 +46,32 @@ export const siteConfig = {
       'PDF and CSV exports',
       'Local project files',
     ],
+    /**
+     * Plans on the Pricing page, per person. Keys are sold only on the website. Team plans let the
+     * buyer create a key for each employee from their account, up to the plan's number of people.
+     */
+    plans: [
+      {
+        id: 'individual', name: 'Individual', people: '1 person', minPeople: 1, monthly: 14.99, yearly: 139.99,
+        blurb: 'For an installer working on their own.',
+        features: ['The full app on macOS and Windows', 'Use it on up to 2 computers', 'Project history with your employee ID'],
+      },
+      {
+        id: 'team', name: 'Team', people: '5–10 people', minPeople: 5, monthly: 9.99, yearly: 99.99, highlight: true,
+        blurb: 'For small installation crews.',
+        features: ['Everything in Individual', 'Create a key for each employee from your account', 'See who changed what in every project', 'One bill for the whole team'],
+      },
+      {
+        id: 'business', name: 'Business', people: '11–29 people', minPeople: 11, monthly: 7.99, yearly: 79.99,
+        blurb: 'For growing integrators.',
+        features: ['Everything in Team', 'Move keys between employees any time', 'Add or remove people as you grow'],
+      },
+      {
+        id: 'enterprise', name: 'Enterprise', people: '30+ people', minPeople: 30, monthly: 5.99, yearly: 59.99,
+        blurb: 'For large companies. 50+? Talk to us.',
+        features: ['Everything in Business', 'Our lowest price per person', 'Custom terms for 50 or more people'],
+      },
+    ],
   },
 
   /**

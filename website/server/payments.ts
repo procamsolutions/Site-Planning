@@ -18,6 +18,8 @@ export interface CheckoutInfo {
   created: number;
   /** The buyer's account, as the server attached it when it created the checkout. */
   accountId: string | null;
+  /** How many people the subscription is for (1 for individual plans). */
+  quantity: number;
 }
 
 export interface SubscriptionInfo {
@@ -25,6 +27,7 @@ export interface SubscriptionInfo {
   status: string;
   priceId: string | null;
   periodEnd: number;
+  quantity: number;
 }
 
 export type PaymentEvent =
@@ -34,7 +37,7 @@ export type PaymentEvent =
 
 export interface Payments {
   /** `accountId` goes on the checkout as Stripe's client_reference_id, set by the server only. */
-  createCheckout(priceId: string, successUrl: string, cancelUrl: string, accountId: string, email: string): Promise<{ url: string }>;
+  createCheckout(priceId: string, successUrl: string, cancelUrl: string, accountId: string, email: string, quantity?: number): Promise<{ url: string }>;
   /** Straight from the provider's API, or null if there is no such session. */
   checkout(sessionId: string): Promise<CheckoutInfo | null>;
   /** Throws unless the body carries a valid signature from the provider. */
@@ -42,7 +45,7 @@ export interface Payments {
   portalUrl(customerId: string, returnUrl: string): Promise<string>;
 }
 
-type Sub = { id: string; status: string; items: { data: { price: { id: string }; current_period_end?: number }[] }; current_period_end?: number };
+type Sub = { id: string; status: string; items: { data: { price: { id: string }; quantity?: number; current_period_end?: number }[] }; current_period_end?: number };
 
 /** Price and period end, from the item (current API) or the subscription (older API versions). */
 function subscriptionInfo(subscription: Sub): SubscriptionInfo {
@@ -52,6 +55,7 @@ function subscriptionInfo(subscription: Sub): SubscriptionInfo {
     status: subscription.status,
     priceId: item?.price.id ?? null,
     periodEnd: item?.current_period_end ?? subscription.current_period_end ?? 0,
+    quantity: item?.quantity ?? 1,
   };
 }
 
@@ -62,12 +66,12 @@ export class StripePayments implements Payments {
     this.stripe = new Stripe(secretKey);
   }
 
-  async createCheckout(priceId: string, successUrl: string, cancelUrl: string, accountId: string, email: string) {
+  async createCheckout(priceId: string, successUrl: string, cancelUrl: string, accountId: string, email: string, quantity = 1) {
     const session = await this.stripe.checkout.sessions.create({
       mode: 'subscription',
       client_reference_id: accountId,
       customer_email: email,
-      line_items: [{ price: priceId, quantity: 1 }],
+      line_items: [{ price: priceId, quantity }],
       success_url: successUrl,
       cancel_url: cancelUrl,
       allow_promotion_codes: true,
@@ -99,6 +103,7 @@ export class StripePayments implements Payments {
       email: session.customer_details?.email ?? null,
       created: session.created,
       accountId: session.client_reference_id ?? null,
+      quantity: subscription?.quantity ?? 1,
     };
   }
 

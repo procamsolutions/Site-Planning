@@ -5,7 +5,7 @@ const NAV = [
   { href: '#product', label: 'Product' },
   { href: '#workflow', label: 'Workflow' },
   { href: '/download.html', label: 'Download' },
-  { href: '#pricing', label: 'Pricing' },
+  { href: '/pricing.html', label: 'Pricing' },
   { href: '#company', label: 'Company' },
 ];
 

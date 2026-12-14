@@ -50,6 +50,12 @@ export interface LicenseView {
   assignedEmail: string;
   /** Who has the account with the assigned email, if anyone has signed up with it yet. */
   assignee: { name: string; employeeID: string } | null;
+  /** Team purchase: how many people are paid for and how many keys exist. */
+  team: { seats: number; used: number } | null;
+  /** Team key: the purchase it belongs to. */
+  teamID: string | null;
+  /** Past the team's paid size (it was made smaller): this key doesn't work until one is removed. */
+  overTeamSize: boolean;
   /** Whether the signed-in account bought it (and can manage it). */
   owned: boolean;
   /** The last five characters, so keys can be told apart without showing them. */
@@ -64,7 +70,21 @@ export class Licensing {
     /** Stripe price ID → plan. Only these prices make licenses. */
     private prices: Record<string, Plan>,
     private now: () => number = () => Math.floor(Date.now() / 1000),
+    /** Team prices (charged per person, quantity = people) → billing period. */
+    private teamPrices: Record<string, Plan> = {},
   ) {}
+
+  /** The purchase a key follows: itself, or for a team key, the team's purchase. */
+  private async root(license: License): Promise<License> {
+    return license.teamID ? (await this.store.licenseByID(license.teamID)) ?? license : license;
+  }
+
+  /** For team keys: whether this key is past the number of people paid for. */
+  private async overTeamSize(license: License, root: License): Promise<boolean> {
+    if (root.seats == null) return false;
+    const keys = await this.store.teamKeys(root.id);
+    return keys.findIndex((k) => k.id === license.id) >= root.seats;
+  }
 
   private issue(payload: Omit<TokenPayload, 'v' | 'iat'>): Issued {
     const token = signToken({ v: 1, iat: this.now(), ...payload }, this.keys.privateKey);
@@ -94,7 +114,8 @@ export class Licensing {
    */
   async fulfil(checkout: CheckoutInfo): Promise<Result<{ license: License; key: string }>> {
     if (!checkout.complete || !checkout.paid) return fail(409, 'not_paid', 'This checkout hasn’t been paid yet.');
-    const plan = checkout.priceId ? this.prices[checkout.priceId] : undefined;
+    const team = !!checkout.priceId && Object.hasOwn(this.teamPrices, checkout.priceId);
+    const plan = checkout.priceId ? (team ? this.teamPrices[checkout.priceId] : this.prices[checkout.priceId]) : undefined;
     if (!plan || !checkout.subscriptionId) return fail(409, 'unknown_price', 'This checkout isn’t for a Site Planning plan.');
     const existing = await this.store.licenseBySession(checkout.sessionId);
     if (existing) return { ok: true, value: { license: existing, key: decrypt(existing.keySealed, this.keys.encryptionKey) } };
@@ -108,6 +129,7 @@ export class Licensing {
       status: checkout.subscriptionStatus ?? 'active', periodEnd: checkout.periodEnd ?? this.now(),
       checkoutSession: checkout.sessionId, stripeCustomer: checkout.customerId, stripeSubscription: checkout.subscriptionId,
       email: checkout.email, ownerAccount: owner.id, assignedEmail: owner.email, createdAt: this.now(),
+      seats: team ? Math.max(1, Math.trunc(checkout.quantity)) : null, teamID: null,
     });
     // If another request stored one first, this is that license and its key.
     return { ok: true, value: { license, key: decrypt(license.keySealed, this.keys.encryptionKey) } };
@@ -125,8 +147,9 @@ export class Licensing {
   }
 
   async subscriptionChanged(info: SubscriptionInfo): Promise<void> {
-    const plan = info.priceId ? this.prices[info.priceId] ?? null : null;
-    await this.store.updateSubscription(info.subscriptionId, info.status, info.periodEnd, plan);
+    const team = !!info.priceId && Object.hasOwn(this.teamPrices, info.priceId);
+    const plan = info.priceId ? (team ? this.teamPrices[info.priceId] : this.prices[info.priceId]) ?? null : null;
+    await this.store.updateSubscription(info.subscriptionId, info.status, info.periodEnd, plan, team ? info.quantity : null);
   }
 
   // MARK: Using a key in the apps
@@ -139,18 +162,23 @@ export class Licensing {
     return license && license.plan === parsed.plan ? license : null;
   }
 
-  /** The key, if this signed-in account may use it. */
-  private async usable(key: unknown, account: Account): Promise<Result<License>> {
+  /** The key, if this signed-in account may use it, with the purchase it follows. */
+  private async usable(key: unknown, account: Account): Promise<Result<{ license: License; root: License }>> {
     const license = await this.license(key);
     if (!license) return BAD_KEY;
     if (!account.verified) return UNVERIFIED;
     if (license.assignedEmail !== account.email) return EMAIL_MISMATCH;
-    return { ok: true, value: license };
+    const root = await this.root(license);
+    if (await this.overTeamSize(license, root)) {
+      return fail(403, 'over_team_size', 'Your team has more keys than people paid for. Ask the account owner to remove a key or add people in Billing.');
+    }
+    return { ok: true, value: { license, root } };
   }
 
-  private licensedToken(license: License, device: string): Result<Issued> {
-    if (!this.live(license)) return fail(403, 'subscription_inactive', 'This subscription isn’t active. Renew it to keep using the app.');
-    const exp = Math.min(license.periodEnd + GRACE_SECONDS, this.now() + TOKEN_MAX_SECONDS);
+  /** A token for the key; a team key's status and dates are its team's. */
+  private licensedToken({ license, root }: { license: License; root: License }, device: string): Result<Issued> {
+    if (!this.live(root)) return fail(403, 'subscription_inactive', 'This subscription isn’t active. Renew it to keep using the app.');
+    const exp = Math.min(root.periodEnd + GRACE_SECONDS, this.now() + TOKEN_MAX_SECONDS);
     return { ok: true, value: this.issue({ plan: license.plan, dev: device, lic: license.id, exp }) };
   }
 
@@ -161,7 +189,7 @@ export class Licensing {
     const token = this.licensedToken(usable.value, device);
     if (!token.ok) return token;
     const name = deviceName.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80) || 'Computer';
-    if (!(await this.store.activate(usable.value.id, device, name, this.now(), DEVICE_LIMIT))) {
+    if (!(await this.store.activate(usable.value.license.id, device, name, this.now(), DEVICE_LIMIT))) {
       return fail(409, 'device_limit', `This key is already in use on ${DEVICE_LIMIT} computers. Remove one on your account page first.`);
     }
     return token;
@@ -171,7 +199,7 @@ export class Licensing {
   async refresh(key: unknown, device: string, account: Account): Promise<Result<Issued>> {
     const usable = await this.usable(key, account);
     if (!usable.ok) return usable;
-    if (!(await this.store.touch(usable.value.id, device, this.now()))) {
+    if (!(await this.store.touch(usable.value.license.id, device, this.now()))) {
       return fail(403, 'not_activated', 'This computer was removed from the key. Enter the key again to use it here.');
     }
     return this.licensedToken(usable.value, device);
@@ -181,7 +209,7 @@ export class Licensing {
   async deactivate(key: unknown, device: string, account: Account): Promise<Result<null>> {
     const usable = await this.usable(key, account);
     if (!usable.ok) return usable;
-    await this.store.deactivate(usable.value.id, device);
+    await this.store.deactivate(usable.value.license.id, device);
     return { ok: true, value: null };
   }
 
@@ -190,8 +218,11 @@ export class Licensing {
   private async view(license: License, account: Account, people: Map<string, Account>): Promise<LicenseView> {
     const key = decrypt(license.keySealed, this.keys.encryptionKey);
     const person = people.get(license.assignedEmail);
+    const root = await this.root(license);
+    const team = license.seats != null ? { seats: license.seats, used: (await this.store.teamKeys(license.id)).length } : null;
     return {
-      id: license.id, plan: license.plan, status: license.status, active: this.live(license), periodEnd: license.periodEnd,
+      id: license.id, plan: license.plan, status: root.status, active: this.live(root), periodEnd: root.periodEnd,
+      team, teamID: license.teamID, overTeamSize: await this.overTeamSize(license, root),
       assignedEmail: license.assignedEmail,
       assignee: person?.verified ? { name: person.name, employeeID: person.publicID } : null,
       owned: license.ownerAccount === account.id, hint: key.slice(-5),
@@ -241,7 +272,34 @@ export class Licensing {
   /** The Stripe customer behind one of the account's own keys, for the billing portal. */
   async customerFor(account: Account, licenseID: unknown): Promise<Result<string>> {
     const license = typeof licenseID === 'string' ? await this.store.licenseOwned(licenseID, account.id) : null;
-    if (!license?.stripeCustomer) return fail(404, 'not_found', 'No such key on this account.');
-    return { ok: true, value: license.stripeCustomer };
+    const root = license && await this.root(license);
+    if (!root?.stripeCustomer) return fail(404, 'not_found', 'No such key on this account.');
+    return { ok: true, value: root.stripeCustomer };
+  }
+
+  // MARK: Team keys
+
+  /** The owner makes a key for an employee, up to the number of people the team paid for. */
+  async createTeamKey(account: Account, teamID: unknown, email: string): Promise<Result<{ id: string }>> {
+    if (!account.verified) return UNVERIFIED;
+    const team = typeof teamID === 'string' ? await this.store.licenseOwned(teamID, account.id) : null;
+    if (!team || team.seats == null) return fail(404, 'not_found', 'No such team plan on this account.');
+    const key = generateLicenseKey(team.plan);
+    const id = randomUUID();
+    const created = await this.store.insertTeamKey({
+      id, keyHash: keyHash(key), keySealed: encrypt(key, this.keys.encryptionKey), plan: team.plan, status: team.status,
+      periodEnd: team.periodEnd, checkoutSession: `${team.checkoutSession}:${id}`, stripeCustomer: null, stripeSubscription: null,
+      email: null, ownerAccount: account.id, assignedEmail: email, createdAt: this.now(), seats: null, teamID: team.id,
+    }, team);
+    if (!created) return fail(409, 'team_full', `All ${team.seats} keys are in use. Add people in Billing to make more.`);
+    return { ok: true, value: { id } };
+  }
+
+  /** The owner removes an employee's key (the purchase's own key stays). Its computers are signed out. */
+  async removeTeamKey(account: Account, licenseID: unknown): Promise<Result<null>> {
+    if (typeof licenseID !== 'string' || !(await this.store.deleteTeamKey(licenseID, account.id))) {
+      return fail(404, 'not_found', 'No such key on this account.');
+    }
+    return { ok: true, value: null };
   }
 }

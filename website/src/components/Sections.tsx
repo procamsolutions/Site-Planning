@@ -93,6 +93,9 @@ export function Pricing() {
           <a className="btn btn--ghost btn--block" href="/download.html">
             Or try it free for 7 days
           </a>
+          <a className="link-btn price-card__compare" href="/pricing.html">
+            Compare all plans, including team pricing →
+          </a>
           <p className="fineprint">
             One key works for one person on up to 2 computers, on macOS and Windows. Buy keys for your team and assign each
             to an employee’s email from your account. Cancel any time.
