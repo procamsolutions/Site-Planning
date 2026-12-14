@@ -408,3 +408,21 @@ describe('when not set up', () => {
     expect(await createContext({}, async () => [])).toBeNull();
   });
 });
+
+describe('the API router (one function on Vercel)', async () => {
+  const { dispatch, ROUTES } = await import('../server/routes.js');
+  it('serves every handler at its path, refuses GET, and 404s anything else', async () => {
+    expect(new Set(Object.values(ROUTES))).toEqual(new Set(Object.keys(handlers)));
+    const get = await dispatch(new Request(`${SITE}/api/router?route=auth/me`), async () => ctx);
+    expect(get.status).toBe(405);
+    for (const path of ['nope', '../server/context', 'auth', 'constructor', '__proto__']) {
+      expect((await dispatch(new Request(`${SITE}/api/router?route=${path}`, { method: 'POST' }), async () => ctx)).status).toBe(404);
+    }
+    const viaRewrite = await dispatch(new Request(`${SITE}/api/router?route=auth/me`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: SITE } }), async () => ctx);
+    expect(viaRewrite.status).toBe(401);
+    const direct = await dispatch(new Request(`${SITE}/api/auth/me`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: SITE } }), async () => ctx);
+    expect(direct.status).toBe(401);
+  });
+});

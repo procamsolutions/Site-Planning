@@ -14,10 +14,8 @@ function devApi(): Plugin {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url?.startsWith('/api/')) return next();
         try {
-          const route = req.url.slice(5).split('?')[0].replace(/\/$/, '');
-          const file = resolve(import.meta.dirname, 'api', `${route}.ts`);
-          if (!/^[a-z-]+(\/[a-z-]+)?$/.test(route)) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
-          const mod = (await server.ssrLoadModule(file)) as Record<string, (r: Request) => Promise<Response>>;
+          const { dispatch } = (await server.ssrLoadModule(resolve(import.meta.dirname, 'server/routes.ts'))) as typeof import('./server/routes');
+          const { context } = (await server.ssrLoadModule(resolve(import.meta.dirname, 'server/context.ts'))) as typeof import('./server/context');
           const chunks: Buffer[] = [];
           for await (const chunk of req) chunks.push(chunk as Buffer);
           const headers = new Headers();
@@ -27,13 +25,12 @@ function devApi(): Plugin {
           const request = new Request(`http://${req.headers.host}${req.url}`, {
             method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: Buffer.concat(chunks) }),
           });
-          const handler = mod[method] ?? mod.GET;
-          const response = await handler(request);
+          const response = await dispatch(request, context);
           res.statusCode = response.status;
           response.headers.forEach((v, k) => res.setHeader(k, v));
           res.end(Buffer.from(await response.arrayBuffer()));
         } catch (e) {
-          res.statusCode = (e as { code?: string }).code === 'ENOENT' ? 404 : 500;
+          res.statusCode = 500;
           res.end();
         }
       });
