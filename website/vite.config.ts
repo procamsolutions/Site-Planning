@@ -59,6 +59,7 @@ const config = {
         account: resolve(import.meta.dirname, 'account.html'),
         purchase: resolve(import.meta.dirname, 'purchase.html'),
         success: resolve(import.meta.dirname, 'purchase-success.html'),
+        download: resolve(import.meta.dirname, 'download.html'),
       },
     },
   },

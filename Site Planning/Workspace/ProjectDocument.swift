@@ -29,11 +29,21 @@ nonisolated final class ProjectSnapshotBox: @unchecked Sendable {
         set { lock.withLock { history = newValue } }
     }
 
-    /// What's saved: the model with its history.
+    /// The history entry being written (the store summarises it once editing pauses). A save
+    /// before then summarises it here, so the newest changes are never left out of the file.
+    typealias PendingEntry = ProjectActivity.Pending
+    private var pendingEntry: PendingEntry?
+
+    var pending: PendingEntry? {
+        get { lock.withLock { pendingEntry } }
+        set { lock.withLock { pendingEntry = newValue } }
+    }
+
+    /// What's saved: the model with its history, including the entry still being written.
     var saved: ProjectModel {
         lock.withLock {
             var project = value
-            project.activity = history
+            project.activity = ProjectActivity.merging(pendingEntry, into: history, current: value)
             return project
         }
     }

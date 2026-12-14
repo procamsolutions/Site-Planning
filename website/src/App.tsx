@@ -5,8 +5,7 @@ import { Workflow } from './components/Workflow';
 import { ProductDetail } from './components/ProductDetail';
 import { Deliverable, ReportDialog } from './components/Deliverable';
 import { Download } from './components/Download';
-import { AccessForm, Company, FinalCta, Footer, Pricing } from './components/Sections';
-import { Dialog, DialogClose } from './components/Dialog';
+import { Company, FinalCta, Footer, Pricing } from './components/Sections';
 import { AccessContext, type AccessInterest } from './components/access';
 
 /** Restrained section entrances: elements with .reveal fade up once when they enter view. */
@@ -34,12 +33,11 @@ function useReveal() {
 }
 
 export function App() {
-  const [access, setAccess] = useState<{ open: boolean; interest: AccessInterest }>({ open: false, interest: 'individual' });
   const [report, setReport] = useState(false);
-  const openAccess = useCallback((interest: AccessInterest = 'individual') => setAccess({ open: true, interest }), []);
+  // "Get started" anywhere on the page now means creating an account.
+  const openAccess = useCallback((_interest?: AccessInterest) => { window.location.href = '/account.html'; }, []);
   const openReport = useCallback(() => setReport(true), []);
   const api = useMemo(() => ({ openAccess, openReport }), [openAccess, openReport]);
-  const closeAccess = useCallback(() => setAccess((a) => ({ ...a, open: false })), []);
   const closeReport = useCallback(() => setReport(false), []);
   useReveal();
 
@@ -61,22 +59,6 @@ export function App() {
       </main>
       <Footer />
 
-      <Dialog open={access.open} onClose={closeAccess} labelledBy="access-title" describedBy="access-desc" className="dialog--access">
-        <div className="dialog__head">
-          <div>
-            <h2 id="access-title" className="dialog__title">
-              {access.interest === 'team' ? 'Talk to the founders' : 'Request access'}
-            </h2>
-            <p id="access-desc" className="dialog__sub">
-              {access.interest === 'team'
-                ? 'Tell us about your team and how you plan installs today.'
-                : 'Auvren is in development. Register interest in early access.'}
-            </p>
-          </div>
-          <DialogClose label="Close request access" />
-        </div>
-        {access.open && <AccessForm key={access.interest} interest={access.interest} />}
-      </Dialog>
       <ReportDialog open={report} onClose={closeReport} />
     </AccessContext.Provider>
   );
