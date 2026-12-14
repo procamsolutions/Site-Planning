@@ -70,7 +70,7 @@ export class Licensing {
     /** Stripe price ID → plan. Only these prices make licenses. */
     private prices: Record<string, Plan>,
     private now: () => number = () => Math.floor(Date.now() / 1000),
-    /** Team prices (charged per person, quantity = people) → billing period. */
+    /** Team Price IDs (graduated, plus any legacy volume ones; quantity = seats) → billing period. */
     private teamPrices: Record<string, Plan> = {},
   ) {}
 

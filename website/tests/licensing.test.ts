@@ -9,16 +9,32 @@ import { generateLicenseKey, keyHash, parseLicenseKey, rawPublicKey, verifyToken
 import { COOKIE, handlers, type Context, type HandlerName } from '../server/handlers.js';
 import { DEVICE_LIMIT, GRACE_SECONDS, TOKEN_MAX_SECONDS, TRIAL_SECONDS } from '../server/licensing.js';
 import type { CheckoutInfo, PaymentEvent, Payments } from '../server/payments.js';
+import { TEAM_TIERS, type Cycle, type StripePriceShape } from '../shared/pricing.js';
 
 const SITE = 'https://auvren.test';
 const WEBHOOK_SECRET = 'whsec_test';
 const sign = (body: string) => createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
 const clock = { now: 1_800_000_000 };
 
+/** A Stripe team Price set up exactly as the setup guide says: graduated, 10 / 29 / unlimited. */
+function graduatedPrice(id: string, cycle: Cycle): StripePriceShape {
+  return {
+    id, active: true, currency: 'usd', type: 'recurring', interval: cycle === 'monthly' ? 'month' : 'year', intervalCount: 1,
+    usageType: 'licensed', billingScheme: 'tiered', tiersMode: 'graduated', transformQuantity: false,
+    tiers: TEAM_TIERS.map((t) => ({ upTo: t.upTo, unitAmount: t.cents[cycle], flatAmount: null })),
+  };
+}
+
 /** Stands in for Stripe: sessions are only "paid" when the test says so, webhooks need the HMAC. */
 class FakePayments implements Payments {
   sessions = new Map<string, CheckoutInfo>();
   created: string[] = [];
+  prices = new Map<string, StripePriceShape>([
+    ['price_team_graduated_month', graduatedPrice('price_team_graduated_month', 'monthly')],
+    ['price_team_graduated_year', graduatedPrice('price_team_graduated_year', 'yearly')],
+  ]);
+  priceLookups = 0;
+  async price(id: string) { this.priceLookups++; return this.prices.get(id) ?? null; }
   async createCheckout(priceId: string, _success: string, _cancel: string, accountId: string, email: string, quantity = 1) {
     const id = `cs_test_${randomBytes(24).toString('hex')}`;
     this.created.push(priceId);
@@ -60,8 +76,8 @@ beforeEach(async () => {
     SITE_URL: `${SITE}/`,
     STRIPE_PRICE_MONTHLY: 'price_month',
     STRIPE_PRICE_YEARLY: 'price_year',
-    STRIPE_PRICE_TEAM_MONTHLY: 'price_team_month',
-    STRIPE_PRICE_TEAM_YEARLY: 'price_team_year',
+    STRIPE_PRICE_TEAM_GRADUATED_MONTHLY: 'price_team_graduated_month',
+    STRIPE_PRICE_TEAM_GRADUATED_YEARLY: 'price_team_graduated_year',
   };
   const mailer = { send: async (to: string, _subject: string, text: string) => { outbox.push({ to, text }); } };
   ctx = (await createContext(env, async (text: string, params: unknown[] = []) =>
@@ -429,7 +445,7 @@ describe('team plans', () => {
       expect((await call('checkout', { plan: 'team', cycle: 'monthly', people }, owner)).status, String(people)).toBe(400);
     }
     const { team } = await buyTeam(owner, 7, 'yearly');
-    expect(payments.created.at(-1)).toBe('price_team_year');
+    expect(payments.created.at(-1)).toBe('price_team_graduated_year');
     const session = [...payments.sessions.values()].at(-1)!;
     expect(session.quantity).toBe(7);
     expect(team).toMatchObject({ seats: 7, plan: 'yearly' });
@@ -488,7 +504,7 @@ describe('team plans', () => {
 
     const change = async (status: string, quantity: number, id: string) => {
       const raw = JSON.stringify({ id, type: 'subscription.changed', subscription: {
-        subscriptionId: team.stripeSubscription, status, priceId: 'price_team_month', periodEnd: clock.now + 30 * 86400, quantity } });
+        subscriptionId: team.stripeSubscription, status, priceId: 'price_team_graduated_month', periodEnd: clock.now + 30 * 86400, quantity } });
       expect((await call('stripeWebhook', null, {}, { raw, headers: { 'stripe-signature': sign(raw) } })).status).toBe(200);
     };
     await change('active', 5, 'evt_shrink');
@@ -501,6 +517,105 @@ describe('team plans', () => {
     // Cancelling the team stops every key.
     await change('canceled', 5, 'evt_cancel_team');
     expect((await (await call('validate', { key: firstKey, deviceId: device(42) }, first)).json()).error).toBe('subscription_inactive');
+  });
+});
+
+describe('team checkout pricing', () => {
+  async function checkout(owner: Caller, cycle: string, people: unknown) {
+    return call('checkout', { plan: 'team', cycle, people }, owner);
+  }
+
+  it('maps each billing period to its graduated Price, with quantity = total seats', async () => {
+    const owner = await webUser('mapping@example.com');
+    for (const [cycle, price] of [['monthly', 'price_team_graduated_month'], ['yearly', 'price_team_graduated_year']] as const) {
+      for (const seats of [5, 10, 11, 29, 30, 500]) {
+        const res = await checkout(owner, cycle, seats);
+        expect(res.status, `${cycle} ${seats}`).toBe(200);
+        expect(payments.created.at(-1)).toBe(price);
+        expect([...payments.sessions.values()].at(-1)!.quantity).toBe(seats);
+      }
+    }
+    // The Price is checked with Stripe once, then remembered.
+    expect(payments.priceLookups).toBe(2);
+  });
+
+  it('refuses invalid seat counts before anything reaches Stripe', async () => {
+    const owner = await webUser('invalid@example.com');
+    for (const people of [4, 0, -5, 501, 1e6, 5.5, '10', '', null, true, [10], { n: 10 }, undefined]) {
+      const res = await checkout(owner, 'monthly', people);
+      expect(res.status, JSON.stringify(people)).toBe(400);
+    }
+    expect((await checkout(owner, 'weekly', 10)).status).toBe(400);
+    expect(payments.created).toEqual([]);
+    expect(payments.priceLookups).toBe(0);
+  });
+
+  it('stays closed when the team Price in Stripe is a volume Price or differs from the schedule', async () => {
+    const owner = await webUser('volume@example.com');
+    payments.prices.set('price_team_graduated_month', { ...graduatedPrice('price_team_graduated_month', 'monthly'), tiersMode: 'volume' });
+    payments.prices.set('price_team_graduated_year', { ...graduatedPrice('price_team_graduated_year', 'yearly'),
+      tiers: graduatedPrice('x', 'yearly').tiers.map((t, i) => (i === 0 ? { ...t, flatAmount: 1000 } : t)) });
+    for (const cycle of ['monthly', 'yearly']) {
+      const res = await checkout(owner, cycle, 12);
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toBe('checkout_closed');
+    }
+    // A wrong Price is not remembered: once it's fixed in Stripe, checkout opens.
+    payments.prices.set('price_team_graduated_month', graduatedPrice('price_team_graduated_month', 'monthly'));
+    expect((await checkout(owner, 'monthly', 12)).status).toBe(200);
+    expect(payments.created).toEqual(['price_team_graduated_month']);
+    // A Price that isn't in Stripe at all also keeps it closed.
+    payments.prices.delete('price_team_graduated_year');
+    expect((await checkout(owner, 'yearly', 12)).status).toBe(503);
+  });
+
+  it('grants exactly the purchased number of seats once Stripe says it is paid', async () => {
+    const owner = await webUser('seats@example.com');
+    for (const cycle of ['monthly', 'yearly'] as const) {
+      for (const seats of [5, 11, 30]) {
+        const res = await checkout(owner, cycle, seats);
+        const sessionId = (await res.json()).url.split('/').pop();
+        // Unpaid: no key, no seats.
+        expect((await call('checkoutSession', { sessionId }, owner)).status).toBe(202);
+        payments.pay(sessionId, clock.now + 30 * 86400);
+        expect((await call('checkoutSession', { sessionId }, owner)).status).toBe(200);
+        const team = (await ctx.store.licenseBySession(sessionId))!;
+        expect(team, `${cycle} ${seats}`).toMatchObject({ seats, plan: cycle });
+        const view = (await (await call('licenses', {}, owner)).json()).licenses.find((l: { id: string }) => l.id === team.id);
+        expect(view.team).toEqual({ seats, used: 1 });
+      }
+    }
+    // Filling an 11-seat team: 10 more keys fit, the 12th is refused.
+    const { url } = await (await checkout(owner, 'monthly', 11)).json();
+    const sessionId = url.split('/').pop();
+    payments.pay(sessionId, clock.now + 30 * 86400);
+    await call('checkoutSession', { sessionId }, owner);
+    const teamId = (await ctx.store.licenseBySession(sessionId))!.id;
+    for (let n = 1; n <= 10; n++) expect((await call('createTeamKey', { teamId, email: `s${n}@example.com` }, owner)).status).toBe(200);
+    expect((await (await call('createTeamKey', { teamId, email: 's11@example.com' }, owner)).json()).error).toBe('team_full');
+  });
+
+  it('never opens new checkouts on legacy volume Prices, but keeps existing subscriptions on them working', async () => {
+    const env = (extra: Record<string, string>) => ({
+      LICENSE_SIGNING_KEY: (keys.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64'),
+      LICENSE_ENCRYPTION_KEY: randomBytes(32).toString('base64'), IP_HASH_SALT: 'test-salt-0123456789', SITE_URL: SITE, ...extra,
+    });
+    const query = async (text: string, params: unknown[] = []) => (await db.query(text, params)).rows as Record<string, unknown>[];
+    const legacyOnly = (await createContext(env({ STRIPE_PRICE_TEAM_MONTHLY: 'price_old_volume' }), query))!;
+    expect(legacyOnly.teamPriceFor).toEqual({});
+    // Reusing a legacy volume Price ID as the graduated one is refused too.
+    const reused = (await createContext(env({ STRIPE_PRICE_TEAM_MONTHLY: 'price_old_volume', STRIPE_PRICE_TEAM_GRADUATED_MONTHLY: 'price_old_volume' }), query))!;
+    expect(reused.teamPriceFor).toEqual({});
+    const both = (await createContext(env({ STRIPE_PRICE_TEAM_MONTHLY: 'price_old_volume', STRIPE_PRICE_TEAM_GRADUATED_MONTHLY: 'price_new' }), query))!;
+    expect(both.teamPriceFor).toEqual({ monthly: 'price_new' });
+    // Still recognised for fulfilment and renewals: a paid checkout on the old Price keeps its seats.
+    const old = { sessionId: 'cs_test_legacyvolume0001', complete: true, paid: true, customerId: 'cus_9', subscriptionId: 'sub_legacy',
+      priceId: 'price_old_volume', subscriptionStatus: 'active', periodEnd: clock.now + 30 * 86400, email: 'legacy@example.com',
+      created: clock.now, accountId: null, quantity: 9 };
+    await webUser('legacy@example.com');
+    const account = (await ctx.store.accountByEmail('legacy@example.com'))!;
+    expect((await both.licensing.keyForCheckout({ ...old, accountId: account.id }, account)).ok).toBe(true);
+    expect(await ctx.store.licenseBySession(old.sessionId)).toMatchObject({ seats: 9, plan: 'monthly' });
   });
 });
 

@@ -13,6 +13,7 @@ import { PLANS, sha256, type Plan } from './crypto.js';
 import { normalizeEmail, cleanName, SESSION_SECONDS, type Accounts, type Session } from './accounts.js';
 import { isDeviceID, type Licensing, type Result } from './licensing.js';
 import type { Payments } from './payments.js';
+import { isValidTeamSeats, teamPriceProblems, TEAM_MAX_SEATS, TEAM_MIN_SEATS } from '../shared/pricing.js';
 import type { Account, Store } from './store.js';
 
 export interface Context {
@@ -23,7 +24,10 @@ export interface Context {
   payments: Payments | null;
   /** Price IDs by plan, for creating checkouts. */
   priceFor: Partial<Record<Plan, string>>;
-  /** Per-person team price IDs by billing period. */
+  /**
+   * Graduated team Price IDs by billing period (quantity = total seats). Checkout only opens
+   * once the server has confirmed with Stripe that the Price matches shared/pricing.ts.
+   */
   teamPriceFor?: Partial<Record<Plan, string | undefined>>;
   /** Public site address, e.g. https://auvren.com (no trailing slash). */
   siteURL: string;
@@ -136,8 +140,26 @@ const route = (handler: Handler) => async (ctx: Context | null, request: Request
 };
 
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
-/** Team plans: 5 or more people; above this, talk to us. */
-export const TEAM_MIN = 5, TEAM_MAX = 500;
+/** Team plans: 5 or more seats; above this, talk to us. The limits live in shared/pricing.ts. */
+export const TEAM_MIN = TEAM_MIN_SEATS, TEAM_MAX = TEAM_MAX_SEATS;
+
+/** Team Price IDs already confirmed to match the schedule, per payments provider. */
+const confirmedTeamPrices = new WeakMap<Payments, Set<string>>();
+
+/** True once Stripe's copy of the Price charges exactly the schedule; never cached when it doesn't. */
+async function teamPriceMatches(payments: Payments, priceId: string, cycle: Plan): Promise<boolean> {
+  const confirmed = confirmedTeamPrices.get(payments) ?? new Set<string>();
+  confirmedTeamPrices.set(payments, confirmed);
+  if (confirmed.has(priceId)) return true;
+  const price = await payments.price(priceId);
+  const problems = price ? teamPriceProblems(price, cycle) : ['price not found'];
+  if (problems.length) {
+    console.error(`team ${cycle} price ${priceId} does not match the pricing schedule: ${problems.join('; ')}`);
+    return false;
+  }
+  confirmed.add(priceId);
+  return true;
+}
 
 export const handlers = {
   // MARK: Accounts (website and apps)
@@ -263,12 +285,14 @@ export const handlers = {
       ?? stop(400, 'bad_request', 'Choose monthly or yearly.');
     let people = 1;
     if (team) {
-      people = typeof data.people === 'number' && Number.isInteger(data.people) ? data.people : 0;
-      if (people < TEAM_MIN || people > TEAM_MAX) return error(400, 'bad_request', `Team plans are for ${TEAM_MIN} to ${TEAM_MAX} people.`);
+      if (!isValidTeamSeats(data.people)) return error(400, 'bad_request', `Team plans are for ${TEAM_MIN} to ${TEAM_MAX} seats.`);
+      people = data.people;
     }
-    // The server picks the price; Stripe's volume tiers set the per-person rate for the team size.
+    // The server picks the price. A team's quantity is its total seat count; the Price's
+    // graduated tiers charge each seat at its band's rate.
     const price = team ? ctx.teamPriceFor?.[cycle] : ctx.priceFor[cycle];
     if (!ctx.payments || !price) return error(503, 'checkout_closed', 'Checkout isn’t open yet.');
+    if (team && !(await teamPriceMatches(ctx.payments, price, cycle))) return error(503, 'checkout_closed', 'Checkout isn’t open yet.');
     const { url } = await ctx.payments.createCheckout(price,
       `${ctx.siteURL}/purchase-success.html?session_id={CHECKOUT_SESSION_ID}`,
       `${ctx.siteURL}/purchase.html?plan=${team ? 'team' : 'individual'}&cycle=${cycle}`, account.id, account.email, people);

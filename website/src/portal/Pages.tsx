@@ -3,6 +3,9 @@ import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode
 import { Logo } from '../components/Logo';
 import { DownloadCards } from '../components/Download';
 import { siteConfig } from '../config';
+import {
+  formatCents, maxYearlySavingsPercent, teamTotalCents, yearlySavingsPercent, type Cycle,
+} from '../../shared/pricing';
 import { api, ApiError, currentAccount, formatDate, message, type AccountInfo, type LicenseInfo } from './api';
 import { AuthForms, VerifyEmail } from './AuthForms';
 
@@ -358,9 +361,11 @@ export function PurchasePage() {
   useEffect(() => setPeople(TEAM_RANGES[planID]?.[0] ?? 1), [planID]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const each = cycle === 'monthly' ? plan.monthly : plan.yearly;
-  const total = Math.round(each * people * 100) / 100;
   const team = planID !== 'individual';
+  // Totals come from the shared schedule, in cents: the same numbers the server's Stripe Price charges.
+  const totalFor = (c: Cycle) => (team ? teamTotalCents(people, c) : plan.cents[c]);
+  const total = totalFor(cycle);
+  const savingPercent = yearlySavingsPercent(totalFor('monthly'), totalFor('yearly'));
 
   const checkout = async () => {
     setBusy(true);
@@ -385,7 +390,7 @@ export function PurchasePage() {
             {(['monthly', 'yearly'] as const).map((c) => (
               <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
                 {c === 'monthly' ? 'Monthly' : 'Yearly'}
-                {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+                {c === 'yearly' && <span className="cycle-switch__save">Save {savingPercent}%</span>}
               </button>
             ))}
           </div>
@@ -395,8 +400,8 @@ export function PurchasePage() {
               <label key={p.id} className={`plan-option${planID === p.id ? ' is-on' : ''}`}>
                 <input type="radio" name="plan" value={p.id} checked={planID === p.id} onChange={() => setPlanID(p.id)} />
                 <span className="plan-option__name">{p.name} · {p.people}</span>
-                <span className="plan-option__price num">{money(cycle === 'monthly' ? p.monthly : p.yearly)}
-                  <small>{p.id === 'individual' ? '' : '/person'}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
+                <span className="plan-option__price num">{formatCents(p.cents[cycle])}
+                  <small>{p.tier === null ? '' : '/person'}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
               </label>
             ))}
           </fieldset>
@@ -416,7 +421,7 @@ export function PurchasePage() {
           )}
           <p className="purchase-total num">
             <span>Total</span>
-            <b>{money(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
+            <b>{formatCents(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
           </p>
           <ul className="plan-card__features purchase-features">{plan.features.map((f) => <li key={f}>{f}</li>)}</ul>
           <p className="fineprint">
@@ -435,7 +440,7 @@ export function PurchasePage() {
                 <p>Buying as <strong>{a.name}</strong> ({a.email}).</p>
                 {error && <p className="form-result form-result--error" role="alert">{error}</p>}
                 <button className="btn btn--primary btn--block btn--lg" onClick={checkout} disabled={busy}>
-                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${money(total)}`}
+                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${formatCents(total)}`}
                 </button>
                 <p className="fineprint">Payment is handled by Stripe. Auvren never sees your card details.</p>
               </>
@@ -540,8 +545,6 @@ export function DownloadPage() {
 
 // MARK: Pricing
 
-type Cycle = 'monthly' | 'yearly';
-
 export function PricingPage() {
   const { account, signOut } = useAccount();
   const [cycle, setCycle] = useState<Cycle>('monthly');
@@ -555,7 +558,7 @@ export function PricingPage() {
         {(['monthly', 'yearly'] as const).map((c) => (
           <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
             {c === 'monthly' ? 'Monthly' : 'Yearly'}
-            {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+            {c === 'yearly' && <span className="cycle-switch__save">Save up to {maxYearlySavingsPercent()}%</span>}
           </button>
         ))}
       </div>
@@ -565,10 +568,12 @@ export function PricingPage() {
     <Shell title="Pricing" account={account} onSignOut={signOut} hero={hero}>
       <div className="plan-grid">
         {plans.map((plan) => {
-          const price = cycle === 'monthly' ? plan.monthly : plan.yearly;
-          const team = plan.id !== 'individual';
+          const price = plan.cents[cycle];
+          const team = plan.tier !== null;
           const highlight = 'highlight' in plan && plan.highlight;
-          const saving = Math.round((plan.monthly * 12 - plan.yearly) * 100) / 100;
+          const per = cycle === 'monthly' ? 'month' : 'year';
+          const exampleTotal = team ? teamTotalCents(plan.minPeople, cycle) : price;
+          const saving = plan.cents.monthly * 12 - plan.cents.yearly;
           return (
             <article key={plan.id} className={`plan-card${highlight ? ' plan-card--highlight' : ''}`}>
               {highlight && <span className="plan-card__badge">Most popular</span>}
@@ -578,12 +583,12 @@ export function PricingPage() {
                 <p className="plan-card__blurb">{plan.blurb}</p>
               </header>
               <div className="plan-card__pricing">
-                <p className="plan-card__price num">{money(price)}</p>
-                <p className="plan-card__unit">{team ? 'per person, ' : ''}per {cycle === 'monthly' ? 'month' : 'year'}</p>
+                <p className="plan-card__price num">{formatCents(price)}</p>
+                <p className="plan-card__unit">{team ? 'per person / ' : 'per '}{per}</p>
                 <p className="plan-card__detail num">
                   {cycle === 'yearly'
-                    ? <>{money(Math.round((price / 12) * 100) / 100)}/month · <span className="plan-card__save">save {money(saving)}{team ? '/person' : ''}</span></>
-                    : team ? `From ${money(Math.round(price * plan.minPeople * 100) / 100)}/month for ${plan.minPeople} people` : 'Billed monthly · cancel any time'}
+                    ? <>{formatCents(Math.round(price / 12))}/month · <span className="plan-card__save">save {formatCents(saving)}{team ? '/person' : ''}</span></>
+                    : team ? `From ${formatCents(exampleTotal)}/month for ${plan.minPeople} people` : 'Billed monthly · cancel any time'}
                 </p>
               </div>
               <a className={`btn ${highlight ? 'btn--primary' : 'btn--ghost'} btn--block`} href={`/purchase.html?plan=${plan.id}&cycle=${cycle}`}>
