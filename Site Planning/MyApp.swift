@@ -32,6 +32,9 @@ import AppKit
             #if os(macOS)
             // File › Import from iPhone or iPad: take a photo or scan with Continuity Camera.
             ImportFromDevicesCommands()
+            #else
+            // iPad hardware keyboard: Delete, Return and Esc on the canvas.
+            CanvasKeyCommands()
             #endif
         }
     }
@@ -83,3 +86,25 @@ struct ExportCommands: Commands {
         }
     }
 }
+
+#if !os(macOS)
+/// Keyboard shortcuts for an iPad with a hardware keyboard (the Mac uses its own Delete and Esc
+/// handling). Text fields handle these keys first, so typing isn't affected.
+struct CanvasKeyCommands: Commands {
+    @FocusedValue(\.projectStore) private var store
+
+    var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Button("Delete Selection") { store?.deleteSelection() }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(store?.selection == nil)
+            Button("Finish Drawing") { store?.finishDrawingFromKeyboard() }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(!(store?.isDrawingLine ?? false))
+            Button("Cancel Drawing") { store?.cancelInProgressDrawing() }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(!(store?.isDrawingLine ?? false))
+        }
+    }
+}
+#endif

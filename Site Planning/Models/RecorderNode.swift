@@ -18,6 +18,8 @@ nonisolated struct RackPort: Codable, Hashable, Sendable {
     var connection: String = ""
     /// Patch panel ports: the camera on this port, if it's one of the project's cameras.
     var cameraID: UUID?
+    /// Patch panel ports: the office device on this port, if it's one of the project's devices.
+    var deviceID: UUID?
     /// Switch ports: the patch panel (in the same rack) this port is patched to.
     var patchPanelID: UUID?
     /// Switch ports: the 1-based port on `patchPanelID`.
@@ -32,7 +34,7 @@ nonisolated struct RackPort: Codable, Hashable, Sendable {
     var isPatched: Bool { patchPanelID != nil && patchPanelPort != nil }
 
     var isEmpty: Bool {
-        connection.isEmpty && cameraID == nil && !isPatched && deviceAddress.isEmpty && macAddress.isEmpty && location.isEmpty
+        connection.isEmpty && cameraID == nil && deviceID == nil && !isPatched && deviceAddress.isEmpty && macAddress.isEmpty && location.isEmpty
     }
 }
 
@@ -42,6 +44,7 @@ extension RackPort {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         connection = try c.decode(.connection, default: "")
         cameraID = try c.decodeIfPresent(UUID.self, forKey: .cameraID)
+        deviceID = try c.decodeIfPresent(UUID.self, forKey: .deviceID)
         patchPanelID = try c.decodeIfPresent(UUID.self, forKey: .patchPanelID)
         patchPanelPort = try c.decodeIfPresent(Int.self, forKey: .patchPanelPort)
         deviceAddress = try c.decode(.deviceAddress, default: "")

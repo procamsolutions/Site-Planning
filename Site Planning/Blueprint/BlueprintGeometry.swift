@@ -102,6 +102,7 @@ nonisolated enum BlueprintGeometry {
     /// Plan-space bounds of everything in the project, padded by `margin` meters.
     static func planBounds(of project: ProjectModel, including extra: CGRect? = nil, margin: CGFloat = 6) -> CGRect {
         var points: [CGPoint] = project.cameras.map(\.position) + project.recorders.map(\.position)
+            + project.devices.map(\.position)
         points += project.walls.flatMap { [$0.start, $0.end] }
         points += project.cableRuns.flatMap(\.waypoints)
         if let extra, !extra.isNull {

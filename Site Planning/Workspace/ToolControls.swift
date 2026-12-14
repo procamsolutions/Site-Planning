@@ -2,7 +2,7 @@ import SwiftUI
 
 extension CanvasTool {
     /// Tools with settings for the next item placed (type, color, mount).
-    var hasOptions: Bool { self == .wall || self == .camera || self == .door || self == .cable }
+    var hasOptions: Bool { self == .wall || self == .camera || self == .device || self == .door || self == .cable }
 }
 
 /// 2D Plan · 3D Blueprint · Split View.
@@ -25,7 +25,7 @@ struct ViewModePicker: View {
     }
 }
 
-/// Select, place cameras and recorders, route cables, draw walls and doors, calibrate.
+/// Select, place cameras, office devices and recorders, route cables, draw walls and doors, calibrate.
 struct ToolPicker: View {
     @Bindable var store: ProjectStore
 
@@ -44,7 +44,7 @@ struct ToolPicker: View {
     }
 }
 
-/// Settings for the next wall, camera, door or cable.
+/// Settings for the next wall, camera, office device, door or cable.
 struct ToolOptions: View {
     @Bindable var store: ProjectStore
 
@@ -72,6 +72,10 @@ struct ToolOptions: View {
             .fixedSize()
             #endif
             .help("Auto: on a wall when placed near one, otherwise on a pole · Ceiling: hangs from the ceiling")
+        case .device:
+            OfficeDeviceKindPicker(title: "Device Type", selection: $store.newDeviceKind)
+                .fixedSize()
+                .help("Kind of office device to place")
         case .door:
             Picker("Door Type", selection: $store.newDoorKind) {
                 ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -126,15 +130,19 @@ struct TouchToolBar: View {
         VStack(alignment: .leading, spacing: 8) {
             row { tools }
             row {
-                options
-                if !store.tool.hasOptions && !isDrawing && store.viewMode != .blueprint {
-                    Text(store.statusHint)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                // While drawing: Done / Cancel and how to place the next point. Otherwise the
+                // tool's options, or its hint.
+                if isDrawing {
+                    drawingControls
+                    hint
+                } else if store.tool.hasOptions {
+                    ToolOptions(store: store)
+                        .fixedSize()  // Keeps "Full Wall" etc. on one line.
+                } else if store.viewMode != .blueprint {
+                    hint
                 }
             }
-            .frame(minHeight: 34)
+            .frame(height: 34)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -161,16 +169,20 @@ struct TouchToolBar: View {
         ToolPicker(store: store)
     }
 
-    @ViewBuilder private var options: some View {
-        if store.tool.hasOptions {
-            ToolOptions(store: store)
-        }
-        if isDrawing {
-            Button("Done", systemImage: "checkmark") { finishDrawing() }
-                .buttonStyle(.borderedProminent)
-            Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
-                .buttonStyle(.bordered)
-        }
+    @ViewBuilder private var drawingControls: some View {
+        Button("Done", systemImage: "checkmark") { finishDrawing() }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+        Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
+            .buttonStyle(.bordered)
+            .fixedSize()
+    }
+
+    private var hint: some View {
+        Text(store.statusHint)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
     }
 
     private var isDrawing: Bool {

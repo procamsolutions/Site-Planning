@@ -3,7 +3,7 @@ import Observation
 
 /// The active canvas editing tool.
 enum CanvasTool: String, CaseIterable, Identifiable {
-    case select, camera, recorder, cable, wall, door, reference
+    case select, camera, device, recorder, cable, wall, door, reference
 
     var id: Self { self }
 
@@ -11,6 +11,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .select: "Select"
         case .camera: "Add Camera"
+        case .device: "Add Office Device"
         case .recorder: "Add DVR/NVR"
         case .cable: "Route Cable"
         case .wall: "Draw Wall"
@@ -23,6 +24,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .select: "cursorarrow"
         case .camera: "video"
+        case .device: "printer"
         case .recorder: "server.rack"
         case .wall: "square.split.diagonal"
         case .door: "door.left.hand.open"
@@ -63,6 +65,8 @@ enum NewCameraMount: String, CaseIterable, Identifiable {
 enum CableEndpoint: Hashable {
     case recorder(UUID)
     case camera(UUID)
+    /// An office device (printer, phone…); like a camera, it's the far end from the recorder.
+    case device(UUID)
     /// An open spot on the plan (a freehand cable).
     case point
 }
@@ -71,6 +75,7 @@ enum CableEndpoint: Hashable {
 enum CanvasSelection: Hashable {
     case camera(UUID)
     case recorder(UUID)
+    case device(UUID)
     case cable(UUID)
     case wall(UUID)
     case photo(UUID)
@@ -79,7 +84,7 @@ enum CanvasSelection: Hashable {
     /// Items that can be dragged to a new spot on the plan.
     var isMovable: Bool {
         switch self {
-        case .camera, .recorder, .door: true
+        case .camera, .recorder, .device, .door: true
         case .cable, .wall, .photo: false
         }
     }
@@ -140,11 +145,6 @@ final class ProjectStore {
         didSet {
             if oldValue != tool { previousTool = oldValue }
             cancelInProgressDrawing()
-            // The plan is view-only while the satellite map is unlocked, so picking an editing
-            // tool locks the map at its current view — otherwise its clicks would do nothing.
-            if tool != .select, project.canvasMode == .map, !isMapLocked, mapVisibleRegion != nil {
-                lockMap()
-            }
         }
     }
 
@@ -156,11 +156,34 @@ final class ProjectStore {
         tool = previousTool == tool ? .select : previousTool
     }
 
+    /// A wall chain or cable is being drawn (Return finishes it, Esc cancels).
+    var isDrawingLine: Bool {
+        (tool == .wall && pendingWallStart != nil) || isRoutingCable
+    }
+
+    /// Return: ends the wall chain at its last corner, or the cable at its last point.
+    func finishDrawingFromKeyboard() {
+        if tool == .wall, pendingWallStart != nil {
+            finishWallChain()
+        } else if isRoutingCable {
+            finishOpenCable()
+        }
+    }
+
+    /// `true` while a finger or Apple Pencil is down aiming the next wall or cable point on
+    /// iPad; hover updates are ignored meanwhile.
+    var isTouchAiming = false
+
     /// Last cursor location over the canvas, in meters.
     var cursorMeters: CGPoint?
 
+    /// Bumped by every click on the plan, so the canvas takes keyboard focus and Delete / Return
+    /// reach it (otherwise they go to whatever had focus before, like the sidebar or a text field).
+    private(set) var canvasFocusRequests = 0
+
     // MARK: Display options
     var showCameraCallouts = true
+    var showDeviceCallouts = true
     var showRecorderBadges = true
     var showCoverage = true
 
@@ -177,6 +200,8 @@ final class ProjectStore {
     var newDoorKind: DoorKind = .single
     /// Mount for cameras placed with Add Camera.
     var newCameraMount: NewCameraMount = .auto
+    /// Kind of device the Add Office Device tool places.
+    var newDeviceKind: OfficeDeviceKind = .printer
 
     // MARK: 3D blueprint
     var viewMode: WorkspaceViewMode = .plan
@@ -209,7 +234,8 @@ final class ProjectStore {
 
     // MARK: Calibration input
     var referenceLength: Double = 10
-    var referenceUnit: LengthUnit = .meters
+    /// Starts in the app's display units (feet by default).
+    var referenceUnit: LengthUnit = UnitSettings.shared.system == .feet ? .feet : .meters
 
     // MARK: Floor plan
     private(set) var floorPlanImage: PlatformImage?
@@ -270,13 +296,14 @@ final class ProjectStore {
     /// Only what's on the current floor, for drawing it in 2D and 3D.
     var floorProject: ProjectModel { project.scoped(to: currentFloorID) }
 
-    /// Cameras and recorders on other floors, offered as cable endpoints so a camera upstairs
-    /// can be wired to an NVR in the basement.
-    var otherFloorsDevices: (cameras: [CameraNode], recorders: [RecorderNode]) {
+    /// Cameras, recorders and office devices on other floors, offered as cable endpoints so a
+    /// camera or printer upstairs can be wired to an NVR in the basement.
+    var otherFloorsDevices: (cameras: [CameraNode], recorders: [RecorderNode], devices: [OfficeDevice]) {
         let fallback = project.defaultFloorID
         return (
             project.cameras.filter { ($0.floorID ?? fallback) != currentFloorID },
-            project.recorders.filter { ($0.floorID ?? fallback) != currentFloorID }
+            project.recorders.filter { ($0.floorID ?? fallback) != currentFloorID },
+            project.devices.filter { ($0.floorID ?? fallback) != currentFloorID }
         )
     }
 
@@ -286,12 +313,18 @@ final class ProjectStore {
         return project.walls.filter { ($0.floorID ?? fallback) != currentFloorID }
     }
 
-    /// Placement needs a stable meter grid: a loaded floor plan, or a locked map.
+    /// Placement needs a meter grid: a loaded floor plan, or a satellite map (locked or not —
+    /// the grid is anchored to the map's geography, so items stay put as the map moves).
     var canPlaceItems: Bool {
         switch project.canvasMode {
         case .floorPlan: floorPlanImage != nil
-        case .map: isMapLocked && project.mapOrigin != nil
+        case .map: project.mapOrigin != nil || mapVisibleRegion != nil
         }
+    }
+
+    /// Anchors the satellite map's meter grid before the first item is placed on it.
+    func anchorMapIfNeeded() {
+        if project.canvasMode == .map, project.mapOrigin == nil { reanchorMapOrigin() }
     }
 
     var referenceLengthMeters: Double? {
@@ -318,16 +351,15 @@ final class ProjectStore {
             .replacingOccurrences(of: " · hold ⇧ to snap to 45°", with: "")
             .replacingOccurrences(of: " (⇧ 45°)", with: "")
             .replacingOccurrences(of: " (⌥ to place freely)", with: "")
+            .replacingOccurrences(of: "Click to continue", with: "Slide to aim, lift to place")
+            .replacingOccurrences(of: "Click to add bends", with: "Slide to aim, lift to add a bend")
             .replacingOccurrences(of: "Click", with: "Tap")
             .replacingOccurrences(of: "click", with: "tap")
     }
 
     private var pointerHint: String {
         if pendingPhotoPinID != nil {
-            return canPlaceItems ? "Click the plan where the photo was taken · Esc to cancel" : "Lock the map, then click where the photo was taken"
-        }
-        if project.canvasMode == .map && !isMapLocked && tool != .select {
-            return "Lock the map to place items at scale."
+            return "Click the plan where the photo was taken · Esc to cancel"
         }
         switch tool {
         case .select: return "Click to select · drag to move · drag the handle to rotate"
@@ -335,6 +367,7 @@ final class ProjectStore {
             return newCameraMount == .ceiling
                 ? "Click to place a ceiling camera"
                 : "Click to place a camera · near a wall it mounts on the wall (⌥ to place freely)"
+        case .device: return "Click to place a \(newDeviceKind.title.lowercased()) · choose the device type in the tool options"
         case .recorder: return "Click to place a DVR/NVR"
         case .wall:
             return pendingWallStart == nil
@@ -343,13 +376,13 @@ final class ProjectStore {
         case .cable:
             switch pendingCableStart {
             case nil:
-                return "Click a camera, a recorder, or anywhere on the plan to start a cable"
+                return "Click a camera, device, recorder, or anywhere on the plan to start a cable"
             case .recorder:
-                return "Click to add bends (⇧ 45°) · click a camera to finish · Return or click the last point to end here · Esc cancels"
-            case .camera:
+                return "Click to add bends (⇧ 45°) · click a camera or device to finish · Return or click the last point to end here · Esc cancels"
+            case .camera, .device:
                 return "Click to add bends (⇧ 45°) · click a recorder to finish · Return or click the last point to end here · Esc cancels"
             case .point:
-                return "Click to add bends (⇧ 45°) · click a camera or recorder to attach · Return or click the last point to end here · Esc cancels"
+                return "Click to add bends (⇧ 45°) · click a camera, device or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
         case .door:
             return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
@@ -412,18 +445,23 @@ final class ProjectStore {
     /// `snapAngle` snaps walls and cable bends to 45° steps (⇧ held); `joinRadius` is the
     /// wall auto-connect distance in meters.
     func handleCanvasClick(at rawPoint: CGPoint, snapAngle: Bool = false, joinRadius: Double = 0) {
+        canvasFocusRequests += 1
         if let photoID = pendingPhotoPinID {
             guard canPlaceItems else { return }
+            anchorMapIfNeeded()
             pin(photoID, at: rawPoint)
             return
         }
         guard tool == .select || tool == .reference || canPlaceItems else { return }
+        if tool != .select { anchorMapIfNeeded() }
         let point = snappedDraftPoint(rawPoint, snap: snapAngle, joinRadius: joinRadius)
         switch tool {
         case .select:
             selection = nil
         case .camera:
             addCamera(at: point, wallSnapRadius: joinRadius)
+        case .device:
+            addDevice(at: point)
         case .recorder:
             addRecorder(at: point)
         case .wall:
@@ -489,14 +527,15 @@ final class ProjectStore {
     }
 
     /// What a tap at `point` lands on, for touch screens where a background tap can win over a
-    /// thin line's own tap: the nearest camera or recorder within `deviceRadius`, otherwise a
+    /// thin line's own tap: the nearest camera, recorder or office device within `deviceRadius`, otherwise a
     /// cable or wall within `lineRadius` (all in meters, current floor only).
     func item(at point: CGPoint, deviceRadius: Double, lineRadius: Double) -> CanvasSelection? {
         func distance(_ a: CGPoint, _ b: CGPoint) -> Double { Double(hypot(a.x - b.x, a.y - b.y)) }
         let plan = floorProject
         let devices: [(CanvasSelection, Double)] =
             plan.cameras.map { (.camera($0.id), distance($0.position, point)) } +
-            plan.recorders.map { (.recorder($0.id), distance($0.position, point)) }
+            plan.recorders.map { (.recorder($0.id), distance($0.position, point)) } +
+            plan.devices.map { (.device($0.id), distance($0.position, point)) }
         if let device = devices.filter({ $0.1 <= deviceRadius }).min(by: { $0.1 < $1.1 }) { return device.0 }
 
         let doors: [(CanvasSelection, Double)] = plan.doors.compactMap { door in
@@ -543,6 +582,7 @@ final class ProjectStore {
     /// Handles a click on an existing item. The cable tool uses items as endpoints.
     /// With `extending` (⇧/⌘-click), walls are added to or removed from a multi-wall selection.
     func handleItemClick(_ item: CanvasSelection, extending: Bool = false) {
+        canvasFocusRequests += 1
         if tool == .cable {
             handleCableEndpointClick(item)
             return
@@ -581,16 +621,19 @@ final class ProjectStore {
         }
     }
 
-    /// Route Cable works in either direction: click a camera or a recorder to start, then the
-    /// other kind to finish. Clicking the same kind again restarts from the new item. A freehand
-    /// cable (started on open plan) attaches to whichever device is clicked.
+    /// Route Cable works in either direction: click a camera, office device or recorder to start,
+    /// then the other end to finish (a recorder, or a camera or device). Clicking the same end
+    /// again restarts from the new item. A freehand cable (started on open plan) attaches to
+    /// whichever device is clicked.
     private func handleCableEndpointClick(_ item: CanvasSelection) {
         switch (item, pendingCableStart) {
         // Only the device clicked to finish is passed; the starting one comes from the route.
-        case (.recorder(let id), .camera), (.recorder(let id), .point):
-            finishCable(recorderID: id, cameraID: nil)
+        case (.recorder(let id), .camera), (.recorder(let id), .device), (.recorder(let id), .point):
+            finishCable(end: .recorder(id))
         case (.camera(let id), .recorder), (.camera(let id), .point):
-            finishCable(recorderID: nil, cameraID: id)
+            finishCable(end: .camera(id))
+        case (.device(let id), .recorder), (.device(let id), .point):
+            finishCable(end: .device(id))
         case (.recorder(let id), _):
             guard let recorder = project.recorder(id: id) else { return }
             pendingCableStart = .recorder(id)
@@ -599,6 +642,10 @@ final class ProjectStore {
             guard let camera = project.camera(id: id) else { return }
             pendingCableStart = .camera(id)
             pendingCablePoints = [camera.position]
+        case (.device(let id), _):
+            guard let device = project.device(id: id) else { return }
+            pendingCableStart = .device(id)
+            pendingCablePoints = [device.position]
         default:
             break
         }
@@ -718,6 +765,15 @@ final class ProjectStore {
         min(height, max(wallHeight - 0.3, 0.5))
     }
 
+    /// Adds an office device of `newDeviceKind`, numbered among devices of that kind.
+    func addDevice(at point: CGPoint) {
+        let number = project.devices.count { $0.kind == newDeviceKind } + 1
+        var device = OfficeDevice(name: "\(newDeviceKind.shortName) \(number)", kind: newDeviceKind, position: point)
+        device.floorID = currentFloorID
+        project.devices.append(device)
+        selection = .device(device.id)
+    }
+
     func addRecorder(at point: CGPoint) {
         var recorder = RecorderNode(name: "NVR \(project.recorders.count + 1)", position: point)
         recorder.floorID = currentFloorID
@@ -750,6 +806,9 @@ final class ProjectStore {
         case .recorder(let id):
             guard let index = project.recorders.firstIndex(where: { $0.id == id }) else { return }
             project.recorders[index].position = point
+        case .device(let id):
+            guard let index = project.devices.firstIndex(where: { $0.id == id }) else { return }
+            project.devices[index].position = point
         case .photo(let id):
             guard let index = project.photos.firstIndex(where: { $0.id == id }) else { return }
             project.photos[index].position = point
@@ -792,6 +851,11 @@ final class ProjectStore {
                 project.cameras[index].assignedRecorderID = nil
                 project.cameras[index].channelNumber = nil
             }
+        case .device(let id):
+            project.devices.removeAll { $0.id == id }
+            project.cableRuns.removeAll { $0.deviceID == id }
+            unlinkPhotos(from: .device(id))
+            unlinkRackPorts(fromDevice: id)
         case .cable(let id):
             project.cableRuns.removeAll { $0.id == id }
         case .wall:
@@ -813,6 +877,18 @@ final class ProjectStore {
         return (1...max(1, recorder.totalChannels)).first { !used.contains($0) }
     }
 
+    /// Clears rack patch-panel links to a deleted office device (its typed details stay).
+    private func unlinkRackPorts(fromDevice id: UUID) {
+        for recorderIndex in project.recorders.indices {
+            for deviceIndex in project.recorders[recorderIndex].rackDevices.indices {
+                for portIndex in project.recorders[recorderIndex].rackDevices[deviceIndex].ports.indices
+                where project.recorders[recorderIndex].rackDevices[deviceIndex].ports[portIndex].deviceID == id {
+                    project.recorders[recorderIndex].rackDevices[deviceIndex].ports[portIndex].deviceID = nil
+                }
+            }
+        }
+    }
+
     /// Finishes the walls being drawn: the walls placed so far stay, the next one isn't started.
     func finishWallChain() {
         pendingWallStart = nil
@@ -822,44 +898,59 @@ final class ProjectStore {
     /// Ends the cable being routed at its last point, leaving that end unattached.
     func finishOpenCable() {
         guard pendingCableStart != nil, pendingCablePoints.count >= 2 else { return }
-        finishCable(recorderID: nil, cameraID: nil)
+        finishCable(end: nil)
     }
 
     /// Creates the run from the route so far plus the device clicked to finish it (if any).
-    /// Waypoints are stored recorder → camera, whichever end the user started from: an
-    /// attached recorder is always the first point and an attached camera the last.
-    private func finishCable(recorderID finishRecorder: UUID?, cameraID finishCamera: UUID?) {
-        var recorderID = finishRecorder, cameraID = finishCamera
-        var startedAtCamera = false
-        switch pendingCableStart {
-        case .recorder(let id): recorderID = id
-        case .camera(let id): cameraID = id; startedAtCamera = true
-        case .point, nil: break
+    /// Waypoints are stored recorder → camera (or office device), whichever end the user started
+    /// from: an attached recorder is always the first point and an attached camera or device the last.
+    private func finishCable(end: CableEndpoint?) {
+        var recorderID: UUID?, cameraID: UUID?, deviceID: UUID?
+        for endpoint in [pendingCableStart, end] {
+            switch endpoint {
+            case .recorder(let id): recorderID = id
+            case .camera(let id): cameraID = id
+            case .device(let id): deviceID = id
+            case .point, nil: break
+            }
         }
+        var startedAtFarEnd = false
+        switch pendingCableStart {
+        case .camera, .device: startedAtFarEnd = true
+        default: break
+        }
+        let finishedAtRecorder: Bool
+        if case .recorder = end { finishedAtRecorder = true } else { finishedAtRecorder = false }
+
         let recorder = project.recorder(id: recorderID)
         let cameraIndex = cameraID.flatMap { id in project.cameras.firstIndex { $0.id == id } }
         let camera = cameraIndex.map { project.cameras[$0] }
+        // A cable ends at one device: a camera, or else an office device.
+        let device = camera == nil ? project.device(id: deviceID) : nil
+        let farEndPosition = camera?.position ?? device?.position
 
-        // The route as drawn, oriented to run from the recorder (or open start) to the camera.
+        // The route as drawn, oriented to run from the recorder (or open start) to the far end.
         var waypoints = pendingCablePoints
-        if startedAtCamera || finishRecorder != nil { waypoints.reverse() }
-        if finishRecorder != nil, let recorder { waypoints.insert(recorder.position, at: 0) }
-        if finishCamera != nil, let camera { waypoints.append(camera.position) }
+        if startedAtFarEnd || finishedAtRecorder { waypoints.reverse() }
+        if finishedAtRecorder, let recorder { waypoints.insert(recorder.position, at: 0) }
+        if end != nil, !finishedAtRecorder, let farEndPosition { waypoints.append(farEndPosition) }
         guard waypoints.count >= 2 else { return }
 
         let run = CableRun(
             recorderID: recorder?.id,
             cameraID: camera?.id,
+            deviceID: device?.id,
             waypoints: waypoints,
             cableType: newCableType,
             // Default the vertical rise to the mount height; editable in the inspector.
-            verticalRunMeters: camera?.mountingHeightMeters ?? 0,
+            verticalRunMeters: camera?.mountingHeightMeters ?? device?.mountingHeightMeters ?? 0,
             color: newCableColor,
-            // Shown with the camera's floor; freehand cables stay on the floor they're drawn on.
-            floorID: camera?.floorID ?? currentFloorID
+            // Shown with the far end's floor; freehand cables stay on the floor they're drawn on.
+            floorID: camera?.floorID ?? device?.floorID ?? currentFloorID
         )
-        // A camera has one home-run cable; routing it again replaces the old route.
+        // A camera or device has one home-run cable; routing it again replaces the old route.
         if let cameraID = camera?.id { project.cableRuns.removeAll { $0.cameraID == cameraID } }
+        if let deviceID = device?.id { project.cableRuns.removeAll { $0.deviceID == deviceID } }
         project.cableRuns.append(run)
 
         // Wiring a camera to a recorder links it to a channel if it isn't linked yet.
@@ -895,7 +986,6 @@ final class ProjectStore {
 
     func unlockMap() {
         isMapLocked = false
-        cancelInProgressDrawing()
     }
 
     /// Moves the meter grid origin to the center of the visible map.
@@ -960,6 +1050,7 @@ final class ProjectStore {
         guard project.floors.count > 1, project.floor(id: floorID) != nil else { return }
         let scoped = project.scoped(to: floorID)
         let cameraIDs = Set(scoped.cameras.map(\.id)), recorderIDs = Set(scoped.recorders.map(\.id))
+        let deviceIDs = Set(scoped.devices.map(\.id))
         let wallIDs = Set(scoped.walls.map(\.id)), cableIDs = Set(scoped.cableRuns.map(\.id))
 
         var updated = project
@@ -968,11 +1059,13 @@ final class ProjectStore {
         updated.doors.removeAll { wallIDs.contains($0.wallID) }
         updated.cameras.removeAll { cameraIDs.contains($0.id) }
         updated.recorders.removeAll { recorderIDs.contains($0.id) }
+        updated.devices.removeAll { deviceIDs.contains($0.id) }
         // Cables to or from a removed device go too, wherever they were drawn.
         updated.cableRuns.removeAll {
             cableIDs.contains($0.id)
                 || $0.cameraID.map(cameraIDs.contains) == true
                 || $0.recorderID.map(recorderIDs.contains) == true
+                || $0.deviceID.map(deviceIDs.contains) == true
         }
         for index in updated.cameras.indices where updated.cameras[index].assignedRecorderID.map(recorderIDs.contains) == true {
             updated.cameras[index].assignedRecorderID = nil
@@ -985,7 +1078,8 @@ final class ProjectStore {
                 updated.photos[index].floorID = nil
             }
             switch updated.photos[index].subject {
-            case .camera(let id) where cameraIDs.contains(id), .recorder(let id) where recorderIDs.contains(id):
+            case .camera(let id) where cameraIDs.contains(id), .recorder(let id) where recorderIDs.contains(id),
+                 .device(let id) where deviceIDs.contains(id):
                 updated.photos[index].subject = nil
             default: break
             }
@@ -1074,11 +1168,12 @@ final class ProjectStore {
         isPhotoImporterPresented = true
     }
 
-    /// The device to link photos taken now to: the selected camera or recorder, if any.
+    /// The device to link photos taken now to: the selected camera, recorder or office device, if any.
     var selectedPhotoSubject: PhotoSubject? {
         switch selection {
         case .camera(let id): .camera(id)
         case .recorder(let id): .recorder(id)
+        case .device(let id): .device(id)
         default: nil
         }
     }

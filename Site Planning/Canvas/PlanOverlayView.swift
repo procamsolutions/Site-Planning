@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Draws and edits walls, cables, cameras and recorders on top of either canvas background.
+/// Draws and edits walls, cables, cameras, office devices and recorders on top of either canvas background.
 ///
 /// Layers are separate views so each one only re-renders for the state it reads: cursor-driven
 /// drafts and hover tags never trigger the (more expensive) occlusion-clipped coverage cones.
@@ -88,6 +88,19 @@ struct PlanOverlayView: View {
                 }
             }
 
+            ForEach(plan.devices) { device in
+                if let point = projection.toView(device.position) {
+                    OfficeDeviceMarker(
+                        device: device,
+                        isSelected: store.selection == .device(device.id),
+                        showsCallout: store.showDeviceCallouts,
+                        calloutOnLeft: point.x > canvasSize.width - Self.calloutClearance
+                    )
+                    .modifier(ItemInteraction(store: store, item: .device(device.id), projection: projection))
+                    .position(point)
+                }
+            }
+
             ForEach(plan.cameras) { camera in
                 CameraNodeView(store: store, camera: camera, projection: projection, canvasSize: canvasSize)
             }
@@ -114,18 +127,27 @@ struct PlanOverlayView: View {
     /// A tap on the canvas background: selects what's under it with the Select tool, otherwise
     /// places or draws with the current tool.
     private func handleBackgroundTap(at location: CGPoint) {
+        Self.handleTap(at: location, store: store, projection: projection)
+    }
+
+    /// Shared by the canvas background and the satellite map's own tap recognizer (which takes
+    /// taps while the map is unlocked, so it can still be dragged and zoomed).
+    static func handleTap(at location: CGPoint, store: ProjectStore, projection: CanvasProjection) {
         // In Pencil mode a finger tap only navigates; the Pencil places.
         if store.tool != .select, PencilSettings.shared.ignoresFingerPlacement { return }
         guard let meters = projection.toMeters(location) else { return }
         // A background tap can win over a wall's or cable's own tap (always on iPad), so with
         // the Select tool find what was tapped here.
-        if store.tool == .select, let item = item(at: meters) {
+        if store.tool == .select,
+           let item = store.item(at: meters,
+                                 deviceRadius: projection.meters(forViewDistance: deviceTapDistance) ?? 0,
+                                 lineRadius: projection.meters(forViewDistance: lineTapDistance) ?? 0) {
             let extending = KeyModifiers.shift || KeyModifiers.command || store.isMultiSelecting
             store.handleItemClick(item, extending: extending)
             return
         }
         // Cameras and doors find walls from a little farther away; ⌥ turns camera snapping off.
-        let snapDistance = store.tool == .camera || store.tool == .door ? Self.cameraWallSnapDistance : Self.wallJoinDistance
+        let snapDistance = store.tool == .camera || store.tool == .door ? cameraWallSnapDistance : wallJoinDistance
         store.handleCanvasClick(
             at: meters,
             snapAngle: KeyModifiers.shift,
@@ -141,9 +163,23 @@ struct PlanOverlayView: View {
 
     #if !os(macOS)
     /// What a one-finger touch on the iPad canvas is doing once it starts moving.
-    private enum TouchDrag: Equatable { case undecided, moving(CanvasSelection), ignored }
+    private enum TouchDrag: Equatable { case undecided, moving(CanvasSelection), aiming, ignored }
+
+    /// Tools that draw a line from the last point, so a touch shows where it will go first.
+    private var toolShowsPreview: Bool {
+        store.tool == .wall || store.tool == .cable || store.tool == .reference
+    }
 
     private func touchDragChanged(_ value: DragGesture.Value) {
+        // Wall, cable and reference-line tools: the preview follows the finger or Pencil while
+        // it's down, and the point is placed where it lifts. (Without hover there's no other
+        // way to see where the next segment goes before placing it.)
+        if toolShowsPreview, !PencilSettings.shared.ignoresFingerPlacement {
+            touchDrag = .aiming
+            store.isTouchAiming = true
+            store.cursorMeters = projection.toMeters(value.location)
+            return
+        }
         let distance = hypot(value.translation.width, value.translation.height)
         if touchDrag == .undecided {
             guard distance >= 6 else { return }  // Still a tap.
@@ -164,8 +200,11 @@ struct PlanOverlayView: View {
     }
 
     private func touchDragEnded(_ value: DragGesture.Value) {
-        defer { touchDrag = .undecided }
-        if touchDrag == .undecided { handleBackgroundTap(at: value.location) }
+        defer {
+            touchDrag = .undecided
+            store.isTouchAiming = false
+        }
+        if touchDrag == .undecided || touchDrag == .aiming { handleBackgroundTap(at: value.location) }
     }
     #endif
 
@@ -258,6 +297,17 @@ private struct OtherFloorEndpoints: View {
                     .contentShape(Rectangle())
                     .onTapGesture { store.handleItemClick(.camera(camera.id)) }
                     .help("\(camera.name) on \(store.floorLabel(for: camera.floorID) ?? "another floor")")
+                    .position(point)
+            }
+        }
+        ForEach(devices.devices) { device in
+            if let point = projection.toView(device.position) {
+                OfficeDeviceMarker(device: device, isSelected: false, showsCallout: false)
+                    .opacity(0.5)
+                    .overlay(alignment: .top) { floorTag(device.floorID).offset(y: 18) }
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.handleItemClick(.device(device.id)) }
+                    .help("\(device.name) on \(store.floorLabel(for: device.floorID) ?? "another floor")")
                     .position(point)
             }
         }
@@ -529,7 +579,7 @@ struct CableLengthTag: View {
     var body: some View {
         HStack(spacing: 4) {
             Circle().fill(run.displayColor).frame(width: 7, height: 7)
-            Text("\(run.cableType.rawValue) · \(LengthFormatting.metersAndFeet(run.totalLengthMeters))")
+            Text("\(run.cableType.rawValue) · \(LengthFormatting.length(run.totalLengthMeters))")
         }
         .font(.caption2.monospacedDigit().weight(.semibold))
         .padding(.horizontal, 6)
@@ -579,7 +629,7 @@ private struct DraftLayer: View {
                     ?? WallSegment.automaticColor(for: store.project.canvasMode, kind: store.newWallKind)
                 path.stroke(color.color.opacity(0.85), style: store.newWallKind.strokeStyle(selected: false))
                 if let point = projection.toView(cursor) {
-                    draftTag(LengthFormatting.metersAndFeet(RouteGeometry.length(of: [start, cursor])), at: point)
+                    draftTag(LengthFormatting.length(RouteGeometry.length(of: [start, cursor])), at: point)
                 }
             }
 
@@ -597,7 +647,7 @@ private struct DraftLayer: View {
                         .position(point)
                 }
                 if let cursor, let point = projection.toView(cursor) {
-                    draftTag(LengthFormatting.metersAndFeet(RouteGeometry.length(of: points)), at: point)
+                    draftTag(LengthFormatting.length(RouteGeometry.length(of: points)), at: point)
                 }
             }
 
@@ -618,7 +668,7 @@ private struct DraftLayer: View {
                 Circle().fill(Color.red).frame(width: 8, height: 8).position(a)
                 Circle().fill(Color.red).frame(width: 8, height: 8).position(b)
                 let meters = Double(hypot(end.x - start.x, end.y - start.y))
-                Text("\(meters.formatted(.number.precision(.fractionLength(2)))) m")
+                Text(LengthFormatting.length(meters, fractionDigits: 2))
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -777,6 +827,59 @@ struct CameraCallout: View {
             Text(camera.ipAddress.isEmpty ? "No IP" : camera.ipAddress)
                 .font(.caption2.monospaced())
                 .foregroundStyle(camera.ipAddress.isEmpty || camera.isIPAddressValid ? Color.secondary : Color.red)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.15)))
+        .fixedSize()
+    }
+}
+
+/// A printer, phone or other office device: its type's icon in a rounded square, with a callout.
+struct OfficeDeviceMarker: View {
+    let device: OfficeDevice
+    let isSelected: Bool
+    var showsCallout = true
+    /// Places the callout on the marker's left (used near the canvas's right edge).
+    var calloutOnLeft = false
+
+    var body: some View {
+        Image(systemName: device.kind.systemImage)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? Color.accentColor : Color.teal))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.4), radius: 2)
+            .overlay(alignment: calloutOnLeft ? .trailing : .leading) {
+                if showsCallout {
+                    OfficeDeviceCallout(device: device, isSelected: isSelected)
+                        .offset(x: calloutOnLeft ? -34 : 34)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(device.kindTitle) \(device.name)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Compact tag beside an office device: name, type or location, and IP address.
+struct OfficeDeviceCallout: View {
+    let device: OfficeDevice
+    let isSelected: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(device.name)
+                .font(.caption.weight(.semibold))
+            Text(device.locationLabel.isEmpty ? device.kindTitle : device.locationLabel)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(device.ipAddress.isEmpty ? "No IP" : device.ipAddress)
+                .font(.caption2.monospaced())
+                .foregroundStyle(device.ipAddress.isEmpty || device.isIPAddressValid ? Color.secondary : Color.red)
         }
         .lineLimit(1)
         .padding(.horizontal, 6)
@@ -957,12 +1060,6 @@ struct DORILegend: View {
     }
 }
 
-enum LengthFormatting {
-    static func metersAndFeet(_ meters: Double) -> String {
-        let feet = meters * CableRun.metersToFeet
-        return "\(meters.formatted(.number.precision(.fractionLength(1)))) m · \(feet.formatted(.number.precision(.fractionLength(0)))) ft"
-    }
-}
 
 private func polyline(_ points: [CGPoint], _ projection: CanvasProjection) -> Path? {
     guard points.count >= 2, let projected = projection.toView(points) else { return nil }

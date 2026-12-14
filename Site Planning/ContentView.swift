@@ -58,15 +58,18 @@ struct ContentView: View {
                 Menu("Display", systemImage: "eye") {
                     Toggle("Coverage Cones", systemImage: "camera.metering.center.weighted", isOn: $store.showCoverage)
                     Toggle("Camera Callouts", systemImage: "text.bubble", isOn: $store.showCameraCallouts)
+                    Toggle("Device Callouts", systemImage: "text.bubble.fill", isOn: $store.showDeviceCallouts)
                     Toggle("Recorder Badges", systemImage: "rectangle.badge.checkmark", isOn: $store.showRecorderBadges)
+                    Divider()
+                    UnitSystemPicker()
                 }
-                .help("Show or hide coverage cones, camera callouts and recorder badges")
+                .help("Show or hide coverage cones, callouts and badges, and choose feet or meters")
             }
             ToolbarItem {
                 Button("Export Installation Package", systemImage: "square.and.arrow.up") {
                     store.isExportSheetPresented = true
                 }
-                .help("Export the PDF site report and CSV camera schedule")
+                .help("Export the PDF site report and CSV camera and device schedules")
             }
             ToolbarItem {
                 Button("Import Floor Plan", systemImage: "square.and.arrow.down") {

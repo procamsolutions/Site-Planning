@@ -146,12 +146,12 @@ struct CameraInspector: View {
         }
 
         Section("Position") {
-            NumberField(title: "X", value: $camera.position.x.asDouble, unit: "m")
-            NumberField(title: "Y", value: $camera.position.y.asDouble, unit: "m")
-            NumberField(title: "Mount Height", value: $camera.mountingHeightMeters, unit: "m")
+            LengthField(title: "X", meters: $camera.position.x.asDouble)
+            LengthField(title: "Y", meters: $camera.position.y.asDouble)
+            LengthField(title: "Mount Height", meters: $camera.mountingHeightMeters)
             angleRow("Yaw", value: $camera.panDegrees, range: -180...180)
             angleRow("Tilt", value: $camera.tiltDegrees, range: 0...90)
-            NumberField(title: "Max Range (IR)", value: $camera.maxIRRangeMeters, unit: "m", fractionDigits: 0...1)
+            LengthField(title: "Max Range (IR)", meters: $camera.maxIRRangeMeters, fractionDigits: 0...1)
         }
 
         Section("Field of View") {
@@ -164,7 +164,7 @@ struct CameraInspector: View {
                 tiltDegrees: camera.tiltDegrees,
                 verticalFOVDegrees: fov.verticalDegrees
             )
-            LabeledContent("Ground Blind Zone", value: LengthFormatting.metersAndFeet(blind))
+            LabeledContent("Ground Blind Zone", value: LengthFormatting.length(blind))
                 .help("Ground closer than this to the camera's base is below the bottom of the view")
         }
 
@@ -172,7 +172,7 @@ struct CameraInspector: View {
             let dori = camera.doriDistances
             ForEach(DORILevel.allCases.reversed(), id: \.self) { level in
                 LabeledContent {
-                    Text(LengthFormatting.metersAndFeet(dori.distance(for: level)))
+                    Text(LengthFormatting.length(dori.distance(for: level)))
                         .monospacedDigit()
                 } label: {
                     Label {
@@ -184,7 +184,7 @@ struct CameraInspector: View {
                 .help("\(level.rawValue) requires ≥ \(level.pixelsPerMeter.formatted()) px/m (\(level.pixelsPerFoot.formatted(.number.precision(.fractionLength(0)))) px/ft)")
             }
             if camera.maxIRRangeMeters > 0, camera.maxIRRangeMeters < dori.detection {
-                Text("Cone is capped at the \(camera.maxIRRangeMeters.formatted()) m max range.")
+                Text("Cone is capped at the \(LengthFormatting.length(camera.maxIRRangeMeters)) max range.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -239,7 +239,7 @@ struct CameraInspector: View {
                     store.selection = .cable(run.id)
                 } label: {
                     LabeledContent {
-                        Text(LengthFormatting.metersAndFeet(run.totalLengthMeters)).monospacedDigit()
+                        Text(LengthFormatting.length(run.totalLengthMeters)).monospacedDigit()
                     } label: {
                         Label(
                             "\(run.cableType.rawValue) from \(store.project.recorder(id: run.recorderID)?.name ?? "recorder")",

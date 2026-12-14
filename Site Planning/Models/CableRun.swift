@@ -8,11 +8,11 @@ nonisolated enum CableType: String, Codable, CaseIterable, Sendable {
     case fiber = "Fiber"
 }
 
-/// A cable on the plan, usually from a recorder to a camera.
+/// A cable on the plan, usually from a recorder to a camera or office device.
 ///
 /// `waypoints` is the full 2D route in meters. When a recorder is attached it's the first
-/// point and an attached camera is the last; either end can also be left open (a cable drawn
-/// freehand). Use `ProjectModel.snapCableEndpoints()` after moving nodes.
+/// point and an attached camera or office device is the last; either end can also be left open
+/// (a cable drawn freehand). Use `ProjectModel.snapCableEndpoints()` after moving nodes.
 nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
     static let metersToFeet = 3.280_84
 
@@ -21,6 +21,8 @@ nonisolated struct CableRun: Identifiable, Codable, Hashable, Sendable {
     var recorderID: UUID?
     /// Camera at the end of the route, if one is attached.
     var cameraID: UUID?
+    /// Office device (printer, phone…) at the end of the route, if one is attached instead of a camera.
+    var deviceID: UUID?
     var waypoints: [CGPoint] = []
     var cableType: CableType = .cat6
     /// Total vertical rise/drop along the route (e.g. up a wall to a 3 m camera mount).
@@ -56,6 +58,7 @@ extension CableRun {
             id: try c.decode(.id, default: UUID()),
             recorderID: try c.decodeIfPresent(UUID.self, forKey: .recorderID),
             cameraID: try c.decodeIfPresent(UUID.self, forKey: .cameraID),
+            deviceID: try c.decodeIfPresent(UUID.self, forKey: .deviceID),
             waypoints: try c.decode(.waypoints, default: []),
             cableType: try c.decode(.cableType, default: .cat6),
             verticalRunMeters: try c.decode(.verticalRunMeters, default: 0),

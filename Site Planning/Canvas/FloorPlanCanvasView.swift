@@ -55,6 +55,9 @@ struct FloorPlanCanvasView: View {
         }
         .clipped()
         .onContinuousHover(coordinateSpace: .local) { phase in
+            // A touch that's aiming the next segment owns the cursor until it lifts; touching
+            // down also ends Apple Pencil hover, which would otherwise clear the preview.
+            guard !store.isTouchAiming else { return }
             switch phase {
             case .active(let location): store.cursorMeters = projection.toMeters(location)
             case .ended: store.cursorMeters = nil

@@ -44,6 +44,12 @@ struct PhotoInspector: View {
                             Text(label(camera.name, floorID: camera.floorID)).tag(PhotoSubject?.some(.camera(camera.id)))
                         }
                     }
+                    if !store.project.devices.isEmpty {
+                        Divider()
+                        ForEach(store.project.devices) { device in
+                            Text(label(device.name, floorID: device.floorID)).tag(PhotoSubject?.some(.device(device.id)))
+                        }
+                    }
                 }
                 if let subject = photo.subject {
                     Button("Show Device", systemImage: "scope") { store.reveal(subject) }
@@ -51,7 +57,7 @@ struct PhotoInspector: View {
             } header: {
                 Text("Linked Device")
             } footer: {
-                Text("Link a photo of an NVR, camera or its label to that device.")
+                Text("Link a photo of an NVR, camera, office device or its label to that device.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -107,7 +113,7 @@ struct PhotoInspector: View {
     }
 }
 
-/// Photos linked to a camera or recorder, shown in its inspector.
+/// Photos linked to a camera, recorder or office device, shown in its inspector.
 struct DevicePhotosSection: View {
     let subject: PhotoSubject
     var store: ProjectStore
@@ -168,6 +174,7 @@ extension ProjectStore {
         switch photo.subject {
         case .camera(let id): parts.append(project.camera(id: id)?.name ?? "Camera")
         case .recorder(let id): parts.append(project.recorder(id: id)?.name ?? "Recorder")
+        case .device(let id): parts.append(project.device(id: id)?.name ?? "Device")
         case nil: break
         }
         if photo.position != nil {
@@ -187,6 +194,10 @@ extension ProjectStore {
             guard let recorder = project.recorder(id: id) else { return }
             currentFloorID = recorder.floorID ?? project.defaultFloorID
             selection = .recorder(id)
+        case .device(let id):
+            guard let device = project.device(id: id) else { return }
+            currentFloorID = device.floorID ?? project.defaultFloorID
+            selection = .device(id)
         }
     }
 }

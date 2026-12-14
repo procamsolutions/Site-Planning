@@ -7,10 +7,11 @@ import UniformTypeIdentifiers
 nonisolated enum PhotoSubject: Codable, Hashable, Sendable {
     case camera(UUID)
     case recorder(UUID)
+    case device(UUID)
 }
 
 /// A picture taken on site, stored inside the project file. It can be pinned to a spot on a
-/// floor's plan, linked to a camera or recorder, or both.
+/// floor's plan, linked to a camera, recorder or office device, or both.
 nonisolated struct SitePhoto: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
     /// JPEG data (see `normalizedJPEG(from:)`).

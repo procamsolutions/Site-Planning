@@ -5,7 +5,7 @@ import UIKit
 #endif
 
 /// "Add Photos…": files on the Mac; on iPad also the camera and the photo library. New photos are
-/// linked to `subject` (a camera or recorder) when given.
+/// linked to `subject` (a camera, recorder or office device) when given.
 struct AddPhotosButton: View {
     var store: ProjectStore
     var subject: PhotoSubject?
@@ -21,7 +21,7 @@ struct AddPhotosButton: View {
         Button("Add Photos…", systemImage: "photo.badge.plus") {
             store.presentPhotoImporter(linkedTo: subject)
         }
-        .help("Add photos; if a camera or recorder is selected they're linked to it")
+        .help("Add photos; if a camera, device or recorder is selected they're linked to it")
         #else
         Menu("Add Photos…", systemImage: "photo.badge.plus") {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
