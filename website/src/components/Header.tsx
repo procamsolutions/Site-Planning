@@ -4,7 +4,7 @@ import { Logo } from './Logo';
 const NAV = [
   { href: '#product', label: 'Product' },
   { href: '#workflow', label: 'Workflow' },
-  { href: '#download', label: 'Download' },
+  { href: '/download.html', label: 'Download' },
   { href: '#pricing', label: 'Pricing' },
   { href: '#company', label: 'Company' },
 ];
@@ -73,7 +73,7 @@ export function Header() {
           <a className="btn btn--ghost btn--sm site-header__cta" href="/account.html">
             Sign in
           </a>
-          <a className="btn btn--primary btn--sm site-header__cta" href="#download">
+          <a className="btn btn--primary btn--sm site-header__cta" href="/download.html">
             Try free
           </a>
           <button
@@ -107,7 +107,7 @@ export function Header() {
         <a className="btn btn--ghost btn--block" href="/account.html">
           Sign in
         </a>
-        <a className="btn btn--primary btn--block" href="#download" onClick={() => setOpen(false)}>
+        <a className="btn btn--primary btn--block" href="/download.html" onClick={() => setOpen(false)}>
           Try free for a week
         </a>
       </div>

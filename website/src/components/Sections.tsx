@@ -4,13 +4,11 @@ import { defaultPans } from '../model/site';
 import { useInViewOnce, usePrefersReducedMotion } from '../hooks';
 import { Logo } from './Logo';
 import { PlanSvg } from './PlanSvg';
-import { useAccess } from './access';
 
 const money = (n: number) => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
 
 export function Pricing() {
   const [cycle, setCycle] = useState<'monthly' | 'yearly'>('yearly');
-  const { openAccess } = useAccess();
   const p = siteConfig.pricing;
   const yearly = cycle === 'yearly';
 
@@ -92,7 +90,7 @@ export function Pricing() {
           <a className="btn btn--primary btn--block btn--lg" href={`/purchase.html?plan=${cycle}`}>
             Buy {yearly ? 'yearly' : 'monthly'} key
           </a>
-          <a className="btn btn--ghost btn--block" href="#download">
+          <a className="btn btn--ghost btn--block" href="/download.html">
             Or try it free for 7 days
           </a>
           <p className="fineprint">
@@ -102,9 +100,9 @@ export function Pricing() {
 
           <div className="price-card__team">
             <p>Planning for a team?</p>
-            <button className="link-btn" onClick={() => openAccess('team')}>
-              Talk to the founders →
-            </button>
+            <a className="link-btn" href="/purchase.html">
+              Buy a key per person, assign them from your account →
+            </a>
           </div>
         </div>
       </div>
@@ -147,7 +145,6 @@ export function Company() {
 }
 
 export function FinalCta() {
-  const { openAccess } = useAccess();
   const [ref, seen] = useInViewOnce<HTMLDivElement>(0.35);
   const reduced = usePrefersReducedMotion();
   return (
@@ -160,12 +157,12 @@ export function FinalCta() {
           Bring clarity to the next install.
         </h2>
         <div className="final__actions">
-          <a className="btn btn--ghost btn--lg" href="#workflow">
-            Explore the demo
+          <a className="btn btn--ghost btn--lg" href="/account.html">
+            Create an account
           </a>
-          <button className="btn btn--primary btn--lg" onClick={() => openAccess()}>
-            Request access
-          </button>
+          <a className="btn btn--primary btn--lg" href="/download.html">
+            Download the free trial
+          </a>
         </div>
       </div>
     </section>
@@ -196,6 +193,15 @@ export function Footer() {
             <li>
               <a href="#company">Company</a>
             </li>
+            <li>
+              <a href="/download.html">Download</a>
+            </li>
+            <li>
+              <a href="/purchase.html">Buy a key</a>
+            </li>
+            <li>
+              <a href="/account.html">Sign in / account</a>
+            </li>
           </ul>
         </nav>
         <div>
@@ -214,7 +220,7 @@ export function Footer() {
           {c.email ? (
             <a href={`mailto:${c.email}`}>{c.email}</a>
           ) : (
-            <p className="muted">Contact details will be published at launch. Use Request access to register interest.</p>
+            <p className="muted">Support contact details will be published at launch.</p>
           )}
         </div>
       </div>

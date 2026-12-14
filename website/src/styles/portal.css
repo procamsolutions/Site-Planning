@@ -305,3 +305,9 @@
   .auth-split { grid-template-columns: 1fr; }
   .auth-split__brand { display: none; }
 }
+
+.download-steps { margin-top: 24px; }
+.steps--big { display: grid; gap: 12px; font-size: 16px; padding-left: 22px; list-style: decimal; }
+.steps--big li::marker { color: var(--blue); font-weight: 700; }
+.steps { list-style: decimal; }
+.portal__inner > .lede { margin: -12px 0 8px; }

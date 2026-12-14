@@ -1,6 +1,7 @@
 // The account, purchase and purchase-success pages.
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Logo } from '../components/Logo';
+import { DownloadCards } from '../components/Download';
 import { siteConfig } from '../config';
 import { api, ApiError, currentAccount, formatDate, message, type AccountInfo, type LicenseInfo } from './api';
 import { AuthForms, VerifyEmail } from './AuthForms';
@@ -17,7 +18,7 @@ function Shell({ title, children, account, onSignOut }: {
         <div className="container portal-header__row">
           <a href="/" aria-label="Auvren home"><Logo /></a>
           <nav className="portal-header__nav" aria-label="Account">
-            <a href="/#download">Download</a>
+            <a href="/download.html">Download</a>
             <a href="/purchase.html">Buy</a>
             <a href="/account.html">Account</a>
             {account && onSignOut && <button className="link-btn" onClick={onSignOut}>Sign out</button>}
@@ -393,7 +394,7 @@ function KeyPickup({ sessionId }: { sessionId: string }) {
       <p>Your {planName(state.plan!).toLowerCase()} license key:</p>
       <p className="key-box"><code className="mono">{state.key}</code> <Copy text={state.key} /></p>
       <ol className="steps">
-        <li><a href="/#download">Download the app</a> for macOS or Windows.</li>
+        <li><a href="/download.html">Download the app</a> for macOS or Windows.</li>
         <li>Sign in to the app with this account’s email.</li>
         <li>Choose <strong>Enter License Key</strong> and paste the key.</li>
       </ol>
@@ -402,5 +403,30 @@ function KeyPickup({ sessionId }: { sessionId: string }) {
         email. Keep it private: it works only for the email it’s assigned to, on up to 2 computers.
       </p>
     </div>
+  );
+}
+
+// MARK: Download
+
+export function DownloadPage() {
+  const { account, signOut } = useAccount();
+  return (
+    <Shell title="Download Site Planning" account={account} onSignOut={signOut}>
+      <p className="lede">Free for 7 days on macOS and Windows. No key and no card needed to start.</p>
+      <DownloadCards />
+      <section className="portal-card download-steps" aria-labelledby="steps-title">
+        <h2 id="steps-title" className="portal-card__title">Getting started</h2>
+        <ol className="steps steps--big">
+          <li><b>Install the app.</b> Open the downloaded file and drag the app to Applications (Mac), or run the installer (Windows).</li>
+          <li><b>Create your account</b> in the app, or <a href="/account.html">here on the website</a>, and enter the code we email you.</li>
+          <li><b>Start your free week.</b> One week per person and per computer; you need an internet connection to start it.</li>
+          <li><b>Keep going with a key.</b> <a href="/purchase.html">Buy a monthly or yearly key</a>, then choose Enter License Key in the app.</li>
+        </ol>
+        <p className="fineprint">
+          Buying for a team? Buy a key per person, then give each one to an employee by changing its email on
+          {' '}<a href="/account.html">your account page</a>. Each key works for one person on up to 2 computers.
+        </p>
+      </section>
+    </Shell>
   );
 }
