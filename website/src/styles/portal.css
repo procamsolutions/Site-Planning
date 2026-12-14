@@ -364,6 +364,7 @@
 .people-picker { display: grid; gap: 6px; margin: 4px 0 10px; }
 .people-picker label { font-size: 14px; color: var(--text-2); }
 .people-picker__row { display: flex; align-items: center; gap: 8px; }
+.people-picker__note { margin: 2px 0 0; font-size: 13px; color: var(--text-3); }
 .people-picker input { width: 80px; text-align: center; padding: 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-2); background: var(--raised); color: var(--text); font: inherit; }
 .purchase-total { display: flex; align-items: baseline; gap: 8px; padding: 14px 0; margin: 6px 0 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .purchase-total span { flex: 1; color: var(--text-2); }

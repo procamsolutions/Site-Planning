@@ -4,7 +4,7 @@ import { Logo } from '../components/Logo';
 import { DownloadCards } from '../components/Download';
 import { siteConfig } from '../config';
 import {
-  formatCents, maxYearlySavingsPercent, teamTotalCents, yearlySavingsPercent, type Cycle,
+  formatCents, maxYearlySavingsPercent, teamTotalCents, yearlySavingsPercent, TEAM_MAX_SEATS as TEAM_MAX, TEAM_MIN_SEATS as TEAM_MIN, type Cycle,
 } from '../../shared/pricing';
 import { api, ApiError, currentAccount, formatDate, message, type AccountInfo, type LicenseInfo } from './api';
 import { AuthForms, VerifyEmail } from './AuthForms';
@@ -353,22 +353,35 @@ export function PurchasePage() {
   const params = new URLSearchParams(window.location.search);
   // ?plan=team&cycle=yearly from the pricing page; ?plan=monthly|yearly from older links.
   const legacy = params.get('plan') === 'monthly' || params.get('plan') === 'yearly' ? params.get('plan') : null;
-  const [planID, setPlanID] = useState(() => plans.find((p) => p.id === params.get('plan'))?.id ?? 'individual');
   const [cycle, setCycle] = useState<'monthly' | 'yearly'>(() => ((legacy ?? params.get('cycle')) === 'yearly' ? 'yearly' : 'monthly'));
+  // The number of people decides the plan: 1 is Individual, 2–10 Team, 11–29 Business, 30+ Enterprise.
+  const [people, setPeople] = useState(() => PLAN_START[plans.find((p) => p.id === params.get('plan'))?.id ?? 'individual'] ?? 1);
+  // What's in the box while someone is typing, so "1" on the way to "15" isn't corrected mid-word.
+  const [draft, setDraft] = useState<string | null>(null);
+  const planID = planForPeople(people);
   const plan = plans.find((p) => p.id === planID)!;
-  const range = TEAM_RANGES[planID] ?? [1, 1];
-  const [chosenPeople, setPeople] = useState(range[0]);
-  // Always inside the current plan's range, including the render right after the plan changes.
-  const people = Math.min(range[1], Math.max(range[0], chosenPeople));
-  const choosePlan = (id: typeof planID) => {
-    setPlanID(id);
-    setPeople(TEAM_RANGES[id]?.[0] ?? 1);
+  // Team plans are billed for 5 to 500 seats.
+  const seats = planID === 'individual' ? 1 : Math.min(TEAM_MAX, Math.max(TEAM_MIN, people));
+  const choosePlan = (id: string) => {
+    setPeople(PLAN_START[id] ?? 1);
+    setDraft(null);
+  };
+  const typePeople = (value: string) => {
+    setDraft(value);
+    const n = Number.parseInt(value, 10);
+    if (Number.isFinite(n) && n >= 1) setPeople(Math.min(n, 100000));
+  };
+  const step = (by: 1 | -1) => {
+    setDraft(null);
+    // Below 5 there's no team plan: step between Individual (1) and the smallest team (5).
+    const next = seats + by;
+    setPeople(next < TEAM_MIN ? (by < 0 ? 1 : TEAM_MIN) : Math.min(TEAM_MAX, next));
   };
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const team = planID !== 'individual';
   // Totals come from the shared schedule, in cents: the same numbers the server's Stripe Price charges.
-  const totalFor = (c: Cycle) => (team ? teamTotalCents(people, c) : plan.cents[c]);
+  const totalFor = (c: Cycle) => (team ? teamTotalCents(seats, c) : plan.cents[c]);
   const total = totalFor(cycle);
   const savingPercent = yearlySavingsPercent(totalFor('monthly'), totalFor('yearly'));
 
@@ -376,7 +389,7 @@ export function PurchasePage() {
     setBusy(true);
     setError(null);
     try {
-      const body = team ? { plan: 'team', cycle, people } : { plan: 'individual', cycle };
+      const body = team ? { plan: 'team', cycle, people: seats } : { plan: 'individual', cycle };
       window.location.href = (await api<{ url: string }>('checkout', body)).data.url;
     } catch (e) {
       setError(e instanceof ApiError && e.code === 'checkout_closed'
@@ -410,20 +423,25 @@ export function PurchasePage() {
               </label>
             ))}
           </fieldset>
-          {team && (
-            <div className="people-picker">
-              <label htmlFor="people">Number of people</label>
-              <div className="people-picker__row">
-                <button type="button" className="btn btn--ghost btn--sm" aria-label="Fewer people" disabled={people <= range[0]}
-                  onClick={() => setPeople(Math.max(range[0], people - 1))}>−</button>
-                <input id="people" type="number" inputMode="numeric" min={range[0]} max={range[1]} value={people}
-                  onChange={(e) => setPeople(Math.min(range[1], Math.max(range[0], Math.trunc(Number(e.target.value) || range[0]))))} />
-                <button type="button" className="btn btn--ghost btn--sm" aria-label="More people" disabled={people >= range[1]}
-                  onClick={() => setPeople(Math.min(range[1], people + 1))}>+</button>
-                <span className="muted">{plan.people}</span>
-              </div>
+          <div className="people-picker">
+            <label htmlFor="people">Number of people</label>
+            <div className="people-picker__row">
+              <button type="button" className="btn btn--ghost btn--sm" aria-label="Fewer people" disabled={seats <= 1}
+                onClick={() => step(-1)}>−</button>
+              <input id="people" type="number" inputMode="numeric" min={1} max={TEAM_MAX} value={draft ?? String(seats)}
+                onChange={(e) => typePeople(e.target.value)}
+                onBlur={() => { setDraft(null); setPeople(seats); }} />
+              <button type="button" className="btn btn--ghost btn--sm" aria-label="More people" disabled={seats >= TEAM_MAX}
+                onClick={() => step(1)}>+</button>
+              <span className="muted">{plan.name} plan</span>
             </div>
-          )}
+            {people > 1 && people < TEAM_MIN && (
+              <p className="people-picker__note">Team plans start at {TEAM_MIN} people, so this is priced for {TEAM_MIN}.</p>
+            )}
+            {people > TEAM_MAX && (
+              <p className="people-picker__note">Priced for {TEAM_MAX}. For more than {TEAM_MAX} people, talk to us.</p>
+            )}
+          </div>
           <p className="purchase-total num">
             <span>Total</span>
             <b>{formatCents(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
@@ -431,7 +449,7 @@ export function PurchasePage() {
           <ul className="plan-card__features purchase-features">{plan.features.map((f) => <li key={f}>{f}</li>)}</ul>
           <p className="fineprint">
             {team
-              ? `You get ${people} keys. Create one for each employee on your account page and assign it to their email; each works on up to 2 computers.`
+              ? `You get ${seats} keys. Create one for each employee on your account page and assign it to their email; each works on up to 2 computers.`
               : 'Your key appears on the next page and in your account as soon as the payment goes through. It works on up to 2 computers.'}
             {' '}Cancel any time in Billing; keys keep working until the end of the period you paid for. <a href="/pricing.html">Compare plans</a>
           </p>
@@ -458,7 +476,16 @@ export function PurchasePage() {
 }
 
 /** People allowed on each team plan. */
-const TEAM_RANGES: Record<string, [number, number]> = { individual: [1, 1], team: [5, 10], business: [11, 29], enterprise: [30, 500] };
+/** Where the people box starts when a plan is picked. */
+const PLAN_START: Record<string, number> = { individual: 1, team: 5, business: 11, enterprise: 30 };
+
+/** The plan a number of people falls in. 2–4 people are a Team billed for 5. */
+function planForPeople(n: number): 'individual' | 'team' | 'business' | 'enterprise' {
+  if (n <= 1) return 'individual';
+  if (n <= 10) return 'team';
+  if (n <= 29) return 'business';
+  return 'enterprise';
+}
 
 // MARK: Purchase success
 
