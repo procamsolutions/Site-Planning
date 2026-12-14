@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Logo } from './Logo';
 import { useAccess } from './access';
+import { siteConfig } from '../config';
 
 const NAV = [
   { href: '#product', label: 'Product' },
   { href: '#workflow', label: 'Workflow' },
+  ...(siteConfig.downloads.installer ? [{ href: '#download', label: 'Download' }] : []),
   { href: '#pricing', label: 'Pricing' },
   { href: '#company', label: 'Company' },
 ];

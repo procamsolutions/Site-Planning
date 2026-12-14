@@ -2821,6 +2821,15 @@ input[type='range']:focus-visible::-moz-range-thumb {
   }
 }
 
+/* Download section */
+#download .lede {
+  margin-top: 20px;
+}
+
+#download ul {
+  margin-top: 24px;
+}
+
 /* Over the 3D scene, panels use a near-opaque fill instead of a backdrop blur: the canvas redraws
    every frame during the intro, and each blurred region would be recomputed every frame. */
 .hero .panel,

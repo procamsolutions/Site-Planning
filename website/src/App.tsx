@@ -4,6 +4,7 @@ import { Hero } from './components/Hero';
 import { Workflow } from './components/Workflow';
 import { ProductDetail } from './components/ProductDetail';
 import { Deliverable, ReportDialog } from './components/Deliverable';
+import { Download } from './components/Download';
 import { AccessForm, Company, FinalCta, Footer, Pricing } from './components/Sections';
 import { Dialog, DialogClose } from './components/Dialog';
 import { AccessContext, type AccessInterest } from './components/access';
@@ -53,6 +54,7 @@ export function App() {
         <Workflow />
         <ProductDetail />
         <Deliverable />
+        <Download />
         <Pricing />
         <Company />
         <FinalCta />
