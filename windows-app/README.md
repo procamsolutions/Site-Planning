@@ -1,0 +1,206 @@
+# Site Planning for Windows
+
+A Windows version of the Site Planning Mac/iPad app, with the same layout, tools and `.camplan`
+project files. The Apple app in `../Site Planning` is not modified by anything here.
+
+**Status: preview, not ready for customers.** Automated checks pass on macOS and on GitHub's Windows
+test machine, but nobody has used it by hand on a Windows PC. See
+[Pending Windows checks](#pending-windows-checks).
+
+## Setup and development
+
+You need [Node.js](https://nodejs.org) 24 or newer. All commands run inside `windows-app/`.
+
+```sh
+npm ci          # install the exact versions in package-lock.json
+npm run dev     # run the app with live reload
+```
+
+On a Mac this opens a preview whose window title says "(Windows version preview)", so you can tell it
+apart from the Mac app.
+
+## Build and package
+
+On a Windows 10/11 PC (x64):
+
+```sh
+npm ci
+npm run dist:win     # writes release/SitePlanning-Setup-0.1.0.exe
+```
+
+Without a Windows PC, `.github/workflows/windows-app.yml` builds and tests on GitHub's Windows
+machines. It runs on each push or pull request that changes the app, and can be started by hand once
+it's on the default branch. It typechecks, tests, builds the installer, installs it, checks the
+`.camplan` file association, opens a project, and uploads the installer as a download.
+
+On a Mac, `npx electron-builder --win --x64 --dir` produces the unpacked app in
+`release/win-unpacked/`. The installer itself can't be built on an Apple Silicon Mac.
+
+If the project folder is synced by iCloud or OneDrive, the sync service can leave copies such as
+`index 2.js` in generated folders. The build clears `out/` first and the installer excludes them.
+
+## Feature parity
+
+"Yes" means built, with automated tests on macOS. See [Checks run](#checks-run-and-results) for what
+those tests also covered on Windows.
+
+| Mac feature | Windows | Notes |
+|---|---|---|
+| Open and save `.camplan` | Yes | Fields this version doesn't know are kept |
+| Floor plan import (PNG, JPEG, HEIC, PDF), calibration, rotation | Yes | HEIC is stored as JPEG on import |
+| Cameras: presets, optics, DORI coverage, wall/ceiling/pole mounts | Yes | |
+| Recorders, channels, storage, rack size and rotation | Yes | |
+| Cables: bends, junctions, slack, vertical run | Yes | |
+| Walls, fences, doorways, doors, garage doors | Yes | |
+| Multiple floors and basements | Yes | |
+| Site photos: add, caption, link, pin | Yes | HEIC included. Full size opens inside the app, not in a photo viewer |
+| Rack switches and patch panels, port map CSV and PDF | Yes | PDFs import into either app |
+| Device logins | Yes | Plain text in the file, as on the Mac |
+| Site report PDF and camera CSV | Yes | |
+| 2D, 3D Blueprint and Split View | Yes | Lighting and glow are approximated |
+| Camera feed preview | Yes | |
+| Satellite map, lock and calibrate | Yes | Different imagery from the Mac: see [Satellite imagery](#satellite-imagery) |
+| Address search on the map | Partial | US street addresses and coordinates; no business or place names |
+| Satellite style switch (Hybrid or Satellite) | Yes | |
+| Autosave | Yes | File > Autosave turns it off |
+| Version history | No | One earlier version is kept as `.camplan.bak` |
+| Apple Pencil | No | iPad only |
+
+## Remaining gaps, by impact
+
+1. **Never used by hand on a Windows PC.** The install warning, double-clicking files, saving over
+   files open in other programs, mouse and touchpad behaviour, 3D with real graphics hardware and
+   display scaling all need a real PC.
+2. **Free satellite imagery is US only and softer than the Mac's.** It reaches 0.3 m a pixel at best,
+   and the sharp version can take several seconds to arrive. Elsewhere, each user needs an ArcGIS key.
+3. **The keyed (Esri) imagery has never been tried with a real key.** Only stand-in tiles.
+4. **Address search finds US street addresses only,** not business or place names.
+5. **Unsigned.** Windows SmartScreen will warn on install.
+6. **No version history.** Autosave keeps one earlier version, in `.camplan.bak`.
+7. **The 3D view hasn't been compared side by side with the Mac app.** It needs working graphics
+   acceleration; if Windows can't provide it, the 3D pane says so and 2D still works.
+8. **Build tools have known advisories** (see [Checks run](#checks-run-and-results)).
+9. **No licensing or billing.** Planned separately in [docs/commercial-release.md](docs/commercial-release.md).
+10. **Review before selling:** the HEIC decoder is [libheif](https://github.com/catdad-experiments/libheif-js)
+    under the LGPL-3.0 (its license ships in the app), and HEIC's video coding is covered by patents.
+
+## Project files and safety
+
+`.camplan` is the same format the Apple app writes (`formatVersion` 1). This version keeps the parsed
+file as its working document, so unknown fields survive opening, editing and saving. Files from a
+newer format version are refused with a message, and left alone.
+
+With **autosave** on (the default), a project that has a file is saved a few seconds after each
+change and when it closes, as on the Mac. Work that has no file yet is kept as a recovery copy and
+offered back if the app didn't close normally. If another program has changed a file since it was
+opened, autosave leaves it alone and Save asks what to do.
+
+Saving writes a temporary file, flushes it, reads it back, copies the previous version to
+`<name>.camplan.bak`, then renames the new file into place. These cases are tested: a failed write or
+rename, an interrupted process, a locked file (it retries, then reports) and a read-only file. In
+each the original stays intact. This is tested behaviour, not a guarantee against disk failure. The
+locked-file cases are simulated; a file held open by another Windows program hasn't been tried.
+
+## Security and privacy
+
+- **Device logins are stored as plain text** inside `.camplan` files and their `.bak` copies. They are
+  not encrypted, on Windows or Mac. Share those files accordingly. Logins are left out of the PDF
+  report, CSV exports and port maps.
+- Projects stay on your computer. The only network use is on the satellite map: imagery and road
+  names for the area in view, and any address you search for. A floor-plan project uses no network.
+  There are no accounts or telemetry.
+- The window is sandboxed, every request from it is checked, and it can't name file paths itself.
+- CSV exports prefix values that a spreadsheet would run as a formula with an apostrophe.
+
+## Satellite imagery
+
+**Without a key (default), United States only:**
+
+| What | From |
+|---|---|
+| Imagery, zoomed out | [USGS Imagery Only](https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer) tiles |
+| Imagery, close in | [USGS NAIP Plus](https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer), 0.3 m |
+| Road lines and names (Hybrid) | [Census TIGERweb](https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Transportation/MapServer) |
+| Address search | [Census Geocoder](https://geocoding.geo.census.gov/geocoder/) |
+
+These are free government services with no key or account. The USGS data catalog lists no use
+constraints and asks to be credited, which the map and report do. They come with no uptime promise,
+so a paid product shouldn't depend on them alone, and their terms should be reviewed before selling.
+
+**With your own ArcGIS key (Imagery Key…), worldwide:** Esri's World Imagery, with its imagery
+labels in Hybrid.
+
+- **Key:** an ArcGIS Location Platform account and an API key with the `premium:user:basemaps` and
+  `premium:user:staticbasemaptiles` privileges.
+- **Cost:** check Esri's current [pricing](https://location.arcgis.com/pricing/).
+- **Storage:** encrypted with Windows' data protection where available, otherwise kept only until the
+  app closes. It's never written into a project.
+- **Terms:** the [platform agreement](https://www.esri.com/content/dam/esrisites/en-us/media/legal/platform/platform-legal.pdf)
+  allows imagery in fixed PDF or JPEG output with attribution, and limits caching. It also requires
+  passing terms on to end users. Have these reviewed, and confirm the attribution wording the app
+  uses, before selling it.
+
+## Tests
+
+```sh
+npm run typecheck
+npm test                  # unit tests, including values computed by the Apple code
+npm run e2e               # drives the real app with Playwright, with the online services stood in for
+npm run oracle:build      # macOS with Xcode: compiles the Apple model code, read-only
+npm run compat:apple      # Apple's own decoder reads what this app writes
+```
+
+`npm run oracle:generate` rebuilds the fixtures in `tests/compat/fixtures` and
+`tests/reference/apple-reference.json` from the Apple code. Fixtures are synthetic, with placeholder
+logins and no customer data.
+
+## Checks run and results
+
+On macOS (Apple Silicon), 10 December 2026:
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | Passed |
+| `npm test` | 97 of 97 passed |
+| `npm run e2e` | 14 of 14 passed |
+| Built app against the live USGS and Census services | Address search, sharp imagery, road names, 3D and PDF export worked at a public landmark in Washington, DC |
+| `npm run compat:apple` | 25 of 25 passed |
+| `electron-builder --win --x64 --dir` | Produced `Site Planning.exe` with the app icon; not executed. Package: 219 files, no tests or fixtures |
+| `npm audit` | 12 advisories (1 high, 11 moderate). The high one is in `tar`, used by the installer builder, not shipped in the app |
+
+On GitHub's Windows machine (`windows-latest`),
+[run 48637778792](https://github.com/procamsolutions/Site-Planning/actions/runs/48637778792) passed
+its tests, built the installer, installed it and opened a project. That was **before** address search,
+autosave, HEIC and the free imagery were added.
+
+## Pending Windows checks
+
+All of these are **not yet run** on a real PC. The automated checks above cover parts of some of them.
+Don't call a release customer-ready until they pass.
+
+- [ ] Install from the setup file, noting the SmartScreen warning; uninstall
+- [ ] Launch, create a project, import a floor plan, place a camera, recorder and cable
+- [ ] Save, close, reopen; double-click a `.camplan` file with the app closed and with it open
+- [ ] Open a project made on the Mac, edit, save, and reopen it on the Mac
+- [ ] Export the PDF report and CSV; check the pages and open the CSV in Excel
+- [ ] Save over a read-only file, and over one that is open in another program or syncing
+- [ ] Alt-click and Alt-drag (the menu bar must not take focus), shortcuts, mouse wheel and touchpad
+- [ ] 3D and Split View on a PC with and without a graphics card, including over Remote Desktop
+- [ ] Satellite map without a key: search an address, zoom in, switch Hybrid and Satellite
+- [ ] Satellite map with a real key; confirm the key is still there after restarting
+- [ ] Autosave to a OneDrive folder; kill the app with unsaved work and restore it
+- [ ] Add an iPhone HEIC photo
+- [ ] Light and dark system themes, and 125% and 150% display scaling
+
+## Suspected issues in the Apple app
+
+Found while porting. Nothing was changed in the Apple project.
+
+1. The report's layout drawing shows only the default floor. Windows matches this.
+2. Camera and port-map CSVs don't neutralise spreadsheet formulas, so a device name beginning with
+   `=` runs as a formula in Excel. Windows differs here, for such values only.
+3. With Add Camera or Add DVR/NVR, clicking directly on a wall selects the wall instead of placing the
+   device. Windows matches this.
+4. One of three test runs of the unchanged Apple app crashed with a Metal assertion
+   (`MTLTextureDescriptor has height of zero`) while tests were showing real views. The next two runs
+   passed. It looks like a view being drawn at zero height, which may be able to happen in normal use.

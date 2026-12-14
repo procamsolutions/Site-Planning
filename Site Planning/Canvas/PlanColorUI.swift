@@ -1,13 +1,12 @@
 import SwiftUI
-import AppKit
 
 extension PlanColor {
     var color: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: opacity) }
-    var nsColor: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: opacity) }
+    var platformColor: PlatformColor { PlatformColor(srgbRed: red, green: green, blue: blue, alpha: opacity) }
 
     init(_ color: Color) {
-        let rgb = NSColor(color).usingColorSpace(.sRGB) ?? .black
-        self.init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, opacity: rgb.alphaComponent)
+        let rgb = PlatformColor(color).srgbComponents ?? (0, 0, 0, 1)
+        self.init(red: rgb.red, green: rgb.green, blue: rgb.blue, opacity: rgb.alpha)
     }
 
     static let namedSwatches: [(name: String, color: PlanColor)] = [

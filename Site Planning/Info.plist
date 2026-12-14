@@ -19,12 +19,16 @@
 	</array>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>public.json</string>
 				<string>public.data</string>
 				<string>public.content</string>
 			</array>
@@ -37,10 +41,6 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>camplan</string>
-				</array>
-				<key>public.mime-type</key>
-				<array>
-					<string>application/x-camplan+json</string>
 				</array>
 			</dict>
 		</dict>

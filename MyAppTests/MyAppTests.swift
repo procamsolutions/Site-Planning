@@ -6,6 +6,9 @@ import SwiftUI
 import AppKit
 import simd
 import MapKit
+import Metal
+import UniformTypeIdentifiers
+import ImageIO
 @testable import Site_Planning
 
 private func isApprox(_ a: Double, _ b: Double, tolerance: Double = 0.01) -> Bool {
@@ -59,6 +62,735 @@ struct MapProjectionTests {
     @Test("Without a map view the projection is unavailable")
     func unavailableWithoutMapView() {
         #expect(CanvasProjection.map(mapView: nil, origin: origin).toView(.zero) == nil)
+    }
+}
+
+@Suite("Floors")
+@MainActor
+struct FloorTests {
+    private func floorPlanStore() -> ProjectStore {
+        // A locked map gives a stable meter grid so items can be placed.
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Projects from before floors put everything on a ground floor")
+    func legacyProjectsGetAGroundFloor() throws {
+        let json = #"{"name":"Old","walls":[{"start":[0,0],"end":[5,0]}],"cameras":[{"name":"C1","position":[1,1]}]}"#
+        let decoded = try JSONDecoder().decode(ProjectModel.self, from: Data(json.utf8))
+        let store = ProjectStore(project: decoded)
+        let ground = try #require(store.project.floors.first)
+        #expect(store.project.floors.count == 1)
+        #expect(ground.level == 0 && ground.name == "Ground Floor")
+        #expect(store.project.walls.allSatisfy { $0.floorID == ground.id })
+        #expect(store.project.cameras.allSatisfy { $0.floorID == ground.id })
+        #expect(store.currentFloorID == ground.id)
+    }
+
+    @Test("Adding a floor copies the outline and switches to it; items stay on their floor")
+    func floorsAreIndependent() throws {
+        let store = floorPlanStore()
+        let ground = try #require(store.currentFloorID)
+        store.tool = .wall
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10)] { store.handleCanvasClick(at: point) }
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 2))
+
+        store.addFloor(below: false)
+        let upper = try #require(store.currentFloor)
+        #expect(upper.level == 1 && upper.name == "Floor 2")
+        #expect(store.floorProject.walls.count == 2)       // outline copied
+        #expect(store.floorProject.cameras.isEmpty)        // devices aren't
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        #expect(store.floorProject.cameras.count == 1)
+
+        store.currentFloorID = ground
+        #expect(store.floorProject.cameras.count == 1)
+        #expect(store.floorProject.cameras[0].position == CGPoint(x: 2, y: 2))
+        #expect(store.project.walls.count == 4)
+    }
+
+    @Test("Basements go below the lowest floor and floors can be renamed")
+    func basementsAndNames() throws {
+        let store = floorPlanStore()
+        store.addFloor(below: true)
+        store.addFloor(below: true)
+        #expect(store.project.floorsTopDown.map(\.level) == [0, -1, -2])
+        #expect(store.project.floorsTopDown.map(\.name) == ["Ground Floor", "Basement", "Basement 2"])
+        let id = try #require(store.currentFloorID)
+        store.renameFloor(id, to: "Parking Garage")
+        #expect(store.currentFloor?.name == "Parking Garage")
+    }
+
+    @Test("Deleting a floor removes its items and cables to them; the last floor stays")
+    func deleteFloor() throws {
+        let store = floorPlanStore()
+        let ground = try #require(store.currentFloorID)
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 4))
+        let cameraIndex = try #require(store.project.cameras.indices.first)
+        store.project.cameras[cameraIndex].assignedRecorderID = recorderID
+
+        store.deleteFloor(ground)
+        #expect(store.project.floors.count == 1)
+        #expect(store.project.recorders.isEmpty)
+        #expect(store.project.cameras.first?.assignedRecorderID == nil)
+        let remaining = try #require(store.currentFloorID)
+        store.deleteFloor(remaining)
+        #expect(store.project.floors.count == 1)
+    }
+
+    @Test("New walls only join walls on the same floor")
+    func wallsJoinOnlyTheirFloor() throws {
+        let store = floorPlanStore()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.addFloor(below: false)
+        store.project.walls.removeAll { $0.floorID == store.currentFloorID }
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0.2, y: 0.2), joinRadius: 0.5)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5), joinRadius: 0.5)
+        #expect(store.floorProject.walls.first?.start == CGPoint(x: 0.2, y: 0.2))
+    }
+}
+
+@Suite("Site photos")
+@MainActor
+struct SitePhotoTests {
+    /// A PNG of the given pixel size.
+    private func pngData(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+
+    private func lockedStore() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Imported photos become JPEGs no larger than the size limit, linked and selected")
+    func importNormalizesAndLinks() throws {
+        let store = lockedStore()
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+
+        let failures = store.addPhotos([try pngData(width: 4000, height: 3000), Data("not an image".utf8)], linkedTo: .recorder(recorderID))
+        #expect(failures == 1)
+        let photo = try #require(store.project.photos.first)
+        #expect(store.project.photos.count == 1)
+        #expect(store.selection == .photo(photo.id))
+        #expect(store.project.photos(of: .recorder(recorderID)).count == 1)
+
+        let source = try #require(CGImageSourceCreateWithData(photo.imageData as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(max(image.width, image.height) == SitePhoto.maxPixelSize)
+        #expect(store.thumbnail(for: photo) != nil)
+    }
+
+    @Test("Pinning places a photo on the current floor with the next canvas click")
+    func pinOnCurrentFloor() throws {
+        let store = lockedStore()
+        store.addPhotos([try pngData(width: 40, height: 30)])
+        let photo = try #require(store.project.photos.first)
+        store.beginPinning(photo.id)
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 4))
+        #expect(store.project.photos[0].position == CGPoint(x: 3, y: 4))
+        #expect(store.project.photos[0].floorID == store.currentFloorID)
+        #expect(store.floorProject.photos.count == 1)
+        #expect(store.pendingPhotoPinID == nil)
+
+        store.addFloor(below: false)
+        #expect(store.floorProject.photos.isEmpty)
+        // Dragging a pin moves it.
+        store.currentFloorID = store.project.defaultFloorID
+        store.move(.photo(photo.id), to: CGPoint(x: 6, y: 1))
+        #expect(store.project.photos[0].position == CGPoint(x: 6, y: 1))
+    }
+
+    @Test("Deleting a device keeps its photos but unlinks them")
+    func deletingDeviceUnlinksPhotos() throws {
+        let store = lockedStore()
+        store.tool = .camera
+        store.handleCanvasClick(at: .zero)
+        let cameraID = try #require(store.project.cameras.first?.id)
+        store.addPhotos([try pngData(width: 40, height: 30)], linkedTo: .camera(cameraID))
+        store.selection = .camera(cameraID)
+        store.deleteSelection()
+        #expect(store.project.photos.count == 1)
+        #expect(store.project.photos[0].subject == nil)
+    }
+
+    @Test("Photos and floors survive save and reopen")
+    func photosAndFloorsPersist() throws {
+        let store = lockedStore()
+        store.addFloor(below: true)
+        store.addPhotos([try pngData(width: 40, height: 30)])
+        store.project.photos[0].caption = "NVR rack"
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(store.project))
+        #expect(reopened.floors == store.project.floors)
+        // Dates are saved to the second, so compare everything else.
+        let saved = try #require(reopened.photos.first), original = store.project.photos[0]
+        #expect(reopened.photos.count == 1)
+        #expect(saved.id == original.id && saved.imageData == original.imageData && saved.caption == "NVR rack")
+        #expect(abs(saved.addedAt.timeIntervalSince(original.addedAt)) < 1)
+    }
+}
+
+@Suite("Cameras on walls, styles, floor heights and plan rotation")
+@MainActor
+struct CameraMountAndRotationTests {
+    private func roomStore() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 8)] { store.handleCanvasClick(at: point) }
+        store.tool = .camera
+        return store
+    }
+
+    @Test("A camera placed near a wall mounts on its face, facing away, below the wall top")
+    func placeOnWall() throws {
+        let store = roomStore()
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.4), joinRadius: 0.6)
+        let camera = try #require(store.project.cameras.first)
+        #expect(camera.mount == .wall)
+        #expect(abs(camera.position.x - 4) < 0.001)
+        #expect(camera.position.y > 0.07 && camera.position.y < 0.4)   // Off the wall face, room side.
+        #expect(abs(camera.panDegrees - 90) < 0.001)                   // Facing into the room (+y).
+        #expect(camera.mountingHeightMeters <= 2.8 - 0.3 + 0.0001)
+    }
+
+    @Test("Far from walls, or with ⌥ (zero radius), cameras go on a pole; dragging off a wall unmounts")
+    func poleAndDragOff() throws {
+        let store = roomStore()
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 4), joinRadius: 0.6)
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.3), joinRadius: 0)
+        #expect(store.project.cameras.map(\.mount) == [.pole, .pole])
+
+        let id = store.project.cameras[0].id
+        store.move(.camera(id), to: CGPoint(x: 9.7, y: 4), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].mount == .wall)
+        #expect(abs(store.project.cameras[0].panDegrees - 180) < 0.001)   // Turned away from the x = 10 wall.
+        store.move(.camera(id), to: CGPoint(x: 5, y: 4), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].mount == .pole)
+    }
+
+    @Test("Camera presets set the housing style")
+    func presetStyle() {
+        var camera = CameraNode(name: "C", position: .zero)
+        CameraPreset.library.first { $0.bodyStyle == .dome }?.apply(to: &camera)
+        #expect(camera.bodyStyle == .dome)
+        CameraPreset.library.first { $0.bodyStyle == .bullet }?.apply(to: &camera)
+        #expect(camera.bodyStyle == .bullet)
+    }
+
+    @Test("Floors stack right on top of the walls below (no gap); basements go below ground")
+    func floorElevations() throws {
+        let store = roomStore()
+        let ground = try #require(store.currentFloorID)
+        let wallHeight = try #require(store.project.walls.first).heightMeters
+        store.addFloor(below: false)
+        let second = try #require(store.currentFloorID)
+        // The next floor starts at the top of the walls, not at the default 3.5 m floor height.
+        #expect(store.project.elevationMeters(ofFloor: second) == wallHeight)
+        // Setting a floor's height raises its walls to match.
+        store.setFloorHeight(ground, to: 4)
+        #expect(store.project.walls.filter { $0.floorID == ground }.allSatisfy { $0.heightMeters == 4 })
+        #expect(store.project.elevationMeters(ofFloor: second) == 4)
+        store.addFloor(below: false)
+        let third = try #require(store.currentFloorID)
+        store.addFloor(below: true)
+        let basement = try #require(store.currentFloorID)
+        #expect(store.project.elevationMeters(ofFloor: ground) == 0)
+        #expect(store.project.elevationMeters(ofFloor: third) == 4 + wallHeight)
+        #expect(store.project.elevationMeters(ofFloor: basement) == -wallHeight)
+        // A floor with no walls stacks by its Floor Height.
+        store.project.walls.removeAll { $0.floorID == second }
+        #expect(store.project.elevationMeters(ofFloor: third) == 4 + Floor.defaultHeightMeters)
+    }
+
+    @Test("Rotated plans convert exactly, keep the pivot fixed, and zoom about the pointer")
+    func rotatedViewport() {
+        var viewport = CanvasViewport(zoom: 1.5, offset: CGPoint(x: 40, y: 20))
+        let pivot = CGPoint(x: 300, y: 200)
+        let before = viewport.toContent(pivot)
+        viewport.setRotation(.pi / 6, pivot: pivot)
+        let after = viewport.toContent(pivot)
+        #expect(abs(before.x - after.x) < 1e-9 && abs(before.y - after.y) < 1e-9)
+
+        let content = CGPoint(x: 123, y: -45)
+        let back = viewport.toContent(viewport.toView(content))
+        #expect(abs(back.x - content.x) < 1e-9 && abs(back.y - content.y) < 1e-9)
+
+        let anchor = CGPoint(x: 150, y: 90)
+        let underAnchor = viewport.toContent(anchor)
+        viewport.zoom(by: 2, anchor: anchor)
+        let stillUnder = viewport.toContent(anchor)
+        #expect(abs(underAnchor.x - stillUnder.x) < 1e-9 && abs(underAnchor.y - stillUnder.y) < 1e-9)
+
+        // A 90° turn maps content +x to screen +y.
+        var quarter = CanvasViewport()
+        quarter.setRotation(.pi / 2, pivot: .zero)
+        let turned = quarter.toView(CGPoint(x: 10, y: 0))
+        #expect(abs(turned.x) < 1e-9 && abs(turned.y - 10) < 1e-9)
+    }
+
+    @Test("Floor-plan rotation is saved with the project and normalized")
+    func rotationPersists() throws {
+        let store = ProjectStore()
+        store.setFloorPlanRotation(370, pivot: .zero)
+        #expect(store.project.floorPlanRotationDegrees == 10)
+        let reopened = ProjectStore(project: try CamPlanFile.decode(try CamPlanFile.encode(store.project)))
+        #expect(abs(reopened.floorPlanViewport.rotation - 10 * .pi / 180) < 1e-9)
+    }
+}
+
+@Suite("Freehand cables and rack equipment")
+@MainActor
+struct FreehandCableAndRackTests {
+    private func store() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Clicking open plan starts a cable; Return (or clicking the last point) ends it there")
+    func openCable() throws {
+        let store = store()
+        store.tool = .cable
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0), joinRadius: 0.3)
+        #expect(store.isRoutingCable)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 4), joinRadius: 0.3)
+        store.finishOpenCable()
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.recorderID == nil && run.cameraID == nil)
+        #expect(run.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 5, y: 4)])
+        #expect(run.floorID == store.currentFloorID)
+
+        // Double-clicking the last point also ends it.
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 10), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 12, y: 10), joinRadius: 0.3)
+        store.handleCanvasClick(at: CGPoint(x: 12.1, y: 10), joinRadius: 0.3)
+        #expect(store.project.cableRuns.count == 2)
+        #expect(!store.isRoutingCable)
+    }
+
+    @Test("A freehand cable attaches to the device it ends on, oriented recorder → camera")
+    func freehandToDevices() throws {
+        let store = store()
+        store.addRecorder(at: CGPoint(x: 0, y: 0))
+        store.addCamera(at: CGPoint(x: 10, y: 0))
+        let recorderID = try #require(store.project.recorders.first?.id)
+        let cameraID = try #require(store.project.cameras.first?.id)
+        store.tool = .cable
+
+        // Open start → camera.
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        store.handleItemClick(.camera(cameraID))
+        let toCamera = try #require(store.project.cableRuns.last)
+        #expect(toCamera.recorderID == nil && toCamera.cameraID == cameraID)
+        #expect(toCamera.waypoints == [CGPoint(x: 5, y: 5), CGPoint(x: 10, y: 0)])
+
+        // Open start → recorder: the recorder becomes the first point.
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 3))
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 1))
+        store.handleItemClick(.recorder(recorderID))
+        let toRecorder = try #require(store.project.cableRuns.last)
+        #expect(toRecorder.recorderID == recorderID && toRecorder.cameraID == nil)
+        #expect(toRecorder.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 3, y: 1), CGPoint(x: 3, y: 3)])
+
+        // Camera → open end: the open end comes first, the camera last.
+        store.handleItemClick(.camera(cameraID))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 6))
+        store.finishOpenCable()
+        let fromCamera = try #require(store.project.cableRuns.last)
+        #expect(fromCamera.cameraID == cameraID && fromCamera.recorderID == nil)
+        #expect(fromCamera.waypoints == [CGPoint(x: 10, y: 6), CGPoint(x: 10, y: 0)])
+        // Still one home run per camera.
+        #expect(store.project.cableRuns.count { $0.cameraID == cameraID } == 1)
+
+        // Moving the camera drags only its attached end.
+        store.move(.camera(cameraID), to: CGPoint(x: 11, y: 1))
+        #expect(store.project.cableRuns.last?.waypoints == [CGPoint(x: 10, y: 6), CGPoint(x: 11, y: 1)])
+    }
+
+    @Test("Rack devices keep port documentation when resized and save with the project")
+    func rackDevices() throws {
+        var device = RackDevice(kind: .networkSwitch, name: "Switch 1", portCount: 8)
+        #expect(device.isPoE && device.portCount == 8)
+        device.ports[0] = RackPort(connection: "Uplink to NVR")
+        device.ports[5] = RackPort(connection: "Cam 3", cameraID: UUID())
+        device.portCount = 6
+        #expect(device.ports[5].connection == "Cam 3" && device.usedPortCount == 2)
+        device.portCount = 4
+        #expect(device.usedPortCount == 1)
+        device.portCount = 500
+        #expect(device.portCount == RackDevice.portCountRange.upperBound)
+
+        var recorder = RecorderNode(name: "NVR", position: .zero)
+        recorder.rackDevices = [device, RackDevice(kind: .patchPanel, name: "Panel A", portCount: 24)]
+        var project = ProjectModel()
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.recorders[0].rackDevices == recorder.rackDevices)
+        #expect(reopened.recorders[0].rackDevices[1].isPoE == false)
+    }
+}
+
+@Suite("Port map import/export, ceiling cameras and solid floors")
+@MainActor
+struct PortMapAndCeilingTests {
+    private func sampleDevices(camera: CameraNode) -> [RackDevice] {
+        var poeSwitch = RackDevice(kind: .networkSwitch, name: "PoE Switch, Rack A", portCount: 4)
+        poeSwitch.model = "16-port \"PoE+\""
+        poeSwitch.ports[0] = RackPort(connection: "Uplink to NVR")
+        poeSwitch.ports[2] = RackPort(connection: "Lobby, east wall", cameraID: camera.id)
+        var panel = RackDevice(kind: .patchPanel, name: "Panel 1", portCount: 3)
+        panel.ports[1] = RackPort(connection: "Office drop 12")
+        return [poeSwitch, panel]
+    }
+
+    @Test("Port-map CSV round-trips devices, ports, quotes/commas and camera links")
+    func csvRoundTrip() throws {
+        let camera = CameraNode(name: "Cam 3", position: .zero)
+        let devices = sampleDevices(camera: camera)
+        let csv = PortMapDocument.csv(for: devices, cameras: [camera])
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [camera])
+        #expect(imported.count == 2)
+        #expect(imported[0].kind == .networkSwitch && imported[0].name == "PoE Switch, Rack A")
+        #expect(imported[0].model == devices[0].model && imported[0].isPoE)
+        #expect(imported[0].ports == devices[0].ports)
+        #expect(imported[1].kind == .patchPanel && imported[1].ports == devices[1].ports)
+    }
+
+    @Test("Hand-made CSV with only the key columns imports; bad files explain why")
+    func handMadeCSV() throws {
+        let text = "Device Type,Device Name,Port,Connected To\nSwitch,Core,1,Firewall\nSwitch,Core,8,AP-2\n"
+        let devices = try PortMapDocument.devices(fromCSV: text, cameras: [])
+        #expect(devices.count == 1 && devices[0].portCount == 8)
+        #expect(devices[0].ports[7].connection == "AP-2")
+        #expect(throws: PortMapDocument.ImportError.self) { try PortMapDocument.devices(fromCSV: "a,b\n1,2", cameras: []) }
+    }
+
+    @Test("Exported PDFs import back; other PDFs are refused with a clear error")
+    func pdfRoundTrip() throws {
+        let camera = CameraNode(name: "Cam 3", position: .zero)
+        let devices = sampleDevices(camera: camera)
+        let pdf = PortMapDocument.pdf(for: devices, recorderName: "Main NVR", projectName: "Test Site", cameras: [camera])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("portmap-test.pdf")
+        try pdf.write(to: url)
+        let imported = try PortMapDocument.devices(fromFileAt: url, cameras: [camera])
+        #expect(imported.map(\.name) == devices.map(\.name))
+        #expect(imported[0].ports == devices[0].ports)
+
+        let foreign = FileManager.default.temporaryDirectory.appendingPathComponent("foreign-test.pdf")
+        try SiteReport.makePDF(project: ProjectModel(), options: SiteReportOptions(title: "Other"), underlay: nil).write(to: foreign)
+        #expect(throws: PortMapDocument.ImportError.self) { try PortMapDocument.devices(fromFileAt: foreign, cameras: []) }
+    }
+
+    @Test("Importing replaces same-named devices and keeps the rest")
+    func mergeImport() {
+        let existing = [RackDevice(kind: .networkSwitch, name: "Core", portCount: 8), RackDevice(kind: .patchPanel, name: "Panel 1", portCount: 24)]
+        var replacement = RackDevice(kind: .networkSwitch, name: "Core", portCount: 24)
+        replacement.ports[0] = RackPort(connection: "Firewall")
+        let merged = PortMapDocument.merge([replacement, RackDevice(kind: .patchPanel, name: "Panel 2", portCount: 12)], into: existing)
+        #expect(merged.map(\.name) == ["Core", "Panel 1", "Panel 2"])
+        #expect(merged[0].portCount == 24 && merged[0].id == existing[0].id)
+    }
+
+    @Test("Ceiling placement hangs a dome from the floor's ceiling and never snaps to walls")
+    func ceilingPlacement() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.newCameraMount = .ceiling
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 0.3), joinRadius: 0.6)
+        let camera = try #require(store.project.cameras.first)
+        #expect(camera.mount == .ceiling && camera.bodyStyle == .dome)
+        #expect(camera.position == CGPoint(x: 4, y: 0.3))
+        #expect(abs(camera.mountingHeightMeters - (2.8 - ProjectStore.ceilingDropRodMeters)) < 0.0001)
+        store.move(.camera(camera.id), to: CGPoint(x: 5, y: 0.2), wallSnapRadius: 0.6)
+        #expect(store.project.cameras[0].position == CGPoint(x: 5, y: 0.2) && store.project.cameras[0].mount == .ceiling)
+    }
+
+    @Test("Wall thickness applies to the current floor and new walls, and shows at true size in 3D")
+    func wallThickness() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        let ground = try #require(store.currentFloorID)
+        store.addFloor(below: false)
+        store.currentFloorID = ground
+
+        store.setWallThickness(0.08)  // Differs from the 0.03 m default.
+        #expect(store.floorProject.walls.allSatisfy { $0.thicknessMeters == 0.08 })
+        #expect(store.project.walls.filter { $0.floorID != ground }.allSatisfy { $0.thicknessMeters == WallSegment.defaultThicknessMeters })
+        #expect(store.currentFloorWallThickness == 0.08)
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        #expect(store.floorProject.walls.last?.thicknessMeters == 0.08)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: ground, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var wallBoxes: [SCNBox] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name?.hasPrefix("wall:") == true { node.enumerateHierarchy { child, _ in if let box = child.geometry as? SCNBox, box.height > 1 { wallBoxes.append(box) } } }
+        }
+        #expect(wallBoxes.contains { abs($0.length - 0.08) < 0.0001 })
+    }
+
+    @Test("Solid Floors adds an opaque slab under every level")
+    func solidFloors() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        store.addFloor(below: false)
+        let controller = BlueprintSceneController()
+        func slabCount(solid: Bool) -> Int {
+            var options = BlueprintOptions()
+            options.solidFloors = solid
+            controller.update(project: store.project, currentFloorID: store.currentFloorID, options: options, underlay: nil, selection: nil)
+            var count = 0
+            controller.scene.rootNode.enumerateHierarchy { node, _ in
+                if let box = node.geometry as? SCNBox, abs(box.height - 0.2) < 0.0001 { count += 1 }
+            }
+            return count
+        }
+        #expect(slabCount(solid: false) == 0)
+        #expect(slabCount(solid: true) == 2)
+    }
+}
+
+@Suite("Doors, doorways and wall thickness")
+@MainActor
+struct DoorTests {
+    /// A locked satellite project with one 10 m wall along +x on the current floor.
+    private func storeWithWall() throws -> (ProjectStore, WallSegment) {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        return (store, try #require(store.project.walls.first))
+    }
+
+    @Test("New walls default to 0.03 m thick")
+    func defaultThickness() throws {
+        let (_, wall) = try storeWithWall()
+        #expect(wall.thicknessMeters == 0.03)
+        #expect(WallSegment(start: .zero, end: CGPoint(x: 1, y: 0)).thicknessMeters == 0.03)
+    }
+
+    @Test("Add Door puts a door on the clicked wall, and only near a wall")
+    func placeDoor() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.newDoorKind = .garage
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 3), joinRadius: 0.4)   // Too far from the wall.
+        #expect(store.project.doors.isEmpty)
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 0.2), joinRadius: 0.4)
+        let door = try #require(store.project.doors.first)
+        #expect(door.wallID == wall.id && door.kind == .garage)
+        #expect(door.widthMeters == DoorKind.garage.defaultWidthMeters)
+        #expect(abs(door.centerOffsetMeters - 6) < 0.001)
+        #expect(store.selection == .door(door.id))
+        // Near the wall's end the door is kept fully on the wall.
+        store.newDoorKind = .single
+        store.handleCanvasClick(at: CGPoint(x: 9.9, y: 0), joinRadius: 0.4)
+        #expect(abs(store.project.doors[1].centerOffsetMeters - (10 - 0.45)) < 0.001)
+    }
+
+    @Test("Doors slide along their wall and are removed with it")
+    func moveAndDelete() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 0), joinRadius: 0.4)
+        let id = try #require(store.project.doors.first?.id)
+        store.move(.door(id), to: CGPoint(x: 7, y: 2))      // Projected onto the wall.
+        #expect(abs(store.project.doors[0].centerOffsetMeters - 7) < 0.001)
+        store.move(.door(id), to: CGPoint(x: -5, y: 0))     // Clamped to the wall.
+        #expect(abs(store.project.doors[0].centerOffsetMeters - 0.45) < 0.001)
+        #expect(store.floorProject.doors.count == 1)
+        store.selection = .wall(wall.id)
+        store.deleteSelection()
+        #expect(store.project.doors.isEmpty)
+    }
+
+    @Test("Walls get a gap at each door; cameras see through doorways but not garage doors")
+    func gapsAndCoverage() throws {
+        let wall = WallSegment(start: CGPoint(x: 0, y: 0), end: CGPoint(x: 10, y: 0))
+        let door = Door(wallID: wall.id, kind: .single, widthMeters: 1, centerOffsetMeters: 5)
+        let pieces = wall.pieces(cutBy: [door])
+        #expect(pieces.count == 2)
+        #expect(pieces[0].end == CGPoint(x: 4.5, y: 0) && pieces[1].start == CGPoint(x: 5.5, y: 0))
+
+        var project = ProjectModel()
+        project.walls = [wall]
+        project.doors = [door]
+        // Looking straight through the door from the south: no wall in the way.
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) == nil)
+        project.doors[0].kind = .garage
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) != nil)
+        project.doors[0].kind = .opening
+        #expect(CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: project.wallsForCoverage) == nil)
+    }
+
+    @Test("The swing side and hinge set where the open leaf and its arc are drawn")
+    func swingDirection() throws {
+        let wall = WallSegment(start: CGPoint(x: 0, y: 0), end: CGPoint(x: 10, y: 0))
+        var door = Door(wallID: wall.id, kind: .single, widthMeters: 1, centerOffsetMeters: 5)
+        var leaf = try #require(DoorGeometry(door: door, wall: wall)?.leaves(for: door).first)
+        #expect(leaf.hinge == CGPoint(x: 4.5, y: 0) && leaf.closedTip == CGPoint(x: 5.5, y: 0))
+        #expect(abs(leaf.tip.x - 4.5) < 1e-9 && abs(leaf.tip.y + 1) < 1e-9)   // Left of +x is -y (north).
+
+        door.opensLeft = false
+        door.hingeAtStart = false
+        leaf = try #require(DoorGeometry(door: door, wall: wall)?.leaves(for: door).first)
+        #expect(leaf.hinge == CGPoint(x: 5.5, y: 0))
+        #expect(abs(leaf.tip.y - 1) < 1e-9)
+
+        let arc = DoorGeometry.swingArc(hinge: leaf.hinge, tip: leaf.tip, closedTip: leaf.closedTip)
+        #expect(abs(arc.first!.x - leaf.tip.x) < 1e-9 && abs(arc.last!.x - leaf.closedTip.x) < 1e-9)
+        #expect(arc.allSatisfy { abs(hypot($0.x - leaf.hinge.x, $0.y - leaf.hinge.y) - 1) < 1e-9 })
+
+        door.kind = .double
+        #expect(DoorGeometry(door: door, wall: wall)?.leaves(for: door).count == 2)
+        door.kind = .garage
+        #expect(DoorGeometry(door: door, wall: wall)?.leaves(for: door).isEmpty == true)
+    }
+
+    @Test("3D cuts the opening with a header and draws the door")
+    func doorIn3D() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        let door = try #require(store.project.doors.first)
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var wallHeights: [CGFloat] = [], doorNodes = 0
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(wall.id.uuidString)" {
+                for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1 { wallHeights.append(box.height) } }
+            }
+            if node.name == "door:\(door.id.uuidString)" { doorNodes += 1 }
+        }
+        // Two full-height pieces either side plus the header above the 2.1 m door.
+        #expect(wallHeights.filter { abs($0 - 2.8) < 0.001 }.count == 2)
+        #expect(wallHeights.contains { abs($0 - 0.7) < 0.001 })
+        #expect(doorNodes == 1)
+    }
+
+    @Test("Finishing a wall chain keeps the walls and stops drawing; the next click starts fresh")
+    func finishWalls() throws {
+        let (store, _) = try storeWithWall()
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 6))
+        #expect(store.pendingWallStart == CGPoint(x: 10, y: 6))
+        store.finishWallChain()
+        #expect(store.pendingWallStart == nil)
+        #expect(store.project.walls.count == 2)
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 20))
+        #expect(store.project.walls.count == 2)            // Just starts a new chain.
+        #expect(store.pendingWallStart == CGPoint(x: 20, y: 20))
+    }
+
+    @Test("Door height sets the 3D header and saves with the project")
+    func doorHeight() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        #expect(store.project.doors[0].effectiveHeightMeters == 2.1)
+        store.project.doors[0].heightMeters = 2.4
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var heights: [CGFloat] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(wall.id.uuidString)" {
+                for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1 { heights.append(box.height) } }
+            }
+        }
+        #expect(heights.contains { abs($0 - 0.4) < 0.001 })   // 2.8 m wall over a 2.4 m door.
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(store.project))
+        #expect(reopened.doors[0].heightMeters == 2.4)
+    }
+
+    @Test("The door height slider changes the 3D door on full walls, low fences and doorways", arguments: [WallKind.fullWall, .lowFence, .doorway])
+    func doorHeightOnEveryWallKind(kind: WallKind) throws {
+        let (store, wall) = try storeWithWall()
+        store.project.walls[0].kind = kind
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        let doorID = try #require(store.project.doors.first?.id)
+        let door = try #require(store.binding(for: doorID, in: \.doors))
+
+        /// Top of the door leaves in 3D after setting the height like the inspector slider does.
+        func leafTop(at height: Double) throws -> Double {
+            door.wrappedValue.heightMeters = height
+            let controller = BlueprintSceneController()
+            controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+            let node = try #require(controller.scene.rootNode.childNode(withName: "door:\(doorID.uuidString)", recursively: true))
+            return node.childNodes.compactMap { child -> Double? in
+                guard let box = child.geometry as? SCNBox else { return nil }
+                return Double(child.simdWorldPosition.y) + Double(box.height) / 2
+            }.max() ?? 0
+        }
+        let low = try leafTop(at: 1.8), high = try leafTop(at: 2.4)
+        #expect(abs(low - 1.78) < 0.01 && abs(high - 2.38) < 0.01, "\(kind): \(low) → \(high)")
+        #expect(wall.heightMeters >= 2.4)
+    }
+
+    @Test("Doorway walls drawn with Draw Wall don't block coverage and draw a floor threshold in 3D")
+    func doorwayWallKind() throws {
+        let (store, _) = try storeWithWall()
+        store.newWallKind = .doorway
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 5))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 5))
+        let doorway = try #require(store.project.walls.last)
+        #expect(doorway.kind == .doorway && !doorway.kind.occludesView)
+        // Through the doorway (y = 5) only the full wall at y = 0 stops the ray.
+        let hit = CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 8), angle: -.pi / 2, walls: store.project.wallsForCoverage)
+        #expect(abs((hit ?? 0) - 8) < 0.001)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var strips = 0
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(doorway.id.uuidString)" { strips = node.childNodes.count }
+        }
+        #expect(strips > 5)
     }
 }
 
@@ -126,13 +858,60 @@ struct SatelliteWallTests {
         #expect(store.pendingWallStart == nil)
     }
 
-    @Test("Walls are not placed while the map is unlocked")
-    func unlockedBlocksPlacement() {
+    @Test("Picking an editing tool leaves the map unlocked; items can still be placed")
+    func editingToolKeepsMapUnlocked() {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.tool = .cable
+        #expect(!store.isMapLocked && store.canPlaceItems)
+    }
+
+    @Test("A camera can be wired to a recorder on another floor")
+    func crossFloorCable() throws {
         let store = lockedMapStore()
-        store.unlockMap()
+        store.tool = .recorder
+        store.handleCanvasClick(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 2))
+        let cameraID = try #require(store.project.cameras.first?.id)
+
+        store.tool = .cable
+        #expect(store.otherFloorsDevices.recorders.map(\.id) == [recorderID])
+        store.handleItemClick(.camera(cameraID))
+        store.handleItemClick(.recorder(recorderID))
+        let run = try #require(store.project.cableRuns.first)
+        #expect(run.recorderID == recorderID && run.cameraID == cameraID)
+        #expect(run.floorID == store.currentFloorID)  // Drawn on the camera's floor.
+        #expect(store.project.camera(id: cameraID)?.assignedRecorderID == recorderID)
+    }
+
+    @Test("Walls, cameras and recorders are placed on an unlocked map, anchoring it on first use")
+    func unlockedMapPlacement() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        #expect(store.project.mapOrigin == nil)
+        store.tool = .wall
         store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
         store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
-        #expect(store.project.walls.isEmpty)
+        #expect(!store.isMapLocked)
+        #expect(store.project.walls.count == 1)
+        let origin = try #require(store.project.mapOrigin)
+        #expect(abs(origin.latitude - 40.7) < 1e-9)
+        store.finishWallChain()
+        store.tool = .camera
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 5))
+        store.tool = .recorder
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 2))
+        #expect(store.project.cameras.count == 1 && store.project.recorders.count == 1)
+        // Unlocking mid-drawing keeps the chain going.
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 0))
+        store.unlockMap()
+        store.handleCanvasClick(at: CGPoint(x: 20, y: 10))
+        #expect(store.project.walls.count == 2)
     }
 }
 
@@ -638,7 +1417,7 @@ struct PersistenceAndExportTests {
 
     @Test("Saving from a background thread doesn't need the main thread (autosave deadlock)")
     @MainActor
-    func backgroundSnapshotDoesNotBlockOnMain() async throws {
+    func backgroundSnapshotDoesNotBlockOnMain() throws {
         let document = CamPlanDocument()
         document.store.addCamera(at: CGPoint(x: 1, y: 1))
 
@@ -827,6 +1606,86 @@ struct UIHostingTests {
         window.close()
     }
 
+    @Test("Returning from 3D rebuilds the satellite map at the locked region")
+    func mapSurvivesBlueprintRoundTrip() throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        let region = MapRegion(centerLatitude: 40.81116, centerLongitude: -73.21481, latitudeDelta: 0.0008, longitudeDelta: 0.0008)
+        store.mapVisibleRegion = region
+        store.lockMap()
+        store.project.walls = [WallSegment(start: .zero, end: CGPoint(x: 10, y: 0))]
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1400, height: 850))
+        for mode in [WorkspaceViewMode.blueprint, .plan] {
+            store.viewMode = mode
+            for _ in 0..<5 { pump(hosting) }
+        }
+        func mapView(in view: NSView) -> MKMapView? {
+            if let map = view as? MKMapView { return map }
+            return view.subviews.lazy.compactMap(mapView(in:)).first
+        }
+        let map = try #require(mapView(in: hosting))
+        #expect(abs(map.centerCoordinate.latitude - region.centerLatitude) < 0.0001)
+        #expect(abs(map.centerCoordinate.longitude - region.centerLongitude) < 0.0001)
+        window.close()
+    }
+
+    @Test("Moving the pointer over the satellite map updates the cursor for wall previews")
+    func pointerTracksOverSatelliteMap() async throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.81116, centerLongitude: -73.21481, latitudeDelta: 0.0008, longitudeDelta: 0.0008)
+        store.lockMap()
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1400, height: 850))
+        // Sleeping (not spinning the run loop) lets the map's main-queue callbacks run.
+        for _ in 0..<8 { try await Task.sleep(for: .milliseconds(60)); hosting.layoutSubtreeIfNeeded() }
+
+        func mapView(in view: NSView) -> MKMapView? {
+            if let map = view as? MKMapView { return map }
+            return view.subviews.lazy.compactMap(mapView(in:)).first
+        }
+        let map = try #require(mapView(in: hosting))
+        let center = map.convert(CGPoint(x: map.bounds.midX, y: map.bounds.midY), to: nil)
+        let event = try #require(NSEvent.mouseEvent(
+            with: .mouseMoved, location: center, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ))
+        map.mouseMoved(with: event)
+
+        // The map is centered on the plan origin, so the cursor should be near (0, 0) m.
+        let cursor = try #require(store.cursorMeters)
+        #expect(abs(cursor.x) < 1 && abs(cursor.y) < 1)
+        map.mouseExited(with: event)
+        #expect(store.cursorMeters == nil)
+        window.close()
+    }
+
+    @Test("Editing a door in the inspector rebuilds the open 3D view")
+    func doorEditsRebuild3D() async throws {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        store.tool = .wall
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 0))
+        let wallID = try #require(store.project.walls.first?.id)
+        store.tool = .door
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        store.viewMode = .blueprint
+        let (window, hosting) = host(ContentView(store: store), size: CGSize(width: 1200, height: 800))
+        func headerHeights() async throws -> [CGFloat] {
+            for _ in 0..<6 { try await Task.sleep(for: .milliseconds(50)); hosting.layoutSubtreeIfNeeded() }
+            var heights: [CGFloat] = []
+            store.blueprint.scene.rootNode.enumerateHierarchy { node, _ in
+                if node.name == "wall:\(wallID.uuidString)" {
+                    for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1, box.height < 2 { heights.append(box.height) } }
+                }
+            }
+            return heights
+        }
+        #expect(try await headerHeights().contains { abs($0 - 0.7) < 0.001 })   // 2.8 m wall, 2.1 m door.
+        store.project.doors[0].heightMeters = 2.5
+        #expect(try await headerHeights().contains { abs($0 - 0.3) < 0.001 })
+        window.close()
+    }
+
     @Test("Full workspace lays out in 2D, 3D and split modes")
     func workspaceModes() {
         let store = ProjectStore.preview
@@ -991,5 +1850,494 @@ struct RecorderAndValidationTests {
         project.cameras = [CameraNode(name: "Loading Bay", position: CGPoint(x: 1, y: 2), ipAddress: "10.0.0.5")]
         let decoded = try JSONDecoder().decode(ProjectModel.self, from: JSONEncoder().encode(project))
         #expect(decoded == project)
+    }
+}
+
+@Suite("Floor outlines")
+@MainActor
+struct FloorOutlineTests {
+    private func walls(_ points: [(CGFloat, CGFloat)], closed: Bool = true) -> [WallSegment] {
+        let corners = points.map { CGPoint(x: $0.0, y: $0.1) }
+        let ends = closed ? corners + [corners[0]] : corners
+        return zip(ends, ends.dropFirst()).map { WallSegment(start: $0, end: $1) }
+    }
+
+    @Test("An L-shaped building with interior walls outlines just the outside")
+    func lShapeWithInteriorWalls() throws {
+        var all = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)])
+        all.append(WallSegment(start: CGPoint(x: 0, y: 6), end: CGPoint(x: 20, y: 6)))   // Corner to corner across.
+        all.append(WallSegment(start: CGPoint(x: 4, y: 6), end: CGPoint(x: 4, y: 3)))    // Dead end inside.
+        let outlines = FloorOutline.polygons(walls: all)
+        let outline = try #require(outlines.first)
+        #expect(outlines.count == 1)
+        #expect(abs(abs(FloorOutline.area(of: outline)) - (20 * 10 + 8 * 15)) < 0.01)
+    }
+
+    @Test("Adding a floor builds upward: the drawing, ground and camera stay with the original floor")
+    func addFloorBuildsUpward() throws {
+        let store = ProjectStore(project: ProjectModel())
+        let ground = store.currentFloorID
+        store.project.walls = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)]).map { var w = $0; w.floorID = ground; return w }
+        let size = NSSize(width: 200, height: 250)
+        let image = NSImage(size: size, flipped: false) { rect in NSColor.white.setFill(); rect.fill(); return true }
+        let underlay = BlueprintUnderlay(image: image, planRect: CGRect(x: 0, y: 0, width: 20, height: 25), invertsForBlueprint: true)
+        var options = BlueprintOptions()
+        options.solidFloors = true
+
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: ground, options: options, underlay: underlay, selection: nil)
+        let eyeBefore = controller.orbitCameraNode.simdWorldPosition
+        store.addFloor(below: false)
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: options, underlay: underlay, selection: nil)
+        #expect(simd_distance(controller.orbitCameraNode.simdWorldPosition, eyeBefore) < 0.001)
+        let planes = controller.scene.rootNode.childNodes { node, _ in node.geometry is SCNPlane }
+        #expect(!planes.isEmpty)
+        #expect(planes.allSatisfy { abs($0.simdWorldPosition.y) < 0.1 })
+    }
+
+    @Test("Open wall chains give no outline; separate buildings give one each")
+    func openAndSeparate() {
+        #expect(FloorOutline.polygons(walls: walls([(0, 0), (10, 0), (10, 10)], closed: false)).isEmpty)
+        let two = walls([(0, 0), (5, 0), (5, 5), (0, 5)]) + walls([(10, 0), (14, 0), (14, 3), (10, 3)])
+        let areas = FloorOutline.polygons(walls: two).map { abs(FloorOutline.area(of: $0)) }.sorted()
+        #expect(areas.count == 2 && abs(areas[0] - 12) < 0.01 && abs(areas[1] - 25) < 0.01)
+    }
+
+    @Test("Solid floors follow the wall outline; floors above stack over the ground, basements under it")
+    func solidFloorsAndStacking() throws {
+        let store = ProjectStore(project: ProjectModel())
+        let ground = store.currentFloorID
+        store.project.walls = walls([(0, 0), (20, 0), (20, 10), (8, 10), (8, 25), (0, 25)]).map { var w = $0; w.floorID = ground; return w }
+        store.addFloor(below: false)
+        let upper = try #require(store.currentFloorID)
+        store.currentFloorID = ground
+        store.addFloor(below: true)
+        let basement = try #require(store.currentFloorID)
+        #expect(store.project.elevationMeters(ofFloor: upper) > 0)
+        #expect(store.project.elevationMeters(ofFloor: basement) < 0)
+        #expect(store.project.floorsTopDown.map(\.id) == [upper, ground, basement].compactMap { $0 })
+
+        var options = BlueprintOptions()
+        options.solidFloors = true
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: upper, options: options, underlay: nil, selection: nil)
+        var slabs: [SCNNode] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in if node.geometry is SCNShape { slabs.append(node) } }
+        #expect(slabs.count == 3)
+        // L-shaped, not the padded bounding box.
+        let (minimum, maximum) = try #require(slabs.first).boundingBox
+        #expect(abs(CGFloat(maximum.x - minimum.x) - 20) < 0.01)
+        #expect(abs(CGFloat(maximum.y - minimum.y) - 25) < 0.01)
+        // The ground grid stays at street level while an upper floor is edited.
+        let gridPlane = try #require(controller.scene.rootNode.childNodes(passingTest: { node, _ in node.geometry is SCNPlane }).first)
+        #expect(abs(gridPlane.worldPosition.y) < 0.1)
+    }
+
+    @Test("⇧-clicking walls builds a multi-selection whose dimensions change together")
+    func multiWallSelection() throws {
+        let store = ProjectStore(project: ProjectModel())
+        store.project.walls = walls([(0, 0), (10, 0), (10, 5), (0, 5)]).map { var w = $0; w.floorID = store.currentFloorID; return w }
+        let ids = store.project.walls.map(\.id)
+        store.handleItemClick(.wall(ids[0]))
+        store.handleItemClick(.wall(ids[1]), extending: true)
+        store.handleItemClick(.wall(ids[2]), extending: true)
+        #expect(store.selectedWallIDs == Set(ids[0...2]))
+        store.setSelectedWalls(\.thicknessMeters, to: 0.25)
+        store.setSelectedWalls(\.heightMeters, to: 4)
+        #expect(store.project.walls.filter { $0.thicknessMeters == 0.25 && $0.heightMeters == 4 }.count == 3)
+        #expect(store.project.walls[3].heightMeters == 2.8)
+        // ⇧-clicking the main wall again drops it but keeps the rest.
+        store.handleItemClick(.wall(ids[0]), extending: true)
+        #expect(store.selectedWallIDs == Set(ids[1...2]))
+        // A plain click goes back to one wall; Select All takes the whole floor.
+        store.handleItemClick(.wall(ids[3]))
+        #expect(store.selectedWallIDs == [ids[3]])
+        store.selectAllWalls()
+        #expect(store.selectedWallIDs == Set(ids))
+        store.deleteSelection()
+        #expect(store.project.walls.isEmpty)
+    }
+}
+
+@Suite("Rack patching and recorder placement")
+@MainActor
+struct RackPatchingTests {
+    @Test("Switch ports patch to patch panel ports, and the link survives CSV export, import and merge")
+    func patchLinks() throws {
+        var panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 24)
+        panel.ports[11].connection = "Lobby Dome"
+        var networkSwitch = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 8)
+        networkSwitch.ports[2].patchPanelID = panel.id
+        networkSwitch.ports[2].patchPanelPort = 12
+        let rack = [networkSwitch, panel]
+        #expect(rack.patchLabel(for: networkSwitch.ports[2]) == "PP1 · 12")
+        let feed = try #require(rack.switchPort(patchedTo: panel.id, port: 12))
+        #expect(feed.device.name == "SW1" && feed.port == 3)
+        #expect(networkSwitch.usedPortCount == 1)
+
+        let csv = PortMapDocument.csv(for: rack, cameras: [])
+        #expect(csv.contains("PP1,12"))
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [])
+        // Merging into the existing rack keeps the existing IDs, so the link must follow them.
+        let merged = PortMapDocument.merge(imported, into: rack)
+        let mergedSwitch = try #require(merged.first { $0.kind == .networkSwitch })
+        #expect(mergedSwitch.ports[2].patchPanelID == panel.id)
+        #expect(mergedSwitch.ports[2].patchPanelPort == 12)
+        #expect(merged.first { $0.kind == .patchPanel }?.ports[11].connection == "Lobby Dome")
+    }
+
+    @Test("Linking from the patch panel sets the switch port, and a panel port has only one switch port")
+    func linkFromPanelSide() throws {
+        let panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 24)
+        let sw = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 8)
+        var rack = [sw, panel]
+        rack.patch(switchID: sw.id, switchPort: 2, toPanel: panel.id, port: 5)
+        #expect(rack[0].ports[1].patchPanelPort == 5)
+        // Picking another switch port for the same panel port moves the link.
+        rack.patch(switchID: sw.id, switchPort: 7, toPanel: panel.id, port: 5)
+        #expect(!rack[0].ports[1].isPatched)
+        #expect(rack.switchPort(patchedTo: panel.id, port: 5)?.port == 7)
+        rack.unpatch(panel: panel.id, port: 5)
+        #expect(rack.switchPort(patchedTo: panel.id, port: 5) == nil)
+    }
+
+    @Test("Patch panel ports keep device address, MAC and location through CSV and old files")
+    func patchPanelDetails() throws {
+        var panel = RackDevice(kind: .patchPanel, name: "PP1", portCount: 2)
+        panel.ports[0] = RackPort(connection: "Lobby Dome", deviceAddress: "192.168.1.20", macAddress: "00:11:22:33:44:55", location: "Lobby, east wall")
+        var sw = RackDevice(kind: .networkSwitch, name: "SW1", portCount: 2)
+        sw.ports[1].connection = "Uplink to NVR"
+        let csv = PortMapDocument.csv(for: [sw, panel], cameras: [])
+        let imported = try PortMapDocument.devices(fromCSV: csv, cameras: [])
+        let port = try #require(imported.first { $0.kind == .patchPanel }?.ports.first)
+        #expect(port.deviceAddress == "192.168.1.20" && port.macAddress == "00:11:22:33:44:55" && port.location == "Lobby, east wall")
+        #expect(imported.first { $0.kind == .networkSwitch }?.ports[1].connection == "Uplink to NVR")
+        let pdf = PortMapDocument.pdf(for: [sw, panel], recorderName: "NVR", projectName: "Test", cameras: [])
+        #expect(!pdf.isEmpty)
+
+        let legacy = try JSONDecoder().decode(RackPort.self, from: Data(#"{"connection":"Cam 1"}"#.utf8))
+        #expect(legacy.connection == "Cam 1" && legacy.macAddress.isEmpty && legacy.location.isEmpty)
+    }
+
+    @Test("Recorder rotation and 3D size save with the project and shape the 3D rack")
+    func recorderRotationAndSize() throws {
+        var project = ProjectModel()
+        var recorder = RecorderNode(name: "NVR", position: CGPoint(x: 3, y: 4))
+        recorder.rotationDegrees = 90
+        recorder.rackWidthMeters = 1.0
+        recorder.rackHeightMeters = 0.5
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.recorders[0].rotationDegrees == 90)
+        #expect(reopened.recorders[0].rackWidthMeters == 1.0 && reopened.recorders[0].rackHeightMeters == 0.5)
+
+        let controller = BlueprintSceneController()
+        controller.update(project: project, currentFloorID: nil, options: BlueprintOptions(), underlay: nil, selection: nil)
+        let node = try #require(controller.scene.rootNode.childNode(withName: "recorder:\(recorder.id.uuidString)", recursively: true))
+        var box: SCNNode?
+        node.enumerateHierarchy { child, stop in
+            if let geometry = child.geometry as? SCNBox, geometry.height > 0.1 { box = child; stop.pointee = true }
+        }
+        let rack = try #require(box)
+        let geometry = try #require(rack.geometry as? SCNBox)
+        #expect(abs(geometry.width - 1.0) < 0.001 && abs(geometry.height - 0.5) < 0.001)
+        // Turned 90°, the 1 m width runs along the plan's y (scene z).
+        let (minimum, maximum) = rack.boundingBox
+        let corner = rack.simdConvertPosition(SIMD3(Float(maximum.x), 0, Float(maximum.z)), to: nil)
+        let other = rack.simdConvertPosition(SIMD3(Float(minimum.x), 0, Float(maximum.z)), to: nil)
+        #expect(abs(abs(corner.z - other.z) - 1.0) < 0.01)
+        #expect(abs(corner.x - other.x) < 0.01)
+    }
+}
+
+
+@Suite("Device logins")
+@MainActor
+struct DeviceLoginTests {
+    @Test("Setting the login count adds blank logins or drops the last ones, within 0–50")
+    func resize() {
+        var logins: [DeviceLogin] = []
+        logins.loginCount = 3
+        #expect(logins.count == 3 && logins.allSatisfy(\.isEmpty))
+        logins[0].username = "admin"
+        logins.loginCount = 1
+        #expect(logins.count == 1 && logins[0].username == "admin")
+        logins.loginCount = 500
+        #expect(logins.count == DeviceLogin.countRange.upperBound)
+        logins.loginCount = -2
+        #expect(logins.isEmpty)
+    }
+
+    @Test("Camera and recorder logins save with the project; older files open with none")
+    func persistence() throws {
+        var project = ProjectModel()
+        var camera = CameraNode(name: "Lobby", position: .zero)
+        camera.logins = [DeviceLogin(role: "Admin", username: "admin", password: "s3cret"), DeviceLogin(role: "Viewer", username: "guard")]
+        var recorder = RecorderNode(name: "NVR", position: .zero)
+        recorder.logins = [DeviceLogin(role: "Owner", username: "owner", password: "pw")]
+        project.cameras = [camera]
+        project.recorders = [recorder]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.cameras[0].logins == camera.logins)
+        #expect(reopened.recorders[0].logins == recorder.logins)
+
+        let legacy = try JSONDecoder().decode(CameraNode.self, from: Data(#"{"name":"Old","position":[0,0]}"#.utf8))
+        #expect(legacy.logins.isEmpty)
+    }
+}
+
+@Suite("Office devices")
+@MainActor
+struct OfficeDeviceTests {
+    /// A PNG of the given pixel size.
+    private func pngData(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+
+    private func store() -> ProjectStore {
+        let store = ProjectStore(project: ProjectModel(canvasMode: .map))
+        store.mapVisibleRegion = MapRegion(centerLatitude: 40.7, centerLongitude: -73.9, latitudeDelta: 0.002, longitudeDelta: 0.002)
+        store.lockMap()
+        return store
+    }
+
+    @Test("Add Office Device places the chosen kind, numbered per kind, on the current floor")
+    func placement() throws {
+        let store = store()
+        store.tool = .device
+        store.newDeviceKind = .ipPhone
+        store.handleCanvasClick(at: CGPoint(x: 2, y: 3))
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 3))
+        store.newDeviceKind = .printer
+        store.handleCanvasClick(at: CGPoint(x: 6, y: 3))
+
+        #expect(store.project.devices.map(\.name) == ["IP Phone 1", "IP Phone 2", "Printer 1"])
+        #expect(store.project.devices.allSatisfy { $0.floorID == store.currentFloorID })
+        #expect(store.project.devices[0].mountingHeightMeters == OfficeDeviceKind.ipPhone.defaultMountingHeightMeters)
+        let printer = try #require(store.project.devices.last)
+        #expect(store.selection == .device(printer.id))
+
+        // Select-tool taps find devices, and they can be dragged.
+        #expect(store.item(at: CGPoint(x: 6.1, y: 3), deviceRadius: 0.5, lineRadius: 0.1) == .device(printer.id))
+        store.move(.device(printer.id), to: CGPoint(x: 8, y: 8))
+        #expect(store.project.device(id: printer.id)?.position == CGPoint(x: 8, y: 8))
+    }
+
+    @Test("Route Cable wires a recorder to a device in either direction, one home run per device")
+    func cabling() throws {
+        let store = store()
+        store.addRecorder(at: CGPoint(x: 0, y: 0))
+        store.newDeviceKind = .accessPoint
+        store.addDevice(at: CGPoint(x: 10, y: 0))
+        let recorderID = try #require(store.project.recorders.first?.id)
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.tool = .cable
+
+        // Recorder → device.
+        store.handleItemClick(.recorder(recorderID))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 2))
+        store.handleItemClick(.device(deviceID))
+        let run = try #require(store.project.cableRuns.last)
+        #expect(run.recorderID == recorderID && run.deviceID == deviceID && run.cameraID == nil)
+        #expect(run.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 2), CGPoint(x: 10, y: 0)])
+        #expect(run.verticalRunMeters == OfficeDeviceKind.accessPoint.defaultMountingHeightMeters)
+        #expect(store.project.endDeviceName(of: run) == "Access Point 1")
+
+        // Device → recorder replaces the old run and is stored recorder-first.
+        store.handleItemClick(.device(deviceID))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: -2))
+        store.handleItemClick(.recorder(recorderID))
+        #expect(store.project.cableRuns.count == 1)
+        let rerouted = try #require(store.project.cableRuns.first)
+        #expect(rerouted.waypoints == [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: -2), CGPoint(x: 10, y: 0)])
+        #expect(store.project.devices(wiredTo: recorderID).map(\.id) == [deviceID])
+        // Devices don't use recorder channels.
+        #expect(store.project.activeCameraCount(for: try #require(store.project.recorders.first)) == 0)
+
+        // Moving the device drags the cable's end with it.
+        store.move(.device(deviceID), to: CGPoint(x: 12, y: 1))
+        #expect(store.project.cableRuns.first?.waypoints.last == CGPoint(x: 12, y: 1))
+    }
+
+    @Test("Deleting a device removes its cable and unlinks its photos and rack ports")
+    func deletion() throws {
+        let store = store()
+        store.addRecorder(at: .zero)
+        store.addDevice(at: CGPoint(x: 5, y: 0))
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.project.cableRuns = [CableRun(recorderID: store.project.recorders[0].id, deviceID: deviceID,
+                                            waypoints: [.zero, CGPoint(x: 5, y: 0)])]
+        var panel = RackDevice(kind: .patchPanel, name: "Panel", portCount: 2)
+        panel.ports[0].deviceID = deviceID
+        panel.ports[0].connection = "Printer"
+        store.project.recorders[0].rackDevices = [panel]
+        store.addPhotos([try pngData(width: 40, height: 30)], linkedTo: .device(deviceID))
+
+        store.selection = .device(deviceID)
+        store.deleteSelection()
+        #expect(store.project.devices.isEmpty)
+        #expect(store.project.cableRuns.isEmpty)
+        #expect(store.project.photos.count == 1 && store.project.photos[0].subject == nil)
+        let port = store.project.recorders[0].rackDevices[0].ports[0]
+        #expect(port.deviceID == nil && port.connection == "Printer")
+    }
+
+    @Test("Deleting a floor removes its devices and their cables")
+    func floorDeletion() throws {
+        let store = store()
+        store.addRecorder(at: .zero)
+        let recorderID = try #require(store.project.recorders.first?.id)
+        store.addFloor(below: false)
+        let upstairs = try #require(store.currentFloorID)
+        store.addDevice(at: CGPoint(x: 3, y: 3))
+        let deviceID = try #require(store.project.devices.first?.id)
+        store.project.cableRuns = [CableRun(recorderID: recorderID, deviceID: deviceID, waypoints: [.zero, CGPoint(x: 3, y: 3)],
+                                            floorID: store.project.defaultFloorID)]
+        store.deleteFloor(upstairs)
+        #expect(store.project.devices.isEmpty)
+        #expect(store.project.cableRuns.isEmpty)
+        #expect(store.project.recorders.count == 1)
+    }
+
+    @Test("Devices save with the project; older files open with none")
+    func persistence() throws {
+        var project = ProjectModel()
+        var device = OfficeDevice(name: "Time Clock", kind: .other, position: CGPoint(x: 1, y: 2))
+        device.customKindName = "Time Clock"
+        device.ipAddress = "10.0.0.5"
+        device.logins = [DeviceLogin(role: "Admin", username: "admin", password: "pw")]
+        project.devices = [device]
+        project.cableRuns = [CableRun(deviceID: device.id, waypoints: [.zero, device.position])]
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(project))
+        #expect(reopened.devices == [device])
+        #expect(reopened.devices[0].kindTitle == "Time Clock")
+        #expect(reopened.cableRuns[0].deviceID == device.id)
+
+        let legacy = try JSONDecoder().decode(ProjectModel.self, from: Data(#"{"name":"Old"}"#.utf8))
+        #expect(legacy.devices.isEmpty)
+        let minimal = try JSONDecoder().decode(OfficeDevice.self, from: Data(#"{"kind":"ipPhone","position":[1,1]}"#.utf8))
+        #expect(minimal.name == "IP Phone" && minimal.mountingHeightMeters == OfficeDeviceKind.ipPhone.defaultMountingHeightMeters)
+    }
+
+    @Test("Schedules list devices with their wiring; the port map links devices by name")
+    func exports() throws {
+        var project = ProjectModel()
+        let recorder = RecorderNode(name: "Main NVR", position: .zero)
+        var printer = OfficeDevice(name: "Front Printer", kind: .printer, position: CGPoint(x: 10, y: 0))
+        printer.ipAddress = "192.168.1.20"
+        printer.jackLabel = "D-1"
+        let phone = OfficeDevice(name: "Desk Phone", kind: .ipPhone, position: CGPoint(x: 0, y: 10))
+        project.recorders = [recorder]
+        project.devices = [phone, printer]
+        project.cableRuns = [CableRun(recorderID: recorder.id, deviceID: printer.id, waypoints: [.zero, printer.position], slackPercentage: 0)]
+
+        let schedule = InstallationSchedule(project: project)
+        // Sorted by type order: printers before phones.
+        #expect(schedule.devices.map(\.name) == ["Front Printer", "Desk Phone"])
+        #expect(schedule.devices[0].recorderName == "Main NVR" && schedule.devices[0].cableMeters == 10)
+        #expect(schedule.cables.first?.to == "Front Printer")
+        let csv = schedule.deviceCSV()
+        #expect(csv.contains("Printer,Front Printer,,,192.168.1.20,,,,D-1,Main NVR,Cat6,33,"))
+        #expect(SiteReport.pages(for: schedule).contains { if case .devices = $0 { true } else { false } })
+        #expect(!SiteReport.pages(for: InstallationSchedule(project: ProjectModel())).contains { if case .devices = $0 { true } else { false } })
+
+        var panel = RackDevice(kind: .patchPanel, name: "Panel", portCount: 1)
+        panel.ports[0].deviceID = printer.id
+        let portCSV = PortMapDocument.csv(for: [panel], cameras: [], officeDevices: project.devices)
+        let imported = try PortMapDocument.devices(fromCSV: portCSV, cameras: [], officeDevices: project.devices)
+        #expect(imported[0].ports[0].deviceID == printer.id)
+    }
+}
+
+@Suite("Display units", .serialized)
+@MainActor
+struct DisplayUnitTests {
+    /// Runs `body` with `system` selected, then restores the user's choice.
+    private func with(_ system: UnitSystem, _ body: () throws -> Void) rethrows {
+        let saved = UnitSettings.shared.system
+        UnitSettings.shared.system = system
+        defer { UnitSettings.shared.system = saved }
+        try body()
+    }
+
+    @Test("Feet show lengths in ft and small sizes in inches; values are stored in meters")
+    func feet() {
+        with(.feet) {
+            #expect(LengthFormatting.length(3.048) == "10.0 ft")
+            #expect(LengthFormatting.small(0.0254) == "1 in")
+            #expect(LengthFormatting.symbol == "ft")
+            #expect(abs(LengthFormatting.fromDisplay(10) - 3.048) < 1e-9)
+            #expect(abs(LengthFormatting.toDisplay(LengthFormatting.fromDisplay(12.5)) - 12.5) < 1e-9)
+        }
+    }
+
+    @Test("Meters show and read values unchanged")
+    func meters() {
+        with(.meters) {
+            #expect(LengthFormatting.length(3.048) == "3.0 m")
+            #expect(LengthFormatting.small(0.03) == "0.03 m")
+            #expect(LengthFormatting.fromDisplay(10) == 10)
+        }
+    }
+
+    @Test("The camera schedule CSV lists mount height and ID distance in feet")
+    func csvInFeet() {
+        var project = ProjectModel()
+        project.cameras = [CameraNode(name: "Lobby", position: .zero, mountingHeightMeters: 3.048)]
+        let csv = InstallationSchedule(project: project).cameraCSV()
+        #expect(csv.contains("Mount Height (ft)") && csv.contains("Max ID Distance (ft)"))
+        #expect(csv.contains(",10.0,"))
+    }
+}
+
+@Suite("Office device 3D models")
+struct OfficeDeviceModelTests {
+    /// A wall along y = 0; devices are placed on its +y side.
+    private let walls = [WallSegment(start: CGPoint(x: -5, y: 0), end: CGPoint(x: 5, y: 0))]
+
+    @Test("Every device type builds its own model", arguments: OfficeDeviceKind.allCases)
+    func everyKindBuilds(kind: OfficeDeviceKind) {
+        let device = OfficeDevice(name: kind.shortName, kind: kind, position: CGPoint(x: 0, y: 0.5))
+        let built = OfficeDeviceModel.build(device, walls: walls, selected: false)
+        var parts = 0
+        built.node.enumerateHierarchy { node, _ in if node.geometry != nil { parts += 1 } }
+        #expect(parts > 3, "a real model, not a single box")
+        #expect(built.labelAnchor.y > Float(device.mountingHeightMeters))
+    }
+
+    @Test("Wall devices hang on the wall face and face into the room")
+    func wallDevicesHangOnWall() {
+        for kind in [OfficeDeviceKind.accessControl, .intercom, .display, .networkSwitch] {
+            let device = OfficeDevice(name: "D", kind: kind, position: CGPoint(x: 1, y: 0.6))
+            let built = OfficeDeviceModel.build(device, walls: walls, selected: false)
+            #expect(built.isOnWall)
+            let rig = built.node.childNodes[0]
+            #expect(abs(rig.simdPosition.z - Float(WallSegment.defaultThicknessMeters / 2)) < 0.001)
+            #expect(abs(rig.simdPosition.x - 1) < 0.001)
+            // Local front (+z) points along plan +y, away from the wall.
+            #expect(simd_distance(rig.simdOrientation.act(SIMD3(0, 0, 1)), SIMD3(0, 0, 1)) < 0.001)
+        }
+    }
+
+    @Test("Wall devices far from any wall stand on their own")
+    func wallDevicesWithoutWall() {
+        let device = OfficeDevice(name: "TV", kind: .display, position: CGPoint(x: 0, y: 4))
+        #expect(!OfficeDeviceModel.build(device, walls: walls, selected: false).isOnWall)
+    }
+
+    @Test("Access points and high speakers go on the ceiling")
+    func ceilingMounts() {
+        #expect(OfficeDeviceModel.mount(for: OfficeDevice(name: "AP", kind: .accessPoint, position: .zero)) == .ceiling)
+        var speaker = OfficeDevice(name: "S", kind: .speaker, position: .zero)
+        #expect(OfficeDeviceModel.mount(for: speaker) == .ceiling)
+        speaker.mountingHeightMeters = 1.5
+        #expect(OfficeDeviceModel.mount(for: speaker) == .wall)
     }
 }

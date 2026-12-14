@@ -1,0 +1,410 @@
+// The licensing server, attacked the ways people try to get a key without paying or use one
+// that isn't theirs. Runs the real handlers against an embedded Postgres (PGlite), a fake
+// payment provider and a mailbox the test can read.
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createContext } from '../server/context.js';
+import { generateLicenseKey, keyHash, parseLicenseKey, rawPublicKey, verifyToken } from '../server/crypto.js';
+import { COOKIE, handlers, type Context, type HandlerName } from '../server/handlers.js';
+import { DEVICE_LIMIT, GRACE_SECONDS, TOKEN_MAX_SECONDS, TRIAL_SECONDS } from '../server/licensing.js';
+import type { CheckoutInfo, PaymentEvent, Payments } from '../server/payments.js';
+
+const SITE = 'https://auvren.test';
+const WEBHOOK_SECRET = 'whsec_test';
+const sign = (body: string) => createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
+const clock = { now: 1_800_000_000 };
+
+/** Stands in for Stripe: sessions are only "paid" when the test says so, webhooks need the HMAC. */
+class FakePayments implements Payments {
+  sessions = new Map<string, CheckoutInfo>();
+  created: string[] = [];
+  async createCheckout(priceId: string, _success: string, _cancel: string, accountId: string, email: string) {
+    const id = `cs_test_${randomBytes(24).toString('hex')}`;
+    this.created.push(priceId);
+    this.sessions.set(id, {
+      sessionId: id, complete: false, paid: false, customerId: 'cus_1', subscriptionId: `sub_${id.slice(-8)}`,
+      priceId, subscriptionStatus: 'incomplete', periodEnd: null, email, created: clock.now, accountId,
+    });
+    return { url: `https://checkout.stripe.test/${id}` };
+  }
+  pay(id: string, periodEnd: number) {
+    const s = this.sessions.get(id)!;
+    this.sessions.set(id, { ...s, complete: true, paid: true, subscriptionStatus: 'active', periodEnd });
+  }
+  async checkout(id: string) { return this.sessions.get(id) ?? null; }
+  async parseWebhook(raw: string, signature: string | null): Promise<PaymentEvent> {
+    if (signature !== sign(raw)) throw new Error('bad signature');
+    return JSON.parse(raw) as PaymentEvent;
+  }
+  async portalUrl(customer: string) { return `https://billing.stripe.test/${customer}`; }
+}
+
+const keys = generateKeyPairSync('ed25519');
+const otherKeys = generateKeyPairSync('ed25519');
+const device = (n: number) => n.toString(16).padStart(64, '0');
+
+let ctx: Context;
+let payments: FakePayments;
+let outbox: { to: string; text: string }[];
+let db: PGlite;
+
+beforeEach(async () => {
+  clock.now = 1_800_000_000;
+  db = new PGlite();
+  outbox = [];
+  const env = {
+    LICENSE_SIGNING_KEY: (keys.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64'),
+    LICENSE_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    IP_HASH_SALT: 'test-salt-0123456789',
+    SITE_URL: `${SITE}/`,
+    STRIPE_PRICE_MONTHLY: 'price_month',
+    STRIPE_PRICE_YEARLY: 'price_year',
+  };
+  const mailer = { send: async (to: string, _subject: string, text: string) => { outbox.push({ to, text }); } };
+  ctx = (await createContext(env, async (text: string, params: unknown[] = []) =>
+    (await db.query(text, params)).rows as Record<string, unknown>[], mailer))!;
+  payments = new FakePayments();
+  ctx.payments = payments;
+  ctx.now = () => clock.now;
+  for (const part of [ctx.licensing, ctx.accounts] as unknown as { now: () => number }[]) part.now = () => clock.now;
+});
+
+let ip = 0;
+interface Caller { cookie?: string; bearer?: string; origin?: string | null; ip?: string }
+
+function call(name: HandlerName, body: unknown, who: Caller = {}, init: { method?: string; raw?: string; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-real-ip': who.ip ?? `10.0.${++ip % 250}.1`, ...init.headers };
+  if (who.cookie) headers.cookie = `${COOKIE}=${who.cookie}`;
+  if (who.bearer) headers.authorization = `Bearer ${who.bearer}`;
+  if (who.origin !== null && !who.bearer) headers.origin = who.origin ?? SITE;
+  const method = init.method ?? 'POST';
+  return handlers[name](ctx, new Request(`${SITE}/api/${name}`, {
+    method, headers, ...(method === 'POST' ? { body: init.raw ?? JSON.stringify(body) } : {}),
+  }));
+}
+
+const lastCode = (email: string) => /\b(\d{6})\b/.exec(outbox.filter((m) => m.to === email).at(-1)!.text)![1];
+
+/** A verified website account; returns its cookie token. */
+async function webUser(email: string, name = 'Owner'): Promise<Caller> {
+  const res = await call('signup', { name, email, password: 'correct horse battery' });
+  expect(res.status).toBe(200);
+  const cookie = /__Host-auvren_session=([^;]+)/.exec(res.headers.get('set-cookie')!)![1];
+  expect((await call('verifyEmail', { code: lastCode(email) }, { cookie })).status).toBe(200);
+  return { cookie };
+}
+
+/** Signs in from the app (signing up first if needed) and returns the bearer token. */
+async function appUser(email: string, name = 'Employee', verify = true): Promise<Caller> {
+  let res = await call('signin', { email, password: 'correct horse battery', client: 'app' });
+  if (res.status !== 200) {
+    res = await call('signup', { name, email, password: 'correct horse battery', client: 'app' });
+    const bearer = (await res.json()).token;
+    if (verify) expect((await call('verifyEmail', { code: lastCode(email) }, { bearer })).status).toBe(200);
+    return { bearer };
+  }
+  return { bearer: (await res.json()).token };
+}
+
+/** Buys a plan as a website account, returning the key from the success page. */
+async function buy(plan: 'monthly' | 'yearly', owner: Caller): Promise<{ key: string; sessionId: string }> {
+  const { url } = await (await call('checkout', { plan }, owner)).json();
+  const sessionId = url.split('/').pop();
+  payments.pay(sessionId, clock.now + 30 * 86400);
+  const res = await call('checkoutSession', { sessionId }, owner);
+  expect(res.status).toBe(200);
+  return { key: (await res.json()).key, sessionId };
+}
+
+describe('accounts', () => {
+  it('sign up needs a name, an email and a 10-character password, and a verified email to buy', async () => {
+    expect((await call('signup', { name: '', email: 'a@b.co', password: 'long enough pass' })).status).toBe(400);
+    expect((await call('signup', { name: 'A', email: 'not-an-email', password: 'long enough pass' })).status).toBe(400);
+    expect((await call('signup', { name: 'A', email: 'a@b.co', password: 'short' })).status).toBe(400);
+    const res = await call('signup', { name: 'Ana', email: 'Ana@Example.com', password: 'long enough pass' });
+    const cookieHeader = res.headers.get('set-cookie')!;
+    expect(cookieHeader).toMatch(/HttpOnly/);
+    expect(cookieHeader).toMatch(/Secure/);
+    expect(cookieHeader).toMatch(/SameSite=Lax/);
+    const cookie = /__Host-auvren_session=([^;]+)/.exec(cookieHeader)![1];
+    const me = await (await call('me', {}, { cookie })).json();
+    expect(me.account).toMatchObject({ name: 'Ana', email: 'ana@example.com', verified: false });
+    expect(me.account.employeeID).toMatch(/^E-[0-9A-HJKMNP-TV-Z]{6}$/);
+    expect((await call('checkout', { plan: 'monthly' }, { cookie })).status).toBe(403);
+    expect((await call('signup', { name: 'Ana', email: 'ana@example.com', password: 'long enough pass' })).status).toBe(409);
+  });
+
+  it('a wrong code fails, and five wrong tries use up the code', async () => {
+    const res = await call('signup', { name: 'Bo', email: 'bo@example.com', password: 'long enough pass', client: 'app' });
+    const { token: bearer } = await res.json();
+    const code = lastCode('bo@example.com');
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) expect((await call('verifyEmail', { code: wrong }, { bearer })).status).toBe(400);
+    expect((await call('verifyEmail', { code }, { bearer })).status).toBe(400);
+    expect((await call('resendCode', {}, { bearer })).status).toBe(200);
+    expect((await call('verifyEmail', { code: lastCode('bo@example.com') }, { bearer })).status).toBe(200);
+  });
+
+  it('sign-in gives the same answer for an unknown email and a wrong password, and is limited per email', async () => {
+    await webUser('cy@example.com');
+    const unknown = await call('signin', { email: 'nobody@example.com', password: 'whatever whatever' });
+    const wrong = await call('signin', { email: 'cy@example.com', password: 'whatever whatever' });
+    expect(unknown.status).toBe(401);
+    expect(await unknown.json()).toEqual(await wrong.json());
+    const statuses = [];
+    for (let i = 0; i < 12; i++) statuses.push((await call('signin', { email: 'cy@example.com', password: `guess ${i} guess` })).status);
+    expect(statuses.slice(-2)).toEqual([429, 429]);
+  });
+
+  it('website requests from another site are refused, even with the cookie', async () => {
+    const owner = await webUser('dee@example.com');
+    expect((await call('licenses', {}, { ...owner, origin: 'https://evil.example' })).status).toBe(403);
+    expect((await call('licenses', {}, { ...owner, origin: null })).status).toBe(403);
+    expect((await call('licenses', {}, owner)).status).toBe(200);
+  });
+
+  it('password reset proves the email and signs out every session', async () => {
+    const owner = await webUser('ed@example.com');
+    expect((await call('requestReset', { email: 'nobody@example.com' })).status).toBe(200); // no hint who exists
+    expect((await call('requestReset', { email: 'ed@example.com' })).status).toBe(200);
+    const code = lastCode('ed@example.com');
+    expect((await call('resetPassword', { email: 'ed@example.com', code, password: 'brand new password' })).status).toBe(200);
+    expect((await call('licenses', {}, owner)).status).toBe(401);
+    expect((await call('signin', { email: 'ed@example.com', password: 'brand new password' })).status).toBe(200);
+  });
+});
+
+describe('buying', () => {
+  it('only through POST: GET requests are refused with nothing in them', async () => {
+    for (const name of Object.keys(handlers) as HandlerName[]) {
+      const res = await call(name, null, {}, { method: 'GET' });
+      expect(res.status, name).toBe(405);
+      expect(await res.text()).not.toMatch(/AUV-/);
+    }
+    const form = await call('signin', null, {}, { headers: { 'content-type': 'application/x-www-form-urlencoded' }, raw: 'email=a&password=b' });
+    expect(form.status).toBe(415);
+  });
+
+  it('needs a signed-in account and a checkout Stripe reports as paid', async () => {
+    expect((await call('checkout', { plan: 'yearly' })).status).toBe(401);
+    const owner = await webUser('fay@example.com');
+    const { url } = await (await call('checkout', { plan: 'yearly' }, owner)).json();
+    const sessionId = url.split('/').pop();
+    const pending = await call('checkoutSession', { sessionId }, owner);
+    expect(pending.status).toBe(202);
+    expect(await pending.text()).not.toMatch(/AUV-/);
+
+    payments.pay(sessionId, clock.now + 365 * 86400);
+    const ready = await (await call('checkoutSession', { sessionId }, owner)).json();
+    expect(ready).toMatchObject({ status: 'ready', plan: 'yearly' });
+    expect(ready.key).toMatch(/^AUV-Y-(?:[0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}$/);
+    expect((await (await call('checkoutSession', { sessionId }, owner)).json()).key).toBe(ready.key);
+  });
+
+  it('someone else’s session ID shows them nothing', async () => {
+    const owner = await webUser('gus@example.com');
+    const { sessionId } = await buy('monthly', owner);
+    const thief = await webUser('thief@example.com');
+    const res = await call('checkoutSession', { sessionId }, thief);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toMatch(/AUV-/);
+    expect((await call('checkoutSession', { sessionId })).status).toBe(401);
+  });
+
+  it('rejects made-up and malformed session IDs', async () => {
+    const owner = await webUser('hal@example.com');
+    expect((await call('checkoutSession', { sessionId: 'cs_test_doesnotexist0000000' }, owner)).status).toBe(404);
+    for (const sessionId of ['', 'x', "cs_test_' OR 1=1 --", 42, null]) {
+      expect((await call('checkoutSession', { sessionId }, owner)).status).toBe(400);
+    }
+  });
+
+  it('takes the plan from the price Stripe charged, never from the browser', async () => {
+    const owner = await webUser('ivy@example.com');
+    expect((await call('checkout', { plan: 'yearly', priceId: 'price_free', price: 0 }, owner)).status).toBe(200);
+    expect(payments.created).toEqual(['price_year']);
+    expect((await call('checkout', { plan: 'lifetime' }, owner)).status).toBe(400);
+  });
+
+  it('webhooks need Stripe’s signature, and each event is handled once', async () => {
+    const owner = await webUser('jo@example.com');
+    const { url } = await (await call('checkout', { plan: 'monthly' }, owner)).json();
+    const sessionId = url.split('/').pop();
+    payments.pay(sessionId, clock.now + 30 * 86400);
+    const event = JSON.stringify({ id: 'evt_1', type: 'checkout.completed', checkout: payments.sessions.get(sessionId) });
+    expect((await call('stripeWebhook', null, {}, { raw: event, headers: { 'stripe-signature': 'forged' } })).status).toBe(400);
+    expect((await call('stripeWebhook', null, {}, { raw: event })).status).toBe(400);
+    expect(await ctx.store.licenseBySession(sessionId)).toBeNull();
+    expect((await call('stripeWebhook', null, {}, { raw: event, headers: { 'stripe-signature': sign(event) } })).status).toBe(200);
+    expect((await ctx.store.licenseBySession(sessionId))?.plan).toBe('monthly');
+    const again = await call('stripeWebhook', null, {}, { raw: event, headers: { 'stripe-signature': sign(event) } });
+    expect(await again.json()).toMatchObject({ duplicate: true });
+  });
+
+  it('keys are stored only as a hash and an encrypted copy', async () => {
+    const { key } = await buy('yearly', await webUser('kim@example.com'));
+    const dump = JSON.stringify((await db.query('SELECT * FROM licenses')).rows);
+    expect(dump).not.toContain(key);
+    expect(dump).not.toContain(key.replace(/-/g, ''));
+    const accounts = JSON.stringify((await db.query('SELECT * FROM accounts')).rows);
+    expect(accounts).not.toContain('correct horse battery');
+  });
+});
+
+describe('using a key in the app', () => {
+  it('needs the app signed in, as the account the key is assigned to', async () => {
+    const owner = await webUser('lee@example.com');
+    const { key } = await buy('yearly', owner);
+    expect((await call('activate', { key, deviceId: device(1), deviceName: 'Mac' })).status).toBe(401);
+
+    const stranger = await appUser('stranger@example.com');
+    const mismatch = await call('activate', { key, deviceId: device(1), deviceName: 'Mac' }, stranger);
+    expect(mismatch.status).toBe(403);
+    const body = await mismatch.json();
+    expect(body).toMatchObject({ error: 'email_mismatch' });
+    expect(body.message).toMatch(/Contact support, or sign in on the Auvren website/);
+    expect(body.token).toBeUndefined();
+
+    const unverified = await appUser('lee2@example.com', 'Lee', false);
+    expect((await (await call('activate', { key, deviceId: device(1), deviceName: 'Mac' }, unverified)).json()).error).toBe('unverified');
+
+    const me = await appUser('lee@example.com');
+    const res = await call('activate', { key, deviceId: device(1), deviceName: 'Front office Mac' }, me);
+    expect(res.status).toBe(200);
+  });
+
+  it('the owner can give a key to an employee; it then works only for the employee', async () => {
+    const owner = await webUser('boss@example.com', 'Boss');
+    const { key } = await buy('monthly', owner);
+    const bossApp = await appUser('boss@example.com');
+    expect((await call('activate', { key, deviceId: device(1), deviceName: 'Boss Mac' }, bossApp)).status).toBe(200);
+
+    const [license] = (await (await call('licenses', {}, owner)).json()).licenses;
+    expect(license).toMatchObject({ owned: true, assignedEmail: 'boss@example.com', hint: key.slice(-5) });
+    expect((await call('assign', { licenseId: license.id, email: 'Worker@Example.com' }, owner)).status).toBe(200);
+
+    // The boss's computer was signed out of the key; its next check fails.
+    expect((await (await call('validate', { key, deviceId: device(1) }, bossApp)).json()).error).toBe('email_mismatch');
+    const worker = await appUser('worker@example.com', 'Wren Worker');
+    expect((await call('activate', { key, deviceId: device(2), deviceName: 'Wren PC' }, worker)).status).toBe(200);
+
+    // The owner sees who has it, with their employee ID; the worker sees it too, read-only.
+    const view = (await (await call('licenses', {}, owner)).json()).licenses[0];
+    expect(view.assignee).toMatchObject({ name: 'Wren Worker' });
+    expect(view.assignee.employeeID).toMatch(/^E-/);
+    const workerWeb = await call('signin', { email: 'worker@example.com', password: 'correct horse battery' });
+    const workerCookie = /__Host-auvren_session=([^;]+)/.exec(workerWeb.headers.get('set-cookie')!)![1];
+    const theirs = (await (await call('licenses', {}, { cookie: workerCookie })).json()).licenses;
+    expect(theirs).toHaveLength(1);
+    expect(theirs[0]).toMatchObject({ owned: false });
+    // Only the owner can reassign it.
+    expect((await call('assign', { licenseId: license.id, email: 'me@example.com' }, { cookie: workerCookie })).status).toBe(404);
+  });
+
+  it('rejects guessed keys, and a monthly key edited to say yearly', async () => {
+    const owner = await webUser('max@example.com');
+    const { key } = await buy('monthly', owner);
+    const app = await appUser('max@example.com');
+    for (const guess of [generateLicenseKey('monthly'), generateLicenseKey('yearly'), key.replace('AUV-M-', 'AUV-Y-'), 'AUV-M-00000-00000-00000-00000-00000', '', 'x'.repeat(5000)]) {
+      const res = await call('activate', { key: guess, deviceId: device(1), deviceName: 'Mac' }, app);
+      expect(res.status, guess.slice(0, 20)).toBeGreaterThanOrEqual(400);
+      expect(await res.text()).not.toMatch(/"token"/);
+    }
+  });
+
+  it('gives a token signed by the server, tied to one device, never longer than two weeks', async () => {
+    const { key } = await buy('yearly', await webUser('ned@example.com'));
+    const app = await appUser('ned@example.com');
+    // Typed the way people type it: lower case, spaces, O for 0.
+    const typed = key.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'o');
+    const res = await call('activate', { key: typed, deviceId: device(1), deviceName: 'Mac' }, app);
+    expect(res.status).toBe(200);
+    const { token, plan, expiresAt } = await res.json();
+    expect(plan).toBe('yearly');
+    const payload = verifyToken(token, keys.publicKey)!;
+    expect(payload).toMatchObject({ plan: 'yearly', dev: device(1), exp: expiresAt });
+    expect(payload.exp - clock.now).toBeLessThanOrEqual(TOKEN_MAX_SECONDS);
+    expect(verifyToken(token, otherKeys.publicKey)).toBeNull();
+    const [body, sig] = token.split('.');
+    const edited = Buffer.from(JSON.stringify({ ...payload, exp: payload.exp + 10 ** 8 })).toString('base64url');
+    expect(verifyToken(`${edited}.${sig}`, keys.publicKey)).toBeNull();
+    expect(verifyToken(`${body}.${sig}x`, keys.publicKey)).toBeNull();
+    expect(rawPublicKey(keys.publicKey)).toHaveLength(44);
+  });
+
+  it(`works on at most ${DEVICE_LIMIT} computers, even when activated all at once`, async () => {
+    const owner = await webUser('oz@example.com');
+    const { key } = await buy('monthly', owner);
+    const app = await appUser('oz@example.com');
+    const results = await Promise.all([1, 2, 3, 4, 5].map((n) => call('activate', { key, deviceId: device(n), deviceName: `PC ${n}` }, app)));
+    expect(results.filter((r) => r.status === 200)).toHaveLength(DEVICE_LIMIT);
+    const license = (await ctx.store.licenseByHash(keyHash(parseLicenseKey(key)!.canonical)))!;
+    const active = await ctx.store.activations(license.id);
+    expect(active).toHaveLength(DEVICE_LIMIT);
+    // Removing one on the account page frees its place, and signs that computer out.
+    expect((await call('removeDevice', { licenseId: license.id, deviceId: active[0].device }, owner)).status).toBe(200);
+    expect((await call('activate', { key, deviceId: device(9), deviceName: 'New PC' }, app)).status).toBe(200);
+    expect((await call('validate', { key, deviceId: active[0].device }, app)).status).toBe(403);
+  });
+
+  it('stops working when the subscription is cancelled or lapses, and comes back on renewal', async () => {
+    const owner = await webUser('pia@example.com');
+    const { key, sessionId } = await buy('monthly', owner);
+    const app = await appUser('pia@example.com');
+    expect((await call('activate', { key, deviceId: device(1), deviceName: 'Mac' }, app)).status).toBe(200);
+    const license = (await ctx.store.licenseBySession(sessionId))!;
+    const change = (status: string, periodEnd: number, id: string) => {
+      const raw = JSON.stringify({ id, type: 'subscription.changed', subscription: { subscriptionId: license.stripeSubscription, status, priceId: 'price_month', periodEnd } });
+      return call('stripeWebhook', null, {}, { raw, headers: { 'stripe-signature': sign(raw) } });
+    };
+    clock.now += 30 * 86400 + GRACE_SECONDS - 60;
+    expect((await call('validate', { key, deviceId: device(1) }, app)).status).toBe(200);
+    clock.now += 120;
+    expect((await (await call('validate', { key, deviceId: device(1) }, app)).json()).error).toBe('subscription_inactive');
+    await change('active', clock.now + 30 * 86400, 'evt_renew');
+    expect((await call('validate', { key, deviceId: device(1) }, app)).status).toBe(200);
+    await change('canceled', clock.now, 'evt_cancel');
+    expect((await call('validate', { key, deviceId: device(1) }, app)).status).toBe(403);
+  });
+});
+
+describe('free trial', () => {
+  it('is one week per account and per computer, and never restarts', async () => {
+    const app = await appUser('quin@example.com');
+    const first = await (await call('trial', { deviceId: device(7) }, app)).json();
+    expect(first).toMatchObject({ plan: 'trial', expiresAt: clock.now + TRIAL_SECONDS });
+    expect(verifyToken(first.token, keys.publicKey)?.dev).toBe(device(7));
+    clock.now += 3 * 86400;
+    // A new account on the same computer, or the same account on another, gets the same week.
+    const other = await appUser('quin2@example.com');
+    expect((await (await call('trial', { deviceId: device(7) }, other)).json()).expiresAt).toBe(first.expiresAt);
+    expect((await (await call('trial', { deviceId: device(8) }, app)).json()).expiresAt).toBe(first.expiresAt);
+    clock.now += 5 * 86400;
+    expect((await (await call('trial', { deviceId: device(7) }, app)).json()).error).toBe('trial_ended');
+  });
+
+  it('needs a verified account and a well-formed device ID, and is rate limited', async () => {
+    expect((await call('trial', { deviceId: device(1) })).status).toBe(401);
+    expect((await call('trial', { deviceId: device(1) }, await appUser('ray@example.com', 'Ray', false))).status).toBe(403);
+    const app = await appUser('sam@example.com');
+    for (const deviceId of ['', 'abc', 'ab'.repeat(32).toUpperCase(), `${device(1)}0`, { $ne: null }]) {
+      expect((await call('trial', { deviceId }, app)).status).toBe(400);
+    }
+    const statuses = [];
+    for (let n = 0; n < 12; n++) statuses.push((await call('trial', { deviceId: device(100 + n) }, { ...app, ip: '198.51.100.7' })).status);
+    expect(statuses.slice(-2)).toEqual([429, 429]);
+  });
+});
+
+describe('when not set up', () => {
+  it('fails closed', async () => {
+    const res = await handlers.activate(null, new Request(`${SITE}/api/activate`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }));
+    expect(res.status).toBe(503);
+    ctx.payments = null;
+    const owner = await webUser('tia@example.com');
+    expect((await call('checkout', { plan: 'monthly' }, owner)).status).toBe(503);
+    expect(await createContext({}, async () => [])).toBeNull();
+  });
+});

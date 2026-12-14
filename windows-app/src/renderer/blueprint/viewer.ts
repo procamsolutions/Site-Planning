@@ -1,0 +1,129 @@
+// Draws a built scene into a canvas: the orbit view (with the Mac's soft glow) and the
+// camera-feed preview. Renders only when asked, not continuously.
+import {
+  HalfFloatType, OrthographicCamera, PerspectiveCamera, Raycaster, Sprite, Vector2, WebGLRenderTarget, WebGLRenderer,
+  type Camera, type Object3D, type Scene,
+} from 'three'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { cameraBasis, lensPosition, orbitEye, ORBIT_FOV, type OrbitCamera } from '../../shared/geometry/blueprint'
+import { cameraFOV } from '../../shared/geometry/optics'
+import type { CameraNode } from '../../shared/model/types'
+import { disposeScene, OVERLAY_LAYER, scaleLabels, TextureCache, WORLD_LAYER, buildScene, type BuiltScene, type Pick, type SceneInput } from './scene'
+
+export class BlueprintViewer {
+  /** The canvas to put on screen. */
+  readonly canvas: HTMLCanvasElement
+  readonly textures = new TextureCache()
+  private renderer: WebGLRenderer
+  private composer: EffectComposer
+  private renderPass: RenderPass
+  private bloom: UnrealBloomPass
+  private built: BuiltScene | null = null
+  private camera: Camera = new PerspectiveCamera()
+  private size = { width: 0, height: 0 }
+  private frame = 0
+
+  /** Throws if the computer can't create a 3D (WebGL) context. */
+  constructor() {
+    this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'default' })
+    this.canvas = this.renderer.domElement
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.composer = new EffectComposer(this.renderer, new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 }))
+    this.renderPass = new RenderPass(undefined as unknown as Scene, this.camera)
+    this.bloom = new UnrealBloomPass(new Vector2(1, 1), 0.32, 0.35, 0.72)
+    this.composer.addPass(this.renderPass)
+    this.composer.addPass(this.bloom)
+    this.composer.addPass(new OutputPass())
+  }
+
+  build(input: SceneInput): void {
+    if (this.built) disposeScene(this.built.scene)
+    this.built = buildScene(input, this.textures)
+    this.draw()
+  }
+
+  get bounds() { return this.built?.bounds ?? null }
+
+  resize(width: number, height: number): void {
+    if (!(width > 0 && height > 0)) return
+    this.size = { width, height }
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer.setSize(width, height)
+    this.composer.setPixelRatio(this.renderer.getPixelRatio())
+    this.composer.setSize(width, height)
+    this.draw()
+  }
+
+  /** Looks at the scene from the orbit camera. */
+  setOrbit(orbit: OrbitCamera, isometric: boolean): void {
+    const aspect = this.size.height > 0 ? this.size.width / this.size.height : 1
+    if (isometric) {
+      // The same framing as perspective at the target, so switching doesn't jump.
+      const half = orbit.distance * Math.tan((ORBIT_FOV / 2) * (Math.PI / 180))
+      this.camera = new OrthographicCamera(-half * aspect, half * aspect, half, -half, 0.1, 3000)
+    } else this.camera = new PerspectiveCamera(ORBIT_FOV, aspect, 0.1, 3000)
+    this.camera.position.set(...orbitEye(orbit))
+    this.camera.lookAt(...orbit.target)
+    this.camera.layers.enable(OVERLAY_LAYER)
+    if (this.built) scaleLabels(this.built.labels, orbit.distance)
+    this.draw()
+  }
+
+  /** Looks through a camera's lens with its yaw, tilt and field of view. */
+  setFeed(camera: CameraNode, floorElevation: number): void {
+    const fov = cameraFOV(camera)
+    const aspect = this.size.height > 0 ? this.size.width / this.size.height : 1
+    // Near plane past the camera's own housing.
+    const view = new PerspectiveCamera(fov.verticalDegrees, aspect, 0.25, 2000)
+    const lens = lensPosition(camera)
+    const { forward } = cameraBasis(camera.panDegrees, camera.tiltDegrees)
+    view.position.set(lens[0], lens[1] + floorElevation, lens[2])
+    view.lookAt(lens[0] + forward[0], lens[1] + floorElevation + forward[1], lens[2] + forward[2])
+    view.layers.set(WORLD_LAYER)
+    this.camera = view
+    this.draw()
+  }
+
+  /** The plan item under a point of the canvas (CSS pixels). */
+  pick(x: number, y: number): Pick | null {
+    if (!this.built || !this.size.width) return null
+    const raycaster = new Raycaster()
+    raycaster.params.Line.threshold = 0.02
+    raycaster.layers.enableAll()
+    raycaster.setFromCamera(new Vector2((x / this.size.width) * 2 - 1, 1 - (y / this.size.height) * 2), this.camera)
+    this.built.scene.updateMatrixWorld()
+    for (const hit of raycaster.intersectObjects(this.built.scene.children, true)) {
+      if (hit.object instanceof Sprite && !hit.object.visible) continue
+      for (let node: Object3D | null = hit.object; node; node = node.parent) {
+        if (node.userData.pick) return node.userData.pick as Pick
+      }
+    }
+    return null
+  }
+
+  private draw(): void {
+    if (this.frame) return
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0
+      if (!this.built || !this.size.width) return
+      this.renderPass.scene = this.built.scene
+      this.renderPass.camera = this.camera
+      this.composer.render()
+      this.canvas.dataset.drawn = String(Number(this.canvas.dataset.drawn ?? 0) + 1)
+    })
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.frame)
+    if (this.built) disposeScene(this.built.scene)
+    this.textures.dispose()
+    this.bloom.dispose()
+    this.composer.dispose()
+    this.renderer.dispose()
+    // Chromium allows only a handful of live 3D contexts, so give this one back now.
+    this.renderer.forceContextLoss()
+  }
+}

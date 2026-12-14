@@ -11,12 +11,31 @@ extension UTType {
 nonisolated final class ProjectSnapshotBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: ProjectModel
+    private var history: [ProjectActivity]
 
-    init(_ project: ProjectModel) { value = project }
+    init(_ project: ProjectModel) {
+        value = project
+        history = project.activity
+    }
 
     var project: ProjectModel {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
+    }
+
+    /// The project's history, kept apart from the model so undo never rewinds it.
+    var activity: [ProjectActivity] {
+        get { lock.withLock { history } }
+        set { lock.withLock { history = newValue } }
+    }
+
+    /// What's saved: the model with its history.
+    var saved: ProjectModel {
+        lock.withLock {
+            var project = value
+            project.activity = history
+            return project
+        }
     }
 }
 
@@ -61,7 +80,7 @@ nonisolated final class CamPlanDocument: ReferenceFileDocument, @unchecked Senda
 
     /// Captures the current model from the thread-safe mirror; safe on any thread.
     func snapshot(contentType: UTType) throws -> ProjectModel {
-        snapshotBox.project
+        snapshotBox.saved
     }
 
     /// Called on a background thread to serialize the snapshot.
@@ -121,6 +140,8 @@ extension ProjectStore {
         project = newProject
         isRestoringUndoState = false
         if imageChanged { reloadFloorPlanImage() }
+        if project.floor(id: currentFloorID) == nil { currentFloorID = project.defaultFloorID }
+        floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         // Drop selections or drafts that refer to items that no longer exist.
         if let selection, !project.contains(selection) { self.selection = nil }
         cancelInProgressDrawing()
@@ -132,8 +153,11 @@ extension ProjectModel {
         switch selection {
         case .camera(let id): cameras.contains { $0.id == id }
         case .recorder(let id): recorders.contains { $0.id == id }
+        case .device(let id): devices.contains { $0.id == id }
         case .cable(let id): cableRuns.contains { $0.id == id }
         case .wall(let id): walls.contains { $0.id == id }
+        case .photo(let id): photos.contains { $0.id == id }
+        case .door(let id): doors.contains { $0.id == id }
         }
     }
 }

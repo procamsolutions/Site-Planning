@@ -1,0 +1,64 @@
+// The only channel between the sandboxed window and the privileged process.
+// No call takes a file path: paths come from native dialogs or the operating system.
+/** `unsaved` marks a project brought back from a recovery copy. */
+export interface DocumentContent { text: string; name: string; unsaved?: boolean }
+export type SaveResult = { status: 'saved'; name: string } | { status: 'cancelled' } | { status: 'error'; message: string }
+export type PickResult = { name: string; data: string } | { error: string } | null
+export type PhotoPick = { files: { name: string; data: string }[]; skipped: number }
+/** Satellite imagery access. The key itself never comes back to the window. */
+export interface MapStatus { hasKey: boolean; remembered: boolean }
+export type PlaceResult = { places: { label: string; latitude: number; longitude: number }[] } | { error: string }
+/** What happened to an automatic save: written to the project, or only to the recovery copy. */
+export type AutosaveResult = { status: 'saved' | 'recovery' } | { status: 'conflict' | 'error'; message: string }
+export type MenuAction =
+  | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
+  | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
+
+export interface LicenseAccount { name: string; email: string; employeeID: string; verified: boolean }
+/** The app's license state; tokens and keys stay in the main process. */
+export type LicenseState =
+  | { phase: 'signedOut' }
+  | { phase: 'verifying'; account: LicenseAccount }
+  | { phase: 'needsLicense'; account: LicenseAccount; reason?: string }
+  | { phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean }
+export type LicenseResult = { ok: true } | { ok: false; message: string }
+
+export interface DesktopAPI {
+  license: {
+    state(): Promise<LicenseState>
+    signUp(name: string, email: string, password: string): Promise<LicenseResult>
+    signIn(email: string, password: string): Promise<LicenseResult>
+    verify(code: string): Promise<LicenseResult>
+    resend(): Promise<LicenseResult>
+    signOut(): Promise<LicenseResult>
+    startTrial(): Promise<LicenseResult>
+    activate(key: string): Promise<LicenseResult>
+    deactivate(): Promise<LicenseResult>
+    /** Name and employee ID of the signed-in person, for project history. */
+    editor(): Promise<{ name: string; employeeID: string } | null>
+    open(page: 'account' | 'purchase'): void
+    onChange(listener: (state: LicenseState) => void): () => void
+  }
+  initialDocument(): Promise<DocumentContent | null>
+  setDirty(dirty: boolean): void
+  save(text: string, saveAs: boolean, suggestedName: string): Promise<SaveResult>
+  autosave(text: string): Promise<AutosaveResult>
+  /** US street addresses only. */
+  searchAddress(query: string): Promise<PlaceResult>
+  pickFloorPlan(): Promise<PickResult>
+  pickPhotos(): Promise<PhotoPick>
+  exportCSV(csv: string, title: string): Promise<SaveResult>
+  exportPDF(html: string, title: string): Promise<SaveResult>
+  exportPortMapCSV(csv: string, recorderName: string): Promise<SaveResult>
+  /** `data` is the CSV embedded in the PDF so either app can import it again. */
+  exportPortMapPDF(html: string, recorderName: string, data: string): Promise<SaveResult>
+  pickPortMap(): Promise<PickResult>
+  showLastExport(): void
+  mapStatus(): Promise<MapStatus>
+  /** An empty string forgets the key. */
+  setMapKey(key: string): Promise<MapStatus>
+  /** Used for "Copy Password"; the window itself has no clipboard permission. */
+  copyText(text: string): void
+  onMenu(listener: (action: MenuAction) => void): () => void
+  onLoad(listener: (document: DocumentContent) => void): () => void
+}

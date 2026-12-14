@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct SiteReportOptions: Equatable {
     var title: String
@@ -11,7 +10,7 @@ struct SiteReportOptions: Equatable {
 }
 
 /// Multi-page PDF site report: layout drawing, recorder schedule, camera & network schedule,
-/// and cable bill of materials. Pages are SwiftUI views rendered into a vector PDF context.
+/// office device schedule, and cable bill of materials. Pages are SwiftUI views rendered into a vector PDF context.
 enum SiteReport {
     /// US Letter, landscape.
     static let pageSize = CGSize(width: 792, height: 612)
@@ -23,6 +22,7 @@ enum SiteReport {
         case layout
         case recorders(ArraySlice<InstallationSchedule.RecorderRow>)
         case cameras(ArraySlice<InstallationSchedule.CameraRow>)
+        case devices(ArraySlice<InstallationSchedule.DeviceRow>)
         case cables(ArraySlice<InstallationSchedule.CableRow>, includeTotals: Bool)
 
         var sectionTitle: String {
@@ -30,6 +30,7 @@ enum SiteReport {
             case .layout: "Site Layout"
             case .recorders: "Recorder Schedule"
             case .cameras: "Camera & Network Schedule"
+            case .devices: "Office Device Schedule"
             case .cables: "Cable Bill of Materials"
             }
         }
@@ -39,6 +40,10 @@ enum SiteReport {
         var pages: [Page] = [.layout]
         pages += chunks(schedule.recorders).map { .recorders($0) }
         pages += chunks(schedule.cameras).map { .cameras($0) }
+        // Only projects with office devices get this section.
+        if !schedule.devices.isEmpty {
+            pages += chunks(schedule.devices).map { .devices($0) }
+        }
 
         let cableChunks = chunks(schedule.cables)
         for (index, chunk) in cableChunks.enumerated() {
@@ -154,7 +159,7 @@ private struct ReportPageView: View {
                     [row.name, row.type.rawValue, dash(row.model), dash(row.ipAddress), dash(row.serialNumber),
                      "\(row.storageTB.formatted()) TB", "\(row.channelsUsed)/\(row.channelsTotal)",
                      row.isOverCapacity ? "OVER by \(row.channelsUsed - row.channelsTotal)" : "\(row.channelsAvailable)",
-                     LengthFormatting.metersAndFeet(row.cableMeters)]
+                     LengthFormatting.length(row.cableMeters)]
                 },
                 emphasizedRows: Set(rows.enumerated().filter { $0.element.isOverCapacity }.map(\.offset)),
                 emptyMessage: "No recorders placed."
@@ -171,9 +176,9 @@ private struct ReportPageView: View {
                     rows: rows.map { row in
                         [dash(row.recorderName ?? ""), row.channel.map(String.init) ?? "—", row.name, dash(row.coverageArea),
                          dash(row.ipAddress), dash(row.serialNumber), "\(row.lensDescription) · \(row.resolution)",
-                         "\(row.mountHeightMeters.formatted(.number.precision(.fractionLength(1)))) m",
+                         LengthFormatting.length(row.mountHeightMeters),
                          "\(row.horizontalFOVDegrees.formatted(.number.precision(.fractionLength(0))))°",
-                         LengthFormatting.metersAndFeet(row.maxIdentificationMeters)]
+                         LengthFormatting.length(row.maxIdentificationMeters)]
                     },
                     emptyMessage: "No cameras placed."
                 )
@@ -181,6 +186,23 @@ private struct ReportPageView: View {
                     .font(.system(size: 7))
                     .foregroundStyle(Color.gray)
             }
+
+        case .devices(let rows):
+            ReportTable(
+                columns: [
+                    // Fits the 720 pt content width, like the camera table (each column adds 6 pt padding).
+                    .init("Type", 84), .init("Device", 84), .init("Location", 84), .init("IP Address", 70),
+                    .init("MAC Address", 84), .init("Serial Number", 70), .init("Jack", 36),
+                    .init("Wired To", 64), .init("Cable", 50, .trailing),
+                ],
+                rows: rows.map { row in
+                    [row.type, row.name, dash([row.location, row.floor].filter { !$0.isEmpty }.joined(separator: " · ")),
+                     dash(row.ipAddress), dash(row.macAddress), dash(row.serialNumber), dash(row.jack),
+                     dash(row.recorderName ?? ""),
+                     row.cableMeters.map { LengthFormatting.length($0, fractionDigits: 0) } ?? "—"]
+                },
+                emptyMessage: "No office devices placed."
+            )
 
         case .cables(let rows, let includeTotals):
             VStack(alignment: .leading, spacing: 14) {
@@ -193,7 +215,7 @@ private struct ReportPageView: View {
                         ],
                         rows: rows.map { row in
                             [String(row.number), row.from, row.to, row.type.rawValue,
-                             "\(row.routedMeters.formatted(.number.precision(.fractionLength(1)))) m",
+                             LengthFormatting.length(row.routedMeters),
                              "\(row.slackPercent.formatted())%",
                              row.totalMeters.formatted(.number.precision(.fractionLength(1))),
                              (row.totalMeters * CableRun.metersToFeet).formatted(.number.precision(.fractionLength(0)))]
@@ -253,6 +275,9 @@ private struct LayoutPageContent: View {
                 Spacer()
                 summary("Cameras", "\(schedule.cameras.count)")
                 summary("Recorders", "\(schedule.recorders.count)")
+                if !schedule.devices.isEmpty {
+                    summary("Devices", "\(schedule.devices.count)")
+                }
                 summary("Cable", "\((schedule.totalCableMeters * CableRun.metersToFeet).formatted(.number.precision(.fractionLength(0)))) ft")
                 summary("Basis", project.canvasMode == .map ? "Satellite" : "Floor plan")
             }
@@ -316,7 +341,7 @@ struct SiteLayoutDrawing: View {
             ZStack(alignment: .topLeading) {
                 Color(white: 0.97)
                 if let underlay {
-                    Image(nsImage: underlay.image)
+                    Image(platformImage: underlay.image)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: underlay.planRect.width * scale, height: underlay.planRect.height * scale)
@@ -344,7 +369,10 @@ private struct ScaleBar: View {
     let pointsPerMeter: CGFloat
 
     var body: some View {
-        let meters = Self.niceLength(near: 100 / pointsPerMeter)
+        // A round number in the display unit, e.g. 50 ft (15.2 m) or 20 m (66 ft).
+        let feet = LengthFormatting.system == .feet
+        let displayLength = Self.niceLength(near: LengthFormatting.toDisplay(100 / pointsPerMeter))
+        let meters = LengthFormatting.fromDisplay(displayLength)
         let width = CGFloat(meters) * pointsPerMeter
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 0) {
@@ -352,7 +380,9 @@ private struct ScaleBar: View {
                 Rectangle().fill(Color.white).frame(width: width / 2, height: 4)
             }
             .overlay(Rectangle().stroke(Color.black, lineWidth: 0.5))
-            Text("\(meters.formatted()) m (\((meters * CableRun.metersToFeet).formatted(.number.precision(.fractionLength(0)))) ft)")
+            Text(feet
+                 ? "\(displayLength.formatted()) ft (\(meters.formatted(.number.precision(.fractionLength(1)))) m)"
+                 : "\(meters.formatted()) m (\((meters * CableRun.metersToFeet).formatted(.number.precision(.fractionLength(0)))) ft)")
                 .font(.system(size: 7, weight: .semibold))
         }
         .padding(4)

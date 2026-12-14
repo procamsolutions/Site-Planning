@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Auvren launch guide: what to set up, how, and what it costs</title>
+<style>
+  @page { size: Letter; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Inter", "Segoe UI", Helvetica, Arial, sans-serif; color: #1d1d1f; font-size: 10.5pt; line-height: 1.45; }
+  .page { width: 8.5in; height: 11in; overflow: hidden; padding: 0.6in 0.7in 0.6in; page-break-after: always; position: relative; }
+  .page:last-child { page-break-after: auto; }
+  h1, h2, h3 { line-height: 1.15; margin: 0; }
+  h2 { font-size: 20pt; margin-bottom: 5pt; }
+  h3 { font-size: 12pt; margin: 10pt 0 3pt; }
+  p { margin: 0 0 8pt; }
+  .muted { color: #6e6e73; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 0.14em; font-size: 8.5pt; font-weight: 700; color: #ff6a2b; margin-bottom: 6pt; }
+  .footer { position: absolute; bottom: 0.35in; left: 0.75in; right: 0.75in; display: flex; justify-content: space-between; font-size: 8.5pt; color: #8e8e93; }
+
+  /* Cover */
+  .cover { background: radial-gradient(120% 70% at 0% 100%, rgba(255,106,43,.55), transparent 60%), radial-gradient(90% 60% at 100% 0%, rgba(255,181,71,.3), transparent 60%), #0d0e10; color: #fff; display: flex; flex-direction: column; justify-content: space-between; }
+  .cover h1 { font-size: 40pt; letter-spacing: -0.02em; margin: 10pt 0 14pt; }
+  .cover .lead { font-size: 15pt; color: rgba(255,255,255,.8); max-width: 5.6in; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .32em; font-size: 12pt; }
+  .cover-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; }
+  .cover-box div { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 12pt; padding: 12pt 14pt; }
+  .cover-box b { display: block; font-size: 22pt; }
+  .cover-box span { color: rgba(255,255,255,.7); font-size: 9.5pt; }
+
+  /* Tables and cards */
+  table { width: 100%; border-collapse: collapse; margin: 4pt 0 8pt; font-size: 9.8pt; }
+  th { text-align: left; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .08em; color: #6e6e73; border-bottom: 1.5px solid #d2d2d7; padding: 6pt 6pt; }
+  td { border-bottom: 1px solid #ececf0; padding: 5pt 6pt; vertical-align: top; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr.total td { font-weight: 700; border-top: 1.5px solid #1d1d1f; border-bottom: none; }
+  .pill { display: inline-block; font-size: 8pt; font-weight: 700; padding: 1pt 7pt; border-radius: 99pt; }
+  .must { background: #ffe3d6; color: #b83b00; }
+  .soon { background: #fff1d1; color: #8a5a00; }
+  .later { background: #e6f0ff; color: #0a4fb3; }
+  .done { background: #dff6e8; color: #127a3e; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin: 8pt 0; }
+  .card { border: 1px solid #e3e3e8; border-radius: 12pt; padding: 11pt 13pt; background: #fafafc; }
+  .card h4 { margin: 0 0 4pt; font-size: 11pt; }
+  .card p { margin: 0; font-size: 10pt; color: #3a3a3c; }
+  .callout { border-left: 4px solid #ff6a2b; background: #fff6f1; padding: 9pt 12pt; border-radius: 0 10pt 10pt 0; margin: 8pt 0 10pt; font-size: 10.5pt; }
+  .callout.blue { border-color: #0a84ff; background: #f0f6ff; }
+
+  /* Steps */
+  .step { border: 1px solid #e3e3e8; border-radius: 12pt; padding: 9pt 13pt 8pt; margin-bottom: 8pt; page-break-inside: avoid; }
+  .step-head { display: flex; align-items: center; gap: 10pt; margin-bottom: 4pt; }
+  .num-badge { flex: none; width: 26pt; height: 26pt; border-radius: 50%; background: #ff6a2b; color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 11pt; }
+  .step-head h3 { margin: 0; flex: 1; }
+  .step-cost { font-size: 9.5pt; font-weight: 700; color: #3a3a3c; white-space: nowrap; }
+  .step p.why { color: #3a3a3c; font-size: 10pt; margin-bottom: 4pt; }
+  ul.todo { list-style: none; padding: 0; margin: 0; }
+  ul.todo li { position: relative; padding-left: 18pt; margin: 2pt 0; font-size: 10pt; }
+  ul.todo li::before { content: ''; position: absolute; left: 0; top: 3pt; width: 10pt; height: 10pt; border: 1.5px solid #8e8e93; border-radius: 3pt; }
+  code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; background: #f2f2f5; padding: 0.5pt 4pt; border-radius: 4pt; }
+  .env { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 8.8pt; background: #0d0e10; color: #f4f2ee; border-radius: 10pt; padding: 10pt 12pt; line-height: 1.55; margin: 6pt 0; }
+  .env .c { color: #8a857d; }
+  .timeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin: 8pt 0 12pt; }
+  .timeline div { border-top: 4px solid #ff6a2b; padding-top: 6pt; font-size: 10pt; }
+  .timeline b { display: block; font-size: 10.5pt; }
+</style>
+</head>
+<body>
+
+<!-- 1. Cover -->
+<section class="page cover">
+  <div class="logo">
+    <svg width="30" height="30" viewBox="0 0 32 32"><path d="M16 4.5 L27 27 H20.8 L16 16.6 Z" fill="#FF6A2B"/><path d="M16 4.5 L5 27 H11.2 L16 16.6 Z" fill="#FFB547" fill-opacity=".92"/><path d="M8.6 21.1 H23.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
+    AUVREN
+  </div>
+  <div>
+    <div class="eyebrow" style="color:#ffb547">Launch guide · December 2026</div>
+    <h1>Everything to set up,<br />how to do it,<br />and what it costs.</h1>
+    <p class="lead">The app, website, accounts, license keys and purchase pages are built and tested. This guide is the list of services to switch on so real customers can download, try, buy and use Site Planning, in order, A to Z.</p>
+  </div>
+  <div class="cover-box">
+    <div><b>~$115</b><span>one-time, to launch (Apple developer, domain)</span></div>
+    <div><b>$50–75/mo</b><span>to run it at launch (hosting, signing, email, database)</span></div>
+    <div><b>4–6%</b><span>of each sale in Stripe fees (yearly ≈ 3.8%, monthly ≈ 5.6%)</span></div>
+  </div>
+</section>
+
+<!-- 2. At a glance -->
+<section class="page">
+  <div class="eyebrow">At a glance</div>
+  <h2>What it costs</h2>
+  <p class="muted">Prices checked on December 14, 2026 from each provider's pricing pages and recent reviews. They change: confirm on the provider's site when you sign up.</p>
+
+  <h3>Fixed costs</h3>
+  <table>
+    <tr><th>Service</th><th>What it's for</th><th class="num">One-time</th><th class="num">Monthly</th></tr>
+    <tr><td><b>Domain</b> (e.g. auvren.com)</td><td>Website address and email address</td><td class="num">$10–20/yr</td><td class="num">—</td></tr>
+    <tr><td><b>Vercel Pro</b></td><td>Hosts the website and the licensing server</td><td class="num">—</td><td class="num">$20 per member</td></tr>
+    <tr><td><b>Neon Postgres</b> (Launch)</td><td>Database: accounts, keys, devices</td><td class="num">—</td><td class="num">~$5–15 (usage-based, no minimum)</td></tr>
+    <tr><td><b>Resend</b></td><td>Sends verification and password-reset codes</td><td class="num">—</td><td class="num">Free to 3,000/mo, then $20</td></tr>
+    <tr><td><b>Apple Developer Program</b></td><td>Signs and notarizes the Mac app so it opens without warnings</td><td class="num">$99/yr</td><td class="num">—</td></tr>
+    <tr><td><b>Azure Artifact Signing</b> (Basic)</td><td>Signs the Windows installer so SmartScreen trusts it</td><td class="num">—</td><td class="num">$9.99</td></tr>
+    <tr><td><b>Business email</b> (optional)</td><td>support@ and founders' mailboxes (Google Workspace or Microsoft 365)</td><td class="num">—</td><td class="num">~$7 per person</td></tr>
+    <tr><td><b>Sign in with Google / Microsoft</b> (optional)</td><td>One-click sign-in</td><td class="num">Free</td><td class="num">Free (Microsoft: free to 50,000 users/mo)</td></tr>
+    <tr class="total"><td colspan="2">Typical total at launch (2 founders)</td><td class="num">~$115–120</td><td class="num">~$50–75</td></tr>
+  </table>
+
+  <h3>Per sale (Stripe)</h3>
+  <table>
+    <tr><th>Plan</th><th class="num">Price</th><th class="num">Card fee (2.9% + 30¢)</th><th class="num">Billing (0.7%)</th><th class="num">You keep</th></tr>
+    <tr><td>Monthly key</td><td class="num">$14.99</td><td class="num">$0.73</td><td class="num">$0.10</td><td class="num"><b>≈ $14.16</b></td></tr>
+    <tr><td>Yearly key</td><td class="num">$139.99</td><td class="num">$4.36</td><td class="num">$0.98</td><td class="num"><b>≈ $134.65</b></td></tr>
+  </table>
+  <p class="muted" style="font-size:9.5pt">International cards add about 1.5%, currency conversion 1%. Stripe Tax (automatic sales tax / VAT) is optional, about 0.5% per sale.</p>
+
+  <div class="callout"><b>Break-even:</b> about 4–6 monthly subscribers (or 5–7 yearly ones) cover the monthly running costs. Nothing here charges per license key or per download.</div>
+
+  <div class="footer"><span>Auvren launch guide</span><span>2</span></div>
+</section>
+
+<!-- Plan -->
+<section class="page">
+  <div class="eyebrow">The plan</div>
+  <h2>Four weeks to launch</h2>
+  <p class="muted">Most steps take minutes once the accounts exist. Waiting is the slow part: Apple's D-U-N-S check, Microsoft's identity check and Google's consent-screen review each take a few days, so start those on day one.</p>
+  
+  <div class="timeline">
+    <div><b>Week 1 · Foundations</b>Domain, email, Vercel, Neon, secrets, Resend. The website and accounts go live.</div>
+    <div><b>Week 2 · Payments</b>Stripe account, products, webhook, billing portal. Test purchases in Stripe's test mode.</div>
+    <div><b>Week 3 · Apps</b>Production key into the apps, Apple and Windows signing, installers on the download page.</div>
+    <div><b>Week 4 · Launch</b>Legal pages, support inbox, end-to-end test on real computers, switch Stripe to live.</div>
+  </div>
+  <h3>Start these on day one (they take days to approve)</h3>
+  <ul class="todo">
+    <li>Apple Developer Program enrollment as an organization (needs a free D-U-N-S number).</li>
+    <li>Azure Artifact Signing identity validation for the Windows installer.</li>
+    <li>Stripe account activation (business and bank details).</li>
+    <li>Google OAuth consent-screen verification, if you want "Sign in with Google".</li>
+  </ul>
+  <h3>Who needs access to what</h3>
+  <table>
+    <tr><th>Account</th><th>Owner</th><th>Also invite</th></tr>
+    <tr><td>Domain registrar, Stripe, Apple Developer</td><td>The company (a founder)</td><td>The other founder</td></tr>
+    <tr><td>Vercel, Neon, Resend, Azure</td><td>The company</td><td>Whoever maintains the code</td></tr>
+    <tr><td>Password manager (holds the signing key)</td><td>Both founders</td><td>Nobody else</td></tr>
+  </table>
+  <div class="footer"><span>Auvren launch guide</span><span>3</span></div>
+</section>
+
+<!-- 3. Already done -->
+<section class="page">
+  <div class="eyebrow">Where things stand</div>
+  <h2>Already built and tested</h2>
+  <div class="cards">
+    <div class="card"><h4><span class="pill done">Done</span> Accounts</h4><p>Sign-up and sign-in on the website and in both apps, email verification codes, password reset. Every account gets an employee ID (like E-7K3QX9).</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> 7-day free trial</h4><p>Issued by the server once per person and per computer. Deleting the app, files or changing the clock doesn't restart it.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> License keys</h4><p>AUV-M-… (monthly) and AUV-Y-… (yearly). 125 random bits, made only after Stripe confirms payment. Stored only as a hash and an encrypted copy.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> Tamper-proof unlock</h4><p>Apps unlock only with a token signed by the server's private key (Ed25519). Tokens are tied to one computer and expire within 2 weeks, so refunds and cancellations take effect.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> Teams</h4><p>Owners give a key to an employee by changing its email on the account page. A key only works for the person whose verified email it's assigned to, on up to 2 computers.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> Project history</h4><p>Each project records who created it and who changed what, with name and employee ID, in both apps.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> Website</h4><p>Download section (macOS and Windows), purchase page, purchase-success page with the key, account page to manage keys, devices and billing.</p></div>
+    <div class="card"><h4><span class="pill done">Done</span> Security tests</h4><p>Automated tests try GET requests, forged Stripe webhooks, unpaid or someone else's checkouts, guessed and edited keys, forged tokens, device-limit races and trial resets. All are refused.</p></div>
+  </div>
+  <div class="callout blue"><b>Honest limit:</b> no desktop app can be made impossible to crack. Someone who edits the app's program file could skip the check on their own computer. What can't be done is getting a working key or token for free: those come only from the server, after a real payment.</div>
+  <div class="footer"><span>Auvren launch guide</span><span>4</span></div>
+</section>
+
+<!-- 4. Steps 1-5 -->
+<section class="page">
+  <div class="eyebrow">Step by step · foundations</div>
+  <h2>Week 1: the website and accounts go live</h2>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">1</div><h3>Domain and email address</h3><span class="pill must">Must</span><span class="step-cost">$10–20/yr</span></div>
+    <p class="why">Customers and the apps reach you at one address. The apps are already set to <code>https://auvren.com</code>; if you choose another domain, it's one line in each app.</p>
+    <ul class="todo">
+      <li>Buy the domain (Cloudflare, Namecheap or Google/Squarespace Domains).</li>
+      <li>Create <code>support@</code> (Google Workspace or Microsoft 365, ~$7/person/month, or free forwarding).</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">2</div><h3>Hosting: Vercel</h3><span class="pill must">Must</span><span class="step-cost">$20/mo per member</span></div>
+    <p class="why">Runs the website and its <code>/api</code> licensing server together. The code is already laid out the way Vercel expects.</p>
+    <ul class="todo">
+      <li>Create a Vercel account (Pro plan for a business) and import the <code>procamsolutions/Site-Planning</code> repository.</li>
+      <li>Set <b>Root Directory</b> to <code>website</code>. Build command <code>npm run build</code>, output <code>dist</code>.</li>
+      <li>Add your domain in Vercel → Domains and follow its DNS instructions.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">3</div><h3>Database: Neon Postgres</h3><span class="pill must">Must</span><span class="step-cost">~$5–15/mo</span></div>
+    <p class="why">Stores accounts, keys (hashed), devices and trials. The tables create themselves on first use.</p>
+    <ul class="todo">
+      <li>Create a Neon project (or add Neon from Vercel's Marketplace, which fills in the variable for you).</li>
+      <li>Copy the connection string into Vercel as <code>DATABASE_URL</code>.</li>
+      <li>Turn on Neon's point-in-time restore (backups).</li>
+    </ul>
+  </div>
+
+  <div class="footer"><span>Auvren launch guide</span><span>5</span></div>
+</section>
+
+<section class="page">
+  <div class="eyebrow">Step by step · foundations</div>
+  <h2>Week 1, continued: secrets and email</h2>
+  <div class="step">
+    <div class="step-head"><div class="num-badge">4</div><h3>Server secrets</h3><span class="pill must">Must</span><span class="step-cost">Free</span></div>
+    <p class="why">The private signing key is what makes keys and tokens impossible to forge. It must exist only in Vercel's settings, never in the code or in chat.</p>
+    <ul class="todo">
+      <li>On your computer, in <code>website/</code>: run <code>npm run keys:generate -- --print</code>.</li>
+      <li>Paste the three values it prints into Vercel → Settings → Environment Variables (Production), plus <code>SITE_URL</code>:</li>
+    </ul>
+    <div class="env">LICENSE_SIGNING_KEY=…     <span class="c"># private: server only</span><br />LICENSE_ENCRYPTION_KEY=…  <span class="c"># encrypts stored keys</span><br />IP_HASH_SALT=…            <span class="c"># rate limiting without storing IPs</span><br />SITE_URL=https://auvren.com</div>
+    <ul class="todo">
+      <li>Also save them in a password manager (1Password or Bitwarden). Losing the signing key means re-issuing every app.</li>
+      <li>Keep the <b>public key</b> it prints for step 9.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">5</div><h3>Email sending: Resend</h3><span class="pill must">Must</span><span class="step-cost">Free → $20/mo</span></div>
+    <p class="why">Sends the 6-digit verification and password-reset codes. Until it's set up, sign-up stays closed on the live site.</p>
+    <ul class="todo">
+      <li>Create a Resend account, add your domain, and add the DNS records it shows (SPF, DKIM).</li>
+      <li>Add <code>RESEND_API_KEY</code> and <code>MAIL_FROM</code> (e.g. <code>Auvren &lt;no-reply@auvren.com&gt;</code>) to Vercel.</li>
+    </ul>
+  </div>
+  <div class="footer"><span>Auvren launch guide</span><span>6</span></div>
+</section>
+
+<!-- 5. Stripe -->
+<section class="page">
+  <div class="eyebrow">Step by step · payments</div>
+  <h2>Week 2: Stripe</h2>
+  <p class="muted">The purchase page, checkout, key delivery and billing portal are built; they open as soon as these variables exist. Do everything first in Stripe's <b>test mode</b>, then repeat in live mode.</p>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">6</div><h3>Stripe account and products</h3><span class="pill must">Must</span><span class="step-cost">2.9% + 30¢ + 0.7% per sale</span></div>
+    <ul class="todo">
+      <li>Create the Stripe account; add business details and a bank account for payouts.</li>
+      <li>Products → <b>Site Planning</b> with two recurring prices: <b>$14.99 monthly</b> and <b>$139.99 yearly</b>.</li>
+      <li>Copy each price's ID (<code>price_…</code>) into Vercel as <code>STRIPE_PRICE_MONTHLY</code> and <code>STRIPE_PRICE_YEARLY</code>. The plan a key gets comes from these, never from the browser.</li>
+      <li>Developers → API keys: copy the <b>secret key</b> into <code>STRIPE_SECRET_KEY</code>.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">7</div><h3>Webhook: how keys are delivered automatically</h3><span class="pill must">Must</span><span class="step-cost">Free</span></div>
+    <p class="why">When a payment succeeds, renews, fails or is cancelled, Stripe tells the server. The server checks Stripe's signature on every message, so a fake "payment succeeded" is refused.</p>
+    <ul class="todo">
+      <li>Developers → Webhooks → Add endpoint: <code>https://auvren.com/api/stripe-webhook</code></li>
+      <li>Events: <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>customer.subscription.created / updated / deleted / paused / resumed</code>, <code>invoice.paid</code>, <code>invoice.payment_failed</code>.</li>
+      <li>Copy the signing secret (<code>whsec_…</code>) into <code>STRIPE_WEBHOOK_SECRET</code>, then redeploy.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">8</div><h3>Billing portal, receipts and tax</h3><span class="pill must">Must</span><span class="step-cost">Tax optional: ~0.5%</span></div>
+    <ul class="todo">
+      <li>Settings → Billing → Customer portal: turn on cancel, update card, invoices. (The account page's <b>Billing</b> button opens it.)</li>
+      <li>Settings → Emails: turn on receipts and failed-payment emails.</li>
+      <li>Decide on sales tax / VAT: Stripe Tax handles it automatically for ~0.5% per sale. Ask your accountant where you must register.</li>
+      <li>Test: buy both plans with card <code>4242 4242 4242 4242</code>, see the key appear, activate it in each app, cancel in the portal.</li>
+    </ul>
+  </div>
+
+  <div class="callout"><b>What a buyer sees:</b> Buy on the website → sign in or create an account → Stripe checkout → back to the success page, which shows the key and the three steps to activate. The key is also always on their account page.</div>
+  <div class="footer"><span>Auvren launch guide</span><span>7</span></div>
+</section>
+
+<!-- 6. Apps -->
+<section class="page">
+  <div class="eyebrow">Step by step · the apps</div>
+  <h2>Week 3: ship the Mac and Windows apps</h2>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">9</div><h3>Put the production public key in both apps</h3><span class="pill must">Must</span><span class="step-cost">Free</span></div>
+    <p class="why">Release builds trust only this key; until it's set, they refuse to unlock (they fail closed). The public key is safe to share.</p>
+    <ul class="todo">
+      <li>Mac: <code>Site Planning/Licensing/LicenseConfig.swift</code> → <code>publicKeyBase64</code> (release section).</li>
+      <li>Windows: <code>windows-app/src/main/license.ts</code> → <code>PRODUCTION_PUBLIC_KEY</code>.</li>
+      <li>If your domain isn't auvren.com, change the server address in the same two files.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">10</div><h3>Mac: sign and notarize</h3><span class="pill must">Must</span><span class="step-cost">$99/yr</span></div>
+    <p class="why">Without it, macOS blocks the downloaded app with "can't be opened".</p>
+    <ul class="todo">
+      <li>Join the Apple Developer Program as an organization (needs a D-U-N-S number, free, a few days).</li>
+      <li>In Xcode: Product → Archive → Distribute App → <b>Developer ID</b> → upload for notarization → export.</li>
+      <li>Package as a .dmg (e.g. with <code>create-dmg</code>) and notarize/staple it too.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">11</div><h3>Windows: sign the installer</h3><span class="pill must">Must</span><span class="step-cost">$9.99/mo</span></div>
+    <p class="why">Unsigned installers trigger "Windows protected your PC" warnings that scare buyers away.</p>
+    <ul class="todo">
+      <li>Create an Azure account → <b>Artifact Signing</b> (formerly Trusted Signing), Basic plan; complete identity validation.</li>
+      <li>Add the signing step to <code>npm run dist:win</code> (electron-builder supports it), build the installer.</li>
+      <li>Test the install on a real Windows 10 and 11 PC: install, launch, sign in, save and reopen, PDF export, double-click a .camplan file.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">12</div><h3>Publish the downloads</h3><span class="pill must">Must</span><span class="step-cost">Free</span></div>
+    <ul class="todo">
+      <li>Upload the .dmg and .exe to GitHub Releases (a public releases repo) or Vercel Blob / Cloudflare R2.</li>
+      <li>Paste the links into <code>website/src/config.ts</code> (<code>MAC_INSTALLER</code>, <code>WINDOWS_INSTALLER</code>); the buttons switch from "Coming soon" to Download.</li>
+    </ul>
+  </div>
+  <div class="footer"><span>Auvren launch guide</span><span>8</span></div>
+</section>
+
+<!-- 7. Launch -->
+<section class="page">
+  <div class="eyebrow">Step by step · launch</div>
+  <h2>Week 4: legal, support and go-live</h2>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">13</div><h3>Legal pages</h3><span class="pill must">Must</span><span class="step-cost">$0–500 one-time</span></div>
+    <p class="why">Stripe and app users expect them, and they protect you. A lawyer review is worth it; templates (Termly, iubenda) are a cheaper start.</p>
+    <ul class="todo">
+      <li><b>Terms of Service</b> and <b>License Agreement</b> (one person per key, 2 computers, subscription and cancellation terms).</li>
+      <li><b>Privacy Policy</b>: you store name, email, a hashed computer ID, and Stripe handles cards. Projects stay on customers' computers.</li>
+      <li><b>Refund policy.</b> Link all three in the site footer and on the purchase page.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">14</div><h3>Support</h3><span class="pill must">Must</span><span class="step-cost">Free–$20/mo</span></div>
+    <p class="why">The apps tell people to "contact support" when a key belongs to another email, so there must be somewhere to go.</p>
+    <ul class="todo">
+      <li>Put <code>support@</code> in <code>website/src/config.ts</code> (<code>contact.email</code>).</li>
+      <li>Start with a shared inbox; move to Help Scout or Zendesk when volume grows.</li>
+    </ul>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><div class="num-badge">15</div><h3>Go-live checklist</h3><span class="pill must">Must</span><span class="step-cost">—</span></div>
+    <ul class="todo">
+      <li>All variables set in Vercel <b>Production</b>; redeploy; open <code>/account.html</code> and create a real account.</li>
+      <li>Switch Stripe to live keys and prices; make one real purchase and refund it.</li>
+      <li>On a clean Mac and a clean Windows PC: download, start the trial, activate a key, give a key to a second account, check project history shows both names.</li>
+      <li>Confirm the old <code>Site-Planning-App-Website</code> repository is archived.</li>
+    </ul>
+  </div>
+
+  <div class="callout blue"><b>Change the prices any time:</b> make new prices in Stripe, update the two <code>STRIPE_PRICE_…</code> variables and <code>website/src/config.ts</code>. Existing subscribers keep their price.</div>
+  <div class="footer"><span>Auvren launch guide</span><span>9</span></div>
+</section>
+
+<!-- 8. Google / Microsoft sign-in -->
+<section class="page">
+  <div class="eyebrow">Optional · one-click sign-in</div>
+  <h2>Sign in with Google and Microsoft (Outlook)</h2>
+  <p>Both are <b>free</b>. Google charges nothing for "Sign in with Google". Microsoft's sign-in for personal Outlook/Hotmail and work accounts is free through an app registration; Microsoft Entra External ID is also free up to 50,000 monthly users.</p>
+
+  <h3>How it would work</h3>
+  <div class="cards">
+    <div class="card"><h4>On the website</h4><p>"Continue with Google" sends the person to Google, which sends them back to <code>/api/auth/oauth/google/callback</code> with a one-time code. The server exchanges it (with a secret only it holds), reads the verified email, and signs them in or creates their account.</p></div>
+    <div class="card"><h4>In the apps</h4><p>The app opens the system browser to the same page. After sign-in, the website hands the app a short-lived one-time code through a <code>auvren://</code> link; the app trades it for its session. The password never touches the app.</p></div>
+    <div class="card"><h4>Emails stay the rule</h4><p>Google and Microsoft vouch that the email is verified, so no code email is needed. Keys still work only for the email they're assigned to, so teams work the same way.</p></div>
+    <div class="card"><h4>Security</h4><p>Uses the standard OAuth 2.0 / OpenID Connect flow with PKCE and a state check, so a sign-in can't be replayed or started by another site.</p></div>
+  </div>
+
+  <h3>To set it up</h3>
+  <ul class="todo">
+    <li><b>Google:</b> Google Cloud Console → APIs &amp; Services → OAuth consent screen (app name, logo, privacy link) → Credentials → OAuth client (Web). Redirect URI: <code>https://auvren.com/api/auth/oauth/google/callback</code>. Free; verification of the consent screen takes a few days.</li>
+    <li><b>Microsoft:</b> portal.azure.com → Microsoft Entra ID → App registrations → New; "Accounts in any organizational directory and personal Microsoft accounts". Redirect URI: <code>…/api/auth/oauth/microsoft/callback</code>. Free.</li>
+    <li>Add the client IDs and secrets to Vercel; then the buttons and endpoints get built (about 1–2 days of work, not done yet).</li>
+    <li><b>Apple:</b> if the app is ever sold through Apple's App Store with Google sign-in, Apple also requires a privacy-focused option such as Sign in with Apple. Selling directly from the website, it isn't required.</li>
+  </ul>
+  <div class="footer"><span>Auvren launch guide</span><span>10</span></div>
+</section>
+
+<!-- 9. Growth -->
+<section class="page">
+  <div class="eyebrow">After launch · to grow</div>
+  <h2>What the business will need next</h2>
+  <table>
+    <tr><th>When</th><th>What</th><th>Why</th><th class="num">Cost</th></tr>
+    <tr><td><span class="pill soon">Soon</span></td><td><b>Automatic app updates</b> (Sparkle on Mac, electron-updater on Windows)</td><td>Fixes reach everyone without re-downloading</td><td class="num">Free</td></tr>
+    <tr><td><span class="pill soon">Soon</span></td><td><b>Error reporting</b> (Sentry)</td><td>See crashes and server errors before customers email</td><td class="num">Free → $26/mo</td></tr>
+    <tr><td><span class="pill soon">Soon</span></td><td><b>Key-delivery email</b> after purchase</td><td>The key arrives by email as well as on screen (uses Resend from step 5)</td><td class="num">Included</td></tr>
+    <tr><td><span class="pill soon">Soon</span></td><td><b>Uptime monitor</b> (Better Stack, UptimeRobot)</td><td>Alert if sign-in or checkout goes down</td><td class="num">Free</td></tr>
+    <tr><td><span class="pill soon">Soon</span></td><td><b>Website analytics</b> (Vercel Analytics or Plausible)</td><td>Which pages lead to trials and purchases</td><td class="num">Free → $9/mo</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>Team plans</b>: buy 5 or 20 seats in one checkout</td><td>Companies want one invoice; Stripe quantity-based subscriptions</td><td class="num">Same fees</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>Admin page for you</b>: look up a customer, resend a key, reset devices</td><td>Faster support</td><td class="num">Build</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>Shared cloud projects</b> with history across the team</td><td>Today projects are files; history travels with the file</td><td class="num">Storage costs</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>iPad app on the App Store</b></td><td>Field use; App Store takes 15–30% of iPad sales</td><td class="num">Included in $99</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>Accounting</b> (QuickBooks or Xero, synced with Stripe)</td><td>Bookkeeping and taxes</td><td class="num">~$30/mo</td></tr>
+    <tr><td><span class="pill later">Later</span></td><td><b>Business insurance</b> (general liability / tech E&amp;O)</td><td>Protection if a plan is blamed for a problem</td><td class="num">~$40–100/mo</td></tr>
+  </table>
+
+  <h3>Costs as you grow (rough)</h3>
+  <table>
+    <tr><th>Customers</th><th class="num">Hosting + DB + email</th><th class="num">Signing + Apple</th><th class="num">Stripe fees (mix of plans)</th></tr>
+    <tr><td>100</td><td class="num">~$50/mo</td><td class="num">~$18/mo</td><td class="num">~5.6% of revenue</td></tr>
+    <tr><td>1,000</td><td class="num">~$80–120/mo</td><td class="num">~$18/mo</td><td class="num">~5.6% of revenue</td></tr>
+    <tr><td>10,000</td><td class="num">~$300–600/mo</td><td class="num">~$18/mo</td><td class="num">negotiate with Stripe</td></tr>
+  </table>
+  <p class="muted" style="font-size:9.5pt">Estimates. Hosting and database grow slowly because the apps only check in every few hours; projects never pass through your servers.</p>
+  <div class="footer"><span>Auvren launch guide</span><span>11</span></div>
+</section>
+
+<!-- 10. Reference -->
+<section class="page">
+  <div class="eyebrow">Reference</div>
+  <h2>Every setting in one place</h2>
+  <p class="muted">Vercel → your project → Settings → Environment Variables. Mark them all Sensitive.</p>
+  <div class="env">
+<span class="c"># Required</span><br />
+DATABASE_URL=postgres://…                 <span class="c"># Neon</span><br />
+LICENSE_SIGNING_KEY=…                     <span class="c"># npm run keys:generate -- --print</span><br />
+LICENSE_ENCRYPTION_KEY=…<br />
+IP_HASH_SALT=…<br />
+SITE_URL=https://auvren.com<br />
+RESEND_API_KEY=re_…<br />
+MAIL_FROM=Auvren &lt;no-reply@auvren.com&gt;<br /><br />
+<span class="c"># Payments (purchases stay closed until all four are set)</span><br />
+STRIPE_SECRET_KEY=sk_live_…<br />
+STRIPE_WEBHOOK_SECRET=whsec_…<br />
+STRIPE_PRICE_MONTHLY=price_…<br />
+STRIPE_PRICE_YEARLY=price_…
+  </div>
+  <h3>In the code</h3>
+  <table>
+    <tr><th>File</th><th>What to set</th></tr>
+    <tr><td><code>Site Planning/Licensing/LicenseConfig.swift</code></td><td>Production public key; server address if not auvren.com</td></tr>
+    <tr><td><code>windows-app/src/main/license.ts</code></td><td><code>PRODUCTION_PUBLIC_KEY</code>; server address</td></tr>
+    <tr><td><code>website/src/config.ts</code></td><td>Installer links, contact email, prices shown, pricing status</td></tr>
+  </table>
+  <h3>Rules the system already enforces</h3>
+  <table>
+    <tr><td>Free trial</td><td>7 days, once per account and per computer, needs internet to start</td></tr>
+    <tr><td>Computers per key</td><td>2 (owner can remove one on the account page)</td></tr>
+    <tr><td>Who can use a key</td><td>Only the account whose verified email it's assigned to</td></tr>
+    <tr><td>Offline use</td><td>Up to 14 days between check-ins; 3 days' grace after a failed renewal</td></tr>
+    <tr><td>Key shown after purchase</td><td>On the success page for 7 days, on the account page always</td></tr>
+  </table>
+  <div class="footer"><span>Auvren launch guide</span><span>12</span></div>
+</section>
+
+</body>
+</html>
