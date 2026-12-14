@@ -357,8 +357,13 @@ export function PurchasePage() {
   const [cycle, setCycle] = useState<'monthly' | 'yearly'>(() => ((legacy ?? params.get('cycle')) === 'yearly' ? 'yearly' : 'monthly'));
   const plan = plans.find((p) => p.id === planID)!;
   const range = TEAM_RANGES[planID] ?? [1, 1];
-  const [people, setPeople] = useState(range[0]);
-  useEffect(() => setPeople(TEAM_RANGES[planID]?.[0] ?? 1), [planID]);
+  const [chosenPeople, setPeople] = useState(range[0]);
+  // Always inside the current plan's range, including the render right after the plan changes.
+  const people = Math.min(range[1], Math.max(range[0], chosenPeople));
+  const choosePlan = (id: typeof planID) => {
+    setPlanID(id);
+    setPeople(TEAM_RANGES[id]?.[0] ?? 1);
+  };
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const team = planID !== 'individual';
@@ -398,7 +403,7 @@ export function PurchasePage() {
             <legend className="visually-hidden">Plan</legend>
             {plans.map((p) => (
               <label key={p.id} className={`plan-option${planID === p.id ? ' is-on' : ''}`}>
-                <input type="radio" name="plan" value={p.id} checked={planID === p.id} onChange={() => setPlanID(p.id)} />
+                <input type="radio" name="plan" value={p.id} checked={planID === p.id} onChange={() => choosePlan(p.id)} />
                 <span className="plan-option__name">{p.name} · {p.people}</span>
                 <span className="plan-option__price num">{formatCents(p.cents[cycle])}
                   <small>{p.tier === null ? '' : '/person'}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
