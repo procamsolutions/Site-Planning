@@ -121,6 +121,8 @@ extension ProjectStore {
         project = newProject
         isRestoringUndoState = false
         if imageChanged { reloadFloorPlanImage() }
+        if project.floor(id: currentFloorID) == nil { currentFloorID = project.defaultFloorID }
+        floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         // Drop selections or drafts that refer to items that no longer exist.
         if let selection, !project.contains(selection) { self.selection = nil }
         cancelInProgressDrawing()
@@ -132,8 +134,11 @@ extension ProjectModel {
         switch selection {
         case .camera(let id): cameras.contains { $0.id == id }
         case .recorder(let id): recorders.contains { $0.id == id }
+        case .device(let id): devices.contains { $0.id == id }
         case .cable(let id): cableRuns.contains { $0.id == id }
         case .wall(let id): walls.contains { $0.id == id }
+        case .photo(let id): photos.contains { $0.id == id }
+        case .door(let id): doors.contains { $0.id == id }
         }
     }
 }

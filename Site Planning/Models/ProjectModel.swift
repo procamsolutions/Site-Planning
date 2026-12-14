@@ -29,11 +29,21 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     /// Geographic anchor for the meter grid in map mode: (0, 0) m sits here, +x east, +y south.
     var mapOrigin: GeoCoordinate?
     var floorPlanImageData: Data?
+    /// Clockwise rotation of the floor plan on screen, in degrees (the compass shows north).
+    var floorPlanRotationDegrees: Double = 0
 
     var cameras: [CameraNode] = []
     var recorders: [RecorderNode] = []
+    /// Printers, IP phones, access points and other networked office equipment.
+    var devices: [OfficeDevice] = []
     var cableRuns: [CableRun] = []
     var walls: [WallSegment] = []
+    /// Building levels; there is always at least one.
+    var floors: [Floor] = [.ground()]
+    /// Pictures taken on site, embedded in the project file.
+    var photos: [SitePhoto] = []
+    /// Doors and openings, each on a wall.
+    var doors: [Door] = []
 
     // MARK: Scale calibration
 
@@ -54,11 +64,13 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         func scaled(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * factor, y: point.y * factor) }
         for index in cameras.indices { cameras[index].position = scaled(cameras[index].position) }
         for index in recorders.indices { recorders[index].position = scaled(recorders[index].position) }
+        for index in devices.indices { devices[index].position = scaled(devices[index].position) }
         for index in walls.indices {
             walls[index].start = scaled(walls[index].start)
             walls[index].end = scaled(walls[index].end)
         }
         for index in cableRuns.indices { cableRuns[index].waypoints = cableRuns[index].waypoints.map(scaled) }
+        for index in photos.indices { photos[index].position = photos[index].position.map(scaled) }
     }
 
     func pixelsToMeters(_ point: CGPoint) -> CGPoint {
@@ -69,10 +81,82 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         CGPoint(x: point.x * pixelsPerMeter, y: point.y * pixelsPerMeter)
     }
 
+    // MARK: Floors
+
+    /// Floors from the top down, as they're listed in the sidebar.
+    var floorsTopDown: [Floor] { floors.sorted { $0.level > $1.level } }
+
+    /// The floor items without a floor belong to: the ground floor, else the first one.
+    var defaultFloorID: UUID? { (floors.first { $0.level == 0 } ?? floors.first)?.id }
+
+    func floor(id: UUID?) -> Floor? { floors.first { $0.id == id } }
+
+    /// How tall a floor is: its tallest full-height wall, so the floor above sits right on top of
+    /// its walls. Floors without full walls use their `heightMeters`.
+    func storeyHeight(of floor: Floor) -> Double {
+        let defaultID = defaultFloorID
+        let tallest = walls
+            .filter { $0.kind == .fullWall && ($0.floorID ?? defaultID) == floor.id }
+            .map(\.heightMeters)
+            .max()
+        return tallest ?? floor.heightMeters
+    }
+
+    /// Height of a floor's slab above ground level: the heights of the floors between it and the
+    /// ground floor added up (negative for basements).
+    func elevationMeters(ofFloor floorID: UUID?) -> Double {
+        guard let floor = floor(id: floorID ?? defaultFloorID) else { return 0 }
+        if floor.level >= 0 {
+            return floors.filter { $0.level >= 0 && $0.level < floor.level }.reduce(0) { $0 + storeyHeight(of: $1) }
+        }
+        return -floors.filter { $0.level < 0 && $0.level >= floor.level }.reduce(0) { $0 + storeyHeight(of: $1) }
+    }
+
+    /// Gives every item an explicit floor (files from before floors existed have none), so items
+    /// stay on their floor even if the default floor is later deleted.
+    mutating func assignMissingFloors() {
+        if floors.isEmpty { floors = [.ground()] }
+        guard let fallback = defaultFloorID else { return }
+        for index in walls.indices where walls[index].floorID == nil { walls[index].floorID = fallback }
+        for index in cameras.indices where cameras[index].floorID == nil { cameras[index].floorID = fallback }
+        for index in recorders.indices where recorders[index].floorID == nil { recorders[index].floorID = fallback }
+        for index in devices.indices where devices[index].floorID == nil { devices[index].floorID = fallback }
+        for index in cableRuns.indices where cableRuns[index].floorID == nil { cableRuns[index].floorID = fallback }
+        for index in photos.indices where photos[index].position != nil && photos[index].floorID == nil {
+            photos[index].floorID = fallback
+        }
+    }
+
+    /// A copy holding only what's on one floor, for drawing that floor in 2D and 3D.
+    func scoped(to floorID: UUID?) -> ProjectModel {
+        let fallback = defaultFloorID
+        func isOnFloor(_ id: UUID?) -> Bool { (id ?? fallback) == floorID }
+        var copy = self
+        copy.walls = walls.filter { isOnFloor($0.floorID) }
+        copy.cameras = cameras.filter { isOnFloor($0.floorID) }
+        copy.recorders = recorders.filter { isOnFloor($0.floorID) }
+        copy.devices = devices.filter { isOnFloor($0.floorID) }
+        copy.cableRuns = cableRuns.filter { isOnFloor($0.floorID) }
+        copy.photos = photos.filter { $0.position != nil && isOnFloor($0.floorID) }
+        let wallIDs = Set(copy.walls.map(\.id))
+        copy.doors = doors.filter { wallIDs.contains($0.wallID) }
+        return copy
+    }
+
+    // MARK: Photos
+
+    func photos(of subject: PhotoSubject) -> [SitePhoto] { photos.filter { $0.subject == subject } }
+
     // MARK: Lookups
 
-    func camera(id: UUID) -> CameraNode? { cameras.first { $0.id == id } }
-    func recorder(id: UUID) -> RecorderNode? { recorders.first { $0.id == id } }
+    func camera(id: UUID?) -> CameraNode? { id.flatMap { id in cameras.first { $0.id == id } } }
+    func recorder(id: UUID?) -> RecorderNode? { id.flatMap { id in recorders.first { $0.id == id } } }
+    func device(id: UUID?) -> OfficeDevice? { id.flatMap { id in devices.first { $0.id == id } } }
+
+    /// Name of what's at a cable's far end: its camera or office device, if either is attached.
+    func endDeviceName(of run: CableRun) -> String? {
+        camera(id: run.cameraID)?.name ?? device(id: run.deviceID)?.name
+    }
 
     func activeCameraCount(for recorder: RecorderNode) -> Int {
         recorder.activeCameraCount(in: cameras)
@@ -90,6 +174,16 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         cableRuns.filter { $0.cameraID == cameraID }
     }
 
+    func cableRuns(forDevice deviceID: UUID) -> [CableRun] {
+        cableRuns.filter { $0.deviceID == deviceID }
+    }
+
+    /// Office devices wired to a recorder's rack.
+    func devices(wiredTo recorderID: UUID) -> [OfficeDevice] {
+        let ids = Set(cableRuns.filter { $0.recorderID == recorderID }.compactMap(\.deviceID))
+        return devices.filter { ids.contains($0.id) }
+    }
+
     func cableRuns(forRecorder recorderID: UUID) -> [CableRun] {
         cableRuns.filter { $0.recorderID == recorderID }
     }
@@ -102,20 +196,23 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 
     // MARK: Cable maintenance
 
-    /// Keeps each cable's first/last waypoint attached to its recorder/camera after nodes move.
+    /// Keeps each cable's first/last waypoint attached to its recorder and camera (or office
+    /// device) after nodes move. Open (unattached) ends stay where they were drawn.
     mutating func snapCableEndpoints() {
         for index in cableRuns.indices {
             let run = cableRuns[index]
-            guard let start = recorder(id: run.recorderID)?.position,
-                  let end = camera(id: run.cameraID)?.position else { continue }
+            let start = recorder(id: run.recorderID)?.position
+            let end = camera(id: run.cameraID)?.position ?? device(id: run.deviceID)?.position
+            guard start != nil || end != nil else { continue }
             var points = run.waypoints
             if points.count < 2 {
+                guard let start, let end else { continue }
                 points = [start, end]
             } else {
-                points[0] = start
-                points[points.count - 1] = end
+                if let start { points[0] = start }
+                if let end { points[points.count - 1] = end }
             }
-            cableRuns[index].waypoints = points
+            if points != run.waypoints { cableRuns[index].waypoints = points }
         }
     }
 }
@@ -131,10 +228,15 @@ extension ProjectModel {
             mapRegion: try c.decodeIfPresent(MapRegion.self, forKey: .mapRegion),
             mapOrigin: try c.decodeIfPresent(GeoCoordinate.self, forKey: .mapOrigin),
             floorPlanImageData: try c.decodeIfPresent(Data.self, forKey: .floorPlanImageData),
+            floorPlanRotationDegrees: try c.decode(.floorPlanRotationDegrees, default: 0),
             cameras: try c.decode(.cameras, default: []),
             recorders: try c.decode(.recorders, default: []),
+            devices: try c.decode(.devices, default: []),
             cableRuns: try c.decode(.cableRuns, default: []),
-            walls: try c.decode(.walls, default: [])
+            walls: try c.decode(.walls, default: []),
+            floors: try c.decode(.floors, default: [.ground()]),
+            photos: try c.decode(.photos, default: []),
+            doors: try c.decode(.doors, default: [])
         )
     }
 }

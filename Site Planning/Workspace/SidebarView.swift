@@ -5,11 +5,16 @@ struct SidebarView: View {
     @Bindable var store: ProjectStore
 
     var body: some View {
+        let plan = store.floorProject
         List(selection: $store.selection) {
             // Control sections are a single, structurally stable row each. A varying number of
             // conditional rows inside a selectable outline list crashes SwiftUI's row diffing.
             Section("Project Setup") {
                 ProjectSetupControls(store: store)
+            }
+
+            Section("Floors") {
+                FloorControls(store: store)
             }
 
             Section("Scale Calibration") {
@@ -20,10 +25,10 @@ struct SidebarView: View {
             // Show/Hide). Explicit `isExpanded:` bindings crash the outline list's initial
             // expansion pass once the sections contain tagged rows.
             Section("Recorders") {
-                if store.project.recorders.isEmpty {
-                    Text("No recorders placed").foregroundStyle(.secondary)
+                if plan.recorders.isEmpty {
+                    Text("No recorders on this floor").foregroundStyle(.secondary)
                 } else {
-                    ForEach(store.project.recorders) { recorder in
+                    ForEach(plan.recorders) { recorder in
                         RecorderRow(recorder: recorder, activeCount: store.project.activeCameraCount(for: recorder))
                             .tag(CanvasSelection.recorder(recorder.id))
                     }
@@ -31,17 +36,41 @@ struct SidebarView: View {
             }
 
             Section("Cameras") {
-                if store.project.cameras.isEmpty {
-                    Text("No cameras placed").foregroundStyle(.secondary)
+                if plan.cameras.isEmpty {
+                    Text("No cameras on this floor").foregroundStyle(.secondary)
                 } else {
-                    ForEach(store.project.cameras) { camera in
+                    ForEach(plan.cameras) { camera in
                         CameraRow(camera: camera)
                             .tag(CanvasSelection.camera(camera.id))
                     }
                 }
             }
+
+            Section("Office Devices") {
+                if plan.devices.isEmpty {
+                    Text("No office devices on this floor").foregroundStyle(.secondary)
+                } else {
+                    ForEach(plan.devices) { device in
+                        OfficeDeviceRow(device: device)
+                            .tag(CanvasSelection.device(device.id))
+                    }
+                }
+            }
+
+            // All floors' photos, newest first.
+            Section("Site Photos") {
+                PhotoControls(store: store)
+                ForEach(store.project.photos.reversed()) { photo in
+                    PhotoRow(photo: photo, store: store)
+                        .tag(CanvasSelection.photo(photo.id))
+                }
+            }
         }
         .listStyle(.sidebar)
+        #if os(macOS)
+        // Delete also works while the sidebar list has keyboard focus.
+        .onDeleteCommand { store.deleteSelection() }
+        #endif
     }
 }
 
@@ -72,10 +101,121 @@ private struct ProjectSetupControls: View {
                     store.reanchorMapOrigin()
                 }
                 .disabled(store.isMapLocked || store.mapVisibleRegion == nil)
-                .help("Moves the plan's 0,0 m origin to the center of the visible map")
+                .help("Moves the plan's 0,0 origin to the center of the visible map")
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Current floor picker, its label, and add/delete. One stable row (see the list comment above).
+private struct FloorControls: View {
+    @Bindable var store: ProjectStore
+    @State private var isConfirmingDelete = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Floor", selection: $store.currentFloorID) {
+                ForEach(store.project.floorsTopDown) { floor in
+                    Text(floor.name).tag(UUID?.some(floor.id))
+                }
+            }
+            .labelsHidden()
+            .help("The floor shown and edited on the plan and in 3D")
+
+            if let floor = store.currentFloor {
+                TextField("Floor Name", text: Binding(
+                    get: { floor.name },
+                    set: { store.renameFloor(floor.id, to: $0) }
+                ), prompt: Text("Floor name"))
+                .textFieldStyle(.roundedBorder)
+                .help("Label for this floor, e.g. Lobby, Mezzanine, Sub-basement")
+
+                LabeledContent("Floor Height") {
+                    HStack(spacing: 4) {
+                        TextField("Floor Height", value: Binding(
+                            get: { LengthFormatting.toDisplay(store.project.storeyHeight(of: floor)) },
+                            set: { store.setFloorHeight(floor.id, to: LengthFormatting.fromDisplay($0)) }
+                        ), format: .number.precision(.fractionLength(0...2)))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        Text(LengthFormatting.symbol).foregroundStyle(.secondary)
+                    }
+                }
+                .help("Height of this floor's walls; the floor above sits right on top of them in 3D")
+            }
+
+            HStack {
+                Menu("Add Floor", systemImage: "plus") {
+                    Button("Floor Above", systemImage: "arrow.up.square") { store.addFloor(below: false) }
+                    Button("Basement Below", systemImage: "arrow.down.square") { store.addFloor(below: true) }
+                }
+                #if os(macOS)
+                .fixedSize()
+                #else
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxHeight: 36)
+                #endif
+                .help("New floors start with a copy of this floor's walls")
+                Spacer()
+                Button("Delete Floor", systemImage: "trash", role: .destructive) {
+                    isConfirmingDelete = true
+                }
+                .labelStyle(.iconOnly)
+                .disabled(store.project.floors.count < 2)
+                .help("Delete this floor and everything on it")
+            }
+        }
+        .padding(.vertical, 2)
+        .confirmationDialog(
+            "Delete “\(store.currentFloor?.name ?? "Floor")”?",
+            isPresented: $isConfirmingDelete
+        ) {
+            Button("Delete Floor", role: .destructive) {
+                if let id = store.currentFloorID { store.deleteFloor(id) }
+            }
+        } message: {
+            Text("Its walls, cameras, office devices, recorders and cables are removed. Photos are kept but unpinned.")
+        }
+    }
+}
+
+private struct PhotoControls: View {
+    var store: ProjectStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            AddPhotosButton(store: store, subject: store.selectedPhotoSubject)
+            Text(PlatformInfo.isTouchDevice
+                 ? "Photos taken or added while a camera, device or recorder is selected are linked to it."
+                 : "To take one with your iPhone, choose File › Import from iPhone.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct PhotoRow: View {
+    let photo: SitePhoto
+    var store: ProjectStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PhotoThumbnail(photo: photo, store: store)
+                .frame(width: 44, height: 33)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(photo.caption.isEmpty ? "Untitled Photo" : photo.caption)
+                    .lineLimit(1)
+                Text(store.photoSummary(photo))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -91,7 +231,7 @@ private struct CalibrationControls: View {
 
             if let measured = store.referenceLengthMeters {
                 LabeledContent("Line on canvas") {
-                    Text("\(measured, format: .number.precision(.fractionLength(2))) m")
+                    Text(LengthFormatting.length(measured, fractionDigits: 2))
                         .monospacedDigit()
                 }
             }
@@ -117,7 +257,9 @@ private struct CalibrationControls: View {
                     }
                     .disabled(!store.canApplyCalibration)
                     Spacer()
-                    Text("\(store.project.pixelsPerMeter, format: .number.precision(.fractionLength(1))) px/m")
+                    Text(LengthFormatting.system == .feet
+                         ? "\((store.project.pixelsPerMeter / LengthFormatting.feetPerMeter).formatted(.number.precision(.fractionLength(1)))) px/ft"
+                         : "\(store.project.pixelsPerMeter.formatted(.number.precision(.fractionLength(1)))) px/m")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .help("Current floor-plan scale")
@@ -173,6 +315,26 @@ private struct CameraRow: View {
             }
         } icon: {
             Image(systemName: "video")
+        }
+    }
+}
+
+private struct OfficeDeviceRow: View {
+    let device: OfficeDevice
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(device.name)
+                Text(device.locationLabel.isEmpty ? device.kindTitle : "\(device.kindTitle) · \(device.locationLabel)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(device.ipAddress.isEmpty ? "No IP" : device.ipAddress)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(device.ipAddress.isEmpty || device.isIPAddressValid ? Color.secondary : Color.red)
+            }
+        } icon: {
+            Image(systemName: device.kind.systemImage)
         }
     }
 }

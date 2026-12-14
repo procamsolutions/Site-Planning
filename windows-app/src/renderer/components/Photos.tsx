@@ -1,0 +1,107 @@
+// Site photos: thumbnails, the add button and the photo inspector (Inspector/PhotoInspector.swift).
+import { createContext, useContext, useRef } from 'react'
+import type { ProjectStore } from '../../shared/editor/store'
+import type { PhotoSubject, SitePhoto } from '../../shared/model/types'
+import { sameSubject } from '../../shared/model/project'
+import { bytesFromBase64 } from '../floorplan'
+import { Row, Section, Select, TextField } from './fields'
+import { Icon } from './Icon'
+
+export const AddPhotos = createContext<(subject?: PhotoSubject) => void>(() => {})
+
+export function AddPhotosButton({ subject }: { subject?: PhotoSubject }) {
+  const add = useContext(AddPhotos)
+  return <button onClick={() => add(subject)}><Icon name="import" size={14} /> Add Photos…</button>
+}
+
+/** Photo bytes are only checked as base64 on load, so show nothing if they aren't a JPEG or PNG. */
+export function PhotoImage({ data, className, alt = '' }: { data: string; className: string; alt?: string }) {
+  let type: string | null = null
+  try {
+    const head = bytesFromBase64(data.slice(0, 8))
+    type = head[0] === 0xff && head[1] === 0xd8 ? 'image/jpeg' : head[0] === 0x89 && head[1] === 0x50 ? 'image/png' : null
+  } catch { type = null }
+  return type ? <img className={className} src={`data:${type};base64,${data}`} alt={alt} /> : <span className={`${className} missing`} />
+}
+
+/** Photos linked to a camera or recorder, shown in its inspector. */
+export function DevicePhotos({ store, subject }: { store: ProjectStore; subject: PhotoSubject }) {
+  const photos = store.project.photos.filter((p) => sameSubject(p.subject, subject))
+  return (
+    <Section title="Photos">
+      {!photos.length && <p className="hint">No photos linked</p>}
+      <div className="grid">
+        {photos.map((photo) => (
+          <button key={photo.id} className="cell" title={photo.caption || 'Site photo'} aria-label={photo.caption || 'Site photo'}
+            onClick={() => store.select({ kind: 'photo', id: photo.id })}>
+            <PhotoImage data={photo.imageData} className="preview" />
+          </button>
+        ))}
+      </div>
+      <AddPhotosButton subject={subject} />
+    </Section>
+  )
+}
+
+const key = (s?: PhotoSubject) => (!s ? '' : 'camera' in s ? `c:${s.camera._0}` : `r:${s.recorder._0}`)
+const subjectFor = (value: string): PhotoSubject =>
+  value.startsWith('c:') ? { camera: { _0: value.slice(2) } } : { recorder: { _0: value.slice(2) } }
+
+export function PhotoEditor({ store, photo }: { store: ProjectStore; photo: SitePhoto }) {
+  const full = useRef<HTMLDialogElement>(null)
+  const { project } = store
+  const label = (name: string, floorID?: string) => {
+    const floor = store.floorLabel(floorID)
+    return floor ? `${name} · ${floor}` : name
+  }
+  const edit = (recipe: (p: SitePhoto) => void) => store.edit('photos', photo.id, recipe)
+  const added = new Date(photo.addedAt)
+  return (
+    <>
+      <button className="cell" aria-label="View Full Size" onClick={() => full.current?.showModal()}>
+        <PhotoImage data={photo.imageData} className="photo" alt={photo.caption || 'Site photo'} />
+      </button>
+      <button onClick={() => full.current?.showModal()}>View Full Size</button>
+      <dialog ref={full} className="full" onClick={() => full.current?.close()}>
+        <PhotoImage data={photo.imageData} className="full-image" alt={photo.caption || 'Site photo'} />
+      </dialog>
+      <Section title="Photo">
+        <TextField label="Caption" placeholder="NVR rack, east entrance…" value={photo.caption}
+          onChange={(v) => edit((p) => { p.caption = v })} />
+        <Row label="Added">{Number.isNaN(added.getTime()) ? photo.addedAt
+          : added.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</Row>
+      </Section>
+      <Section title="Linked Device" footer="Link a photo of an NVR, camera or its label to that device.">
+        <Row label="Device">
+          <Select label="Device" value={key(photo.subject)}
+            options={[['', 'None'],
+              ...project.recorders.map((r) => [`r:${r.id}`, label(r.name, r.floorID)] as const),
+              ...project.cameras.map((c) => [`c:${c.id}`, label(c.name, c.floorID)] as const)]}
+            onChange={(v) => edit((p) => { if (v) p.subject = subjectFor(v); else delete p.subject })} />
+        </Row>
+        {photo.subject && <button onClick={() => store.reveal(photo.subject!)}>Show Device</button>}
+      </Section>
+      <Section title="Location on Plan">
+        {store.pendingPhotoPinID === photo.id ? (
+          <>
+            <p className="hint">{store.statusHint}</p>
+            <button onClick={() => store.cancelInProgressDrawing()}>Cancel</button>
+          </>
+        ) : photo.position ? (
+          <>
+            <Row label="Floor">{project.floors.find((f) => f.id === photo.floorID)?.name ?? '—'}</Row>
+            <div className="buttons">
+              {photo.floorID !== store.currentFloorID && <button onClick={() => store.setCurrentFloor(photo.floorID)}>Go to Floor</button>}
+              <button onClick={() => store.beginPinning(photo.id)}>Move Pin</button>
+              <button onClick={() => store.unpin(photo.id)}>Remove Pin</button>
+            </div>
+          </>
+        ) : (
+          <button title="Then click the spot on the current floor where the photo was taken"
+            onClick={() => store.beginPinning(photo.id)}>Pin on Plan</button>
+        )}
+      </Section>
+      <button className="destructive" onClick={() => store.deleteSelection()}><Icon name="trash" size={14} /> Delete Photo</button>
+    </>
+  )
+}

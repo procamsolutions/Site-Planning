@@ -15,19 +15,33 @@ struct InspectorView: View {
                 if let recorder = store.binding(for: id, in: \.recorders) {
                     RecorderInspector(recorder: recorder, store: store)
                 }
+            case .device(let id):
+                if let device = store.binding(for: id, in: \.devices) {
+                    OfficeDeviceInspector(device: device, store: store)
+                }
             case .cable(let id):
                 if let cable = store.binding(for: id, in: \.cableRuns) {
                     CableInspector(cable: cable, store: store)
                 }
+            case .wall where store.selectedWallIDs.count > 1:
+                MultiWallInspector(store: store)
             case .wall(let id):
                 if let wall = store.binding(for: id, in: \.walls) {
                     WallInspector(wall: wall, store: store)
+                }
+            case .door(let id):
+                if let door = store.binding(for: id, in: \.doors) {
+                    DoorInspector(door: door, store: store)
+                }
+            case .photo(let id):
+                if let photo = store.binding(for: id, in: \.photos) {
+                    PhotoInspector(photo: photo, store: store)
                 }
             case nil:
                 ContentUnavailableView(
                     "No Selection",
                     systemImage: "cursorarrow.rays",
-                    description: Text("Select a camera, recorder, cable, or wall on the canvas or in the sidebar.")
+                    description: Text("Select a camera, office device, recorder, cable, or wall on the canvas or in the sidebar.")
                 )
             }
         }
@@ -118,6 +132,13 @@ extension Binding where Value == Int? {
     store.selection = store.project.recorders.first.map { .recorder($0.id) }
     return InspectorView(store: store)
         .frame(width: 320, height: 700)
+}
+
+#Preview("Inspector – Office Device") {
+    let store = ProjectStore.preview
+    store.selection = store.project.devices.first.map { .device($0.id) }
+    return InspectorView(store: store)
+        .frame(width: 320, height: 800)
 }
 
 #Preview("Inspector – Empty") {

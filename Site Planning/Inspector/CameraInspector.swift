@@ -29,6 +29,8 @@ struct CameraInspector: View {
                 case .network: networkAndLocation
                 }
 
+                DevicePhotosSection(subject: .camera(camera.id), store: store)
+
                 Section {
                     DeleteSelectionButton(title: "Delete Camera", store: store)
                 }
@@ -76,7 +78,36 @@ struct CameraInspector: View {
         } header: {
             Text("Hardware Preset")
         } footer: {
-            Text("Presets fill in lens, sensor, resolution and IR range. All fields stay editable.")
+            Text("Presets fill in style, lens, sensor, resolution and IR range. All fields stay editable.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
+            Picker("Style", selection: $camera.bodyStyle) {
+                ForEach(CameraBodyStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Picker("Mount", selection: Binding(
+                get: { camera.mount },
+                set: { mount in
+                    camera.mount = mount
+                    // A ceiling mount hangs from the ceiling, so move the camera up to it.
+                    if mount == .ceiling { camera.mountingHeightMeters = store.ceilingMountHeight(onFloor: camera.floorID) }
+                }
+            )) {
+                ForEach(CameraMount.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            LabeledContent("3D Color") {
+                PlanColorControl(title: "Camera Color", color: $camera.color, automaticColor: Color(platformColor: BlueprintPalette.cameraBody))
+            }
+        } header: {
+            Text("Housing")
+        } footer: {
+            Text(PlatformInfo.isTouchDevice
+                 ? "Shape and color of the camera in 3D. Cameras dropped near a wall mount on it."
+                 : "Shape and color of the camera in 3D. Cameras dropped near a wall mount on it (hold ⌥ to place freely).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -115,12 +146,12 @@ struct CameraInspector: View {
         }
 
         Section("Position") {
-            NumberField(title: "X", value: $camera.position.x.asDouble, unit: "m")
-            NumberField(title: "Y", value: $camera.position.y.asDouble, unit: "m")
-            NumberField(title: "Mount Height", value: $camera.mountingHeightMeters, unit: "m")
+            LengthField(title: "X", meters: $camera.position.x.asDouble)
+            LengthField(title: "Y", meters: $camera.position.y.asDouble)
+            LengthField(title: "Mount Height", meters: $camera.mountingHeightMeters)
             angleRow("Yaw", value: $camera.panDegrees, range: -180...180)
             angleRow("Tilt", value: $camera.tiltDegrees, range: 0...90)
-            NumberField(title: "Max Range (IR)", value: $camera.maxIRRangeMeters, unit: "m", fractionDigits: 0...1)
+            LengthField(title: "Max Range (IR)", meters: $camera.maxIRRangeMeters, fractionDigits: 0...1)
         }
 
         Section("Field of View") {
@@ -133,7 +164,7 @@ struct CameraInspector: View {
                 tiltDegrees: camera.tiltDegrees,
                 verticalFOVDegrees: fov.verticalDegrees
             )
-            LabeledContent("Ground Blind Zone", value: LengthFormatting.metersAndFeet(blind))
+            LabeledContent("Ground Blind Zone", value: LengthFormatting.length(blind))
                 .help("Ground closer than this to the camera's base is below the bottom of the view")
         }
 
@@ -141,7 +172,7 @@ struct CameraInspector: View {
             let dori = camera.doriDistances
             ForEach(DORILevel.allCases.reversed(), id: \.self) { level in
                 LabeledContent {
-                    Text(LengthFormatting.metersAndFeet(dori.distance(for: level)))
+                    Text(LengthFormatting.length(dori.distance(for: level)))
                         .monospacedDigit()
                 } label: {
                     Label {
@@ -153,7 +184,7 @@ struct CameraInspector: View {
                 .help("\(level.rawValue) requires ≥ \(level.pixelsPerMeter.formatted()) px/m (\(level.pixelsPerFoot.formatted(.number.precision(.fractionLength(0)))) px/ft)")
             }
             if camera.maxIRRangeMeters > 0, camera.maxIRRangeMeters < dori.detection {
-                Text("Cone is capped at the \(camera.maxIRRangeMeters.formatted()) m max range.")
+                Text("Cone is capped at the \(LengthFormatting.length(camera.maxIRRangeMeters)) max range.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -176,11 +207,15 @@ struct CameraInspector: View {
             TextField("Model Number", text: $camera.modelNumber)
         }
 
+        DeviceLoginsSection(logins: $camera.logins)
+
         Section("Recording") {
             Picker("Assigned NVR", selection: $camera.assignedRecorderID) {
                 Text("None").tag(UUID?.none)
+                // Recorders on every floor; an NVR is often in the basement or a different level.
                 ForEach(store.project.recorders) { recorder in
-                    Text(recorder.name).tag(UUID?.some(recorder.id))
+                    Text(store.floorLabel(for: recorder.floorID).map { "\(recorder.name) · \($0)" } ?? recorder.name)
+                        .tag(UUID?.some(recorder.id))
                 }
             }
             if let recorder = camera.assignedRecorderID.flatMap(store.project.recorder(id:)) {
@@ -204,7 +239,7 @@ struct CameraInspector: View {
                     store.selection = .cable(run.id)
                 } label: {
                     LabeledContent {
-                        Text(LengthFormatting.metersAndFeet(run.totalLengthMeters)).monospacedDigit()
+                        Text(LengthFormatting.length(run.totalLengthMeters)).monospacedDigit()
                     } label: {
                         Label(
                             "\(run.cableType.rawValue) from \(store.project.recorder(id: run.recorderID)?.name ?? "recorder")",

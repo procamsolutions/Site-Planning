@@ -1,8 +1,10 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 import UniformTypeIdentifiers
 
-/// File > Export Installation Package…: PDF site report and CSV camera schedule.
+/// File > Export Installation Package…: PDF site report and CSV camera and device schedules.
 struct ExportPackageSheet: View {
     var store: ProjectStore
 
@@ -11,6 +13,8 @@ struct ExportPackageSheet: View {
     @State private var isExporting = false
     @State private var lastExportURL: URL?
     @State private var errorMessage: String?
+    /// The CSV or PDF waiting for the save dialog.
+    @State private var pendingFile: ExportedFile?
 
     init(store: ProjectStore) {
         self.store = store
@@ -39,8 +43,9 @@ struct ExportPackageSheet: View {
                     LabeledContent("Site layout", value: store.project.canvasMode == .map ? "Satellite basemap" : "Floor plan")
                     LabeledContent("Recorder schedule", value: "\(schedule.recorders.count) recorders")
                     LabeledContent("Camera & network schedule", value: "\(schedule.cameras.count) cameras")
+                    LabeledContent("Office device schedule", value: "\(schedule.devices.count) devices")
                     LabeledContent("Cable bill of materials") {
-                        Text("\(schedule.cables.count) runs · \(LengthFormatting.metersAndFeet(schedule.totalCableMeters))")
+                        Text("\(schedule.cables.count) runs · \(LengthFormatting.length(schedule.totalCableMeters))")
                     }
                 }
             }
@@ -54,8 +59,10 @@ struct ExportPackageSheet: View {
                 HStack {
                     Label("Saved \(lastExportURL.lastPathComponent)", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
+                    #if os(macOS)
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([lastExportURL]) }
                         .buttonStyle(.link)
+                    #endif
                 }
                 .padding(.horizontal, 20)
             }
@@ -65,8 +72,13 @@ struct ExportPackageSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Export CSV…") { exportCSV(schedule) }
-                    .help("Camera / IP / serial schedule for Numbers or Excel")
+                Menu("Export CSV…") {
+                    Button("Camera Schedule…") { exportCSV(schedule) }
+                    Button("Office Device Schedule…") { exportDeviceCSV(schedule) }
+                        .disabled(schedule.devices.isEmpty)
+                }
+                .fixedSize()
+                .help("Camera or office device IP / serial schedule for Numbers or Excel")
                 Button("Export PDF…") { Task { await exportPDF() } }
                     .keyboardShortcut(.defaultAction)
             }
@@ -75,24 +87,37 @@ struct ExportPackageSheet: View {
         }
         // Tall enough to show both the report fields and the Contents summary without scrolling.
         .frame(width: 540, height: 640)
+        .fileExporter(file: $pendingFile) { result in
+            switch result {
+            case .success(let url):
+                lastExportURL = url
+                errorMessage = nil
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled { errorMessage = error.localizedDescription }
+            }
+        }
     }
 
     // MARK: Exports
 
     private func exportCSV(_ schedule: InstallationSchedule) {
-        guard let url = chooseDestination(type: .commaSeparatedText, name: "\(options.title) Camera Schedule.csv") else { return }
-        write(Data(schedule.cameraCSV().utf8), to: url)
+        pendingFile = ExportedFile(data: Data(schedule.cameraCSV().utf8), contentType: .commaSeparatedText,
+                                   filename: "\(options.title) Camera Schedule.csv")
+    }
+
+    private func exportDeviceCSV(_ schedule: InstallationSchedule) {
+        pendingFile = ExportedFile(data: Data(schedule.deviceCSV().utf8), contentType: .commaSeparatedText,
+                                   filename: "\(options.title) Office Device Schedule.csv")
     }
 
     private func exportPDF() async {
-        guard let url = chooseDestination(type: .pdf, name: "\(options.title) Site Report.pdf") else { return }
         isExporting = true
         defer { isExporting = false }
 
         var reportOptions = options
         reportOptions.generatedAt = .now
         let data = SiteReport.makePDF(project: store.project, options: reportOptions, underlay: await layoutUnderlay())
-        write(data, to: url)
+        pendingFile = ExportedFile(data: data, contentType: .pdf, filename: "\(options.title) Site Report.pdf")
     }
 
     /// The floor plan, or a fresh satellite snapshot of the site in map mode.
@@ -110,24 +135,6 @@ struct ExportPackageSheet: View {
             let bounds = BlueprintGeometry.planBounds(of: store.project, margin: 4)
             // Without network the report still exports, just without imagery.
             return try? await MapUnderlayLoader.satelliteUnderlay(origin: origin, planRect: bounds, longestSidePoints: 3000)
-        }
-    }
-
-    private func chooseDestination(type: UTType, name: String) -> URL? {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [type]
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        return panel.runModal() == .OK ? panel.url : nil
-    }
-
-    private func write(_ data: Data, to url: URL) {
-        do {
-            try data.write(to: url, options: .atomic)
-            lastExportURL = url
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }

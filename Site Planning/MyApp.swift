@@ -1,8 +1,12 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 
 @main struct MyApp: App {
+    #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
 
     init() {
         // Document apps show an Open panel at launch by default; cancelling it leaves no window,
@@ -16,15 +20,27 @@ import AppKit
         // versions for `.camplan` files.
         DocumentGroup(newDocument: { CamPlanDocument() }) { file in
             ContentView(store: file.document.store)
+                #if os(macOS)
                 .frame(minWidth: 1000, minHeight: 640)
+                #endif
         }
+        #if os(macOS)
         .defaultSize(width: 1400, height: 900)
+        #endif
         .commands {
             ExportCommands()
+            #if os(macOS)
+            // File › Import from iPhone or iPad: take a photo or scan with Continuity Camera.
+            ImportFromDevicesCommands()
+            #else
+            // iPad hardware keyboard: Delete, Return and Esc on the canvas.
+            CanvasKeyCommands()
+            #endif
         }
     }
 }
 
+#if os(macOS)
 /// Opens a new untitled project at launch when nothing else did — no restored windows and no
 /// `.camplan` file double-clicked in Finder — so the app always starts with a workspace.
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -49,6 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+#endif
+
 extension FocusedValues {
     /// The project in the key window, for menu commands.
     @Entry var projectStore: ProjectStore?
@@ -68,3 +86,25 @@ struct ExportCommands: Commands {
         }
     }
 }
+
+#if !os(macOS)
+/// Keyboard shortcuts for an iPad with a hardware keyboard (the Mac uses its own Delete and Esc
+/// handling). Text fields handle these keys first, so typing isn't affected.
+struct CanvasKeyCommands: Commands {
+    @FocusedValue(\.projectStore) private var store
+
+    var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Button("Delete Selection") { store?.deleteSelection() }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(store?.selection == nil)
+            Button("Finish Drawing") { store?.finishDrawingFromKeyboard() }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(!(store?.isDrawingLine ?? false))
+            Button("Cancel Drawing") { store?.cancelInProgressDrawing() }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(!(store?.isDrawingLine ?? false))
+        }
+    }
+}
+#endif

@@ -1,7 +1,6 @@
 // Not wrapped in `#if DEBUG`: #Preview blocks are compiled in Release builds too, and they
 // reference this sample data.
 import SwiftUI
-import AppKit
 
 extension ProjectStore {
     /// A populated sample project with a generated floor plan, for SwiftUI previews.
@@ -23,8 +22,16 @@ extension ProjectStore {
             cameras[index].channelNumber = index + 1
         }
 
+        var printer = OfficeDevice(name: "Office Printer", kind: .printer, position: CGPoint(x: 5, y: 12))
+        printer.locationLabel = "Front Office"
+        printer.ipAddress = "192.168.1.120"
+        var phone = OfficeDevice(name: "Reception Phone", kind: .ipPhone, position: CGPoint(x: 2, y: 8))
+        phone.ipAddress = "192.168.1.150"
+        let accessPoint = OfficeDevice(name: "Access Point 1", kind: .accessPoint, position: CGPoint(x: 17, y: 6))
+
         project.recorders = [nvr]
         project.cameras = cameras
+        project.devices = [printer, phone, accessPoint]
         project.walls = [
             WallSegment(start: CGPoint(x: 12, y: 0), end: CGPoint(x: 12, y: 8)),
             WallSegment(start: CGPoint(x: 12, y: 8), end: CGPoint(x: 12, y: 10), kind: .doorway),
@@ -38,6 +45,9 @@ extension ProjectStore {
             CableRun(recorderID: nvr.id, cameraID: cameras[1].id,
                      waypoints: [nvr.position, CGPoint(x: 3, y: 15), cameras[1].position],
                      cableType: .cat5e, verticalRunMeters: 3),
+            CableRun(recorderID: nvr.id, deviceID: printer.id,
+                     waypoints: [nvr.position, CGPoint(x: 5, y: 3), printer.position],
+                     verticalRunMeters: printer.mountingHeightMeters),
         ]
         return ProjectStore(project: project)
     }
@@ -72,6 +82,6 @@ extension ProjectStore {
         let renderer = ImageRenderer(content: plan)
         renderer.scale = 1
         guard let cgImage = renderer.cgImage else { return nil }
-        return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+        return PlatformImage.make(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height)).pngRepresentation
     }
 }

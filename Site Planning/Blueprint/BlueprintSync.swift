@@ -6,8 +6,12 @@ import MapKit
 private struct BlueprintInput: Equatable {
     var cameras: [CameraNode]
     var recorders: [RecorderNode]
+    var devices: [OfficeDevice]
     var cableRuns: [CableRun]
     var walls: [WallSegment]
+    var doors: [Door]
+    var floors: [Floor]
+    var currentFloorID: UUID?
     var options: BlueprintOptions
     var selection: CanvasSelection?
     var underlay: BlueprintUnderlay?
@@ -25,11 +29,16 @@ struct BlueprintSync: ViewModifier {
     var store: ProjectStore
 
     func body(content: Content) -> some View {
+        // Every floor is drawn, stacked; the current one is highlighted.
         let input = BlueprintInput(
             cameras: store.project.cameras,
             recorders: store.project.recorders,
+            devices: store.project.devices,
             cableRuns: store.project.cableRuns,
             walls: store.project.walls,
+            doors: store.project.doors,
+            floors: store.project.floors,
+            currentFloorID: store.currentFloorID,
             options: store.blueprintOptions,
             selection: store.selection,
             underlay: currentUnderlay
@@ -60,6 +69,7 @@ struct BlueprintSync: ViewModifier {
         guard store.isBlueprintVisible else { return }
         store.blueprint.update(
             project: store.project,
+            currentFloorID: store.currentFloorID,
             options: store.blueprintOptions,
             underlay: currentUnderlay,
             selection: store.selection
@@ -118,16 +128,17 @@ enum MapUnderlayLoader {
     /// MapKit may render a larger area than `mapRect` (it caps the zoom level), so the returned
     /// image isn't guaranteed to span exactly the requested rect. Locate the rect's corners in the
     /// image and crop to them, so the imagery stays true to the plan's meter scale.
-    private static func croppedImage(of snapshot: MKMapSnapshotter.Snapshot, toPlanRect rect: CGRect, originPoint: MKMapPoint, metersPerMapPoint: Double) -> NSImage {
+    private static func croppedImage(of snapshot: MKMapSnapshotter.Snapshot, toPlanRect rect: CGRect, originPoint: MKMapPoint, metersPerMapPoint: Double) -> PlatformImage {
         func imagePoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
             let mapPoint = MKMapPoint(x: originPoint.x + Double(x) / metersPerMapPoint, y: originPoint.y + Double(y) / metersPerMapPoint)
             return snapshot.point(for: mapPoint.coordinate)
         }
         let image = snapshot.image
-        // Points are in the image's AppKit space (origin bottom-left): the plan's top-left
-        // corner has the larger y.
         let topLeft = imagePoint(rect.minX, rect.minY)
         let bottomRight = imagePoint(rect.maxX, rect.maxY)
+        #if os(macOS)
+        // Points are in the image's AppKit space (origin bottom-left): the plan's top-left
+        // corner has the larger y.
         let source = CGRect(x: topLeft.x, y: bottomRight.y, width: bottomRight.x - topLeft.x, height: topLeft.y - bottomRight.y)
 
         let matchesWholeImage = abs(source.width - image.size.width) < 1 && abs(source.height - image.size.height) < 1
@@ -140,6 +151,16 @@ enum MapUnderlayLoader {
             image.draw(in: dest, from: source, operation: .copy, fraction: 1)
             return true
         }
+        #else
+        // UIKit points have a top-left origin, like the plan.
+        let source = CGRect(x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y)
+        let matchesWholeImage = abs(source.width - image.size.width) < 1 && abs(source.height - image.size.height) < 1
+        guard source.width > 1, source.height > 1, !matchesWholeImage, let bitmap = image.cgImage else { return image }
+        let pixels = CGRect(x: source.minX * image.scale, y: source.minY * image.scale,
+                            width: source.width * image.scale, height: source.height * image.scale).integral
+        guard let cropped = bitmap.cropping(to: pixels) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+        #endif
     }
 }
 
