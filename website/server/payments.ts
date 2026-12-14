@@ -1,6 +1,7 @@
 // The payment provider, behind a small interface so the licensing code never depends on
 // request data for anything about money. Stripe is the provider; tests use a fake.
 import Stripe from 'stripe';
+import type { StripePriceShape } from '../shared/pricing.js';
 
 export interface CheckoutInfo {
   sessionId: string;
@@ -43,6 +44,8 @@ export interface Payments {
   /** Throws unless the body carries a valid signature from the provider. */
   parseWebhook(rawBody: string, signature: string | null): Promise<PaymentEvent>;
   portalUrl(customerId: string, returnUrl: string): Promise<string>;
+  /** The Price as the provider has it (with its tiers), or null if there is no such Price. */
+  price(priceId: string): Promise<StripePriceShape | null>;
 }
 
 type Sub = { id: string; status: string; items: { data: { price: { id: string }; quantity?: number; current_period_end?: number }[] }; current_period_end?: number };
@@ -143,4 +146,41 @@ export class StripePayments implements Payments {
     const session = await this.stripe.billingPortal.sessions.create({ customer: customerId, return_url: returnUrl });
     return session.url;
   }
+
+  async price(priceId: string): Promise<StripePriceShape | null> {
+    let price: Stripe.Price;
+    try {
+      price = await this.stripe.prices.retrieve(priceId, { expand: ['tiers'] });
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404) return null;
+      throw error;
+    }
+    return stripePriceShape(price);
+  }
+}
+
+/** Amounts may come as integer cents or, for fractional prices, only as a decimal string. */
+function amount(whole: number | null | undefined, decimal: { toString(): string } | null | undefined): number | null {
+  if (typeof whole === 'number') return whole;
+  return decimal == null ? null : Number(decimal.toString());
+}
+
+export function stripePriceShape(price: Stripe.Price): StripePriceShape {
+  return {
+    id: price.id,
+    active: price.active,
+    currency: price.currency,
+    type: price.type,
+    interval: price.recurring?.interval ?? null,
+    intervalCount: price.recurring?.interval_count ?? null,
+    usageType: price.recurring?.usage_type ?? null,
+    billingScheme: price.billing_scheme ?? null,
+    tiersMode: price.tiers_mode ?? null,
+    transformQuantity: !!price.transform_quantity,
+    tiers: (price.tiers ?? []).map((t) => ({
+      upTo: t.up_to ?? null,
+      unitAmount: amount(t.unit_amount, t.unit_amount_decimal),
+      flatAmount: amount(t.flat_amount, t.flat_amount_decimal),
+    })),
+  };
 }

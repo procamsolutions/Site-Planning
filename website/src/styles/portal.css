@@ -338,9 +338,11 @@
 .plan-card__blurb { margin: 4px 0 0; color: var(--text-2); font-size: 14.5px; line-height: 1.45; }
 .plan-card__pricing { display: grid; gap: 2px; padding: 16px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .plan-card__price { font-family: var(--font-display); font-size: 44px; font-weight: 600; letter-spacing: -0.02em; margin: 0; line-height: 1; }
-.plan-card__unit { margin: 4px 0 0; color: var(--text-3); font-size: 14px; }
+.plan-card__unit { margin: 6px 0 0; color: var(--text); font-size: 16px; font-weight: 500; }
 .plan-card__detail { margin: 8px 0 0; font-size: 13.5px; color: var(--text-2); min-height: 1.5em; }
 .plan-card__save { color: var(--green); font-weight: 600; }
+.plan-card__band { margin: 6px 0 0; font-size: 12.5px; color: var(--text-3); line-height: 1.4; }
+.plan-card__total { color: var(--text); font-weight: 600; }
 .plan-card__features { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; align-content: start; font-size: 14.5px; line-height: 1.4; }
 .plan-card__features li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; }
 .plan-card__features li::before { content: '✓'; color: var(--green); font-weight: 700; }
@@ -368,6 +370,11 @@
 .purchase-total { display: flex; align-items: baseline; gap: 8px; padding: 14px 0; margin: 6px 0 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .purchase-total span { flex: 1; color: var(--text-2); }
 .purchase-total b { font-family: var(--font-display); font-size: 26px; }
+.purchase-total__note { margin: -6px 0 14px; font-size: 13px; color: var(--text-3); }
+.price-breakdown { width: 100%; border-collapse: collapse; margin: 14px 0 0; font-size: 14px; }
+.price-breakdown th { text-align: left; font-weight: 500; color: var(--text-2); padding: 4px 0; }
+.price-breakdown td { text-align: right; color: var(--text-2); padding: 4px 0 4px 12px; white-space: nowrap; }
+.price-breakdown td:last-child { color: var(--text); font-weight: 500; }
 .purchase-features { margin: 4px 0 14px; }
 .purchase .cycle-switch { margin-bottom: 4px; }
 

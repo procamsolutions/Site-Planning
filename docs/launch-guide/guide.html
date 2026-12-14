@@ -239,10 +239,32 @@
     <ul class="todo">
       <li>Create the Stripe account; add business details and a bank account for payouts.</li>
       <li>Product <b>Site Planning Individual</b>: two recurring prices, <b>$14.99 monthly</b> and <b>$139.99 yearly</b> → <code>STRIPE_PRICE_MONTHLY</code>, <code>STRIPE_PRICE_YEARLY</code>.</li>
-      <li>Product <b>Site Planning Team</b>: two recurring prices, per unit, with <b>volume tiers</b>: 1–10 at $9.99, 11–29 at $7.99, 30+ at $5.99 (monthly), and $99.99 / $79.99 / $59.99 (yearly) → <code>STRIPE_PRICE_TEAM_MONTHLY</code>, <code>STRIPE_PRICE_TEAM_YEARLY</code>. The website sends the team size as the quantity; the plan and size a buyer gets always come from Stripe, never from the browser.</li>
+      <li>Product <b>Site Planning Team</b>: one recurring Price per billing period, <b>graduated</b> (not volume), so each lower rate applies only to the seats in its band and an extra seat never lowers the bill. Set both up in <b>test mode</b> first. In Product catalog → Add price: Recurring, <b>Tiered pricing</b>, tier mode <b>Graduated</b>, per seat (licensed), USD, no flat fees:
+        <table>
+          <tr><th>Tier</th><th>First seat</th><th>Last seat</th><th class="num">Monthly, per seat</th><th class="num">Yearly, per seat</th><th class="num">Flat fee</th></tr>
+          <tr><td>1</td><td>1</td><td>10</td><td class="num">$9.99</td><td class="num">$99.99</td><td class="num">$0</td></tr>
+          <tr><td>2</td><td>11</td><td>29</td><td class="num">$7.99</td><td class="num">$79.99</td><td class="num">$0</td></tr>
+          <tr><td>3</td><td>30</td><td>∞</td><td class="num">$5.99</td><td class="num">$59.99</td><td class="num">$0</td></tr>
+        </table>
+        Monthly bills every 1 month → <code>STRIPE_PRICE_TEAM_GRADUATED_MONTHLY</code>; yearly bills every 1 year → <code>STRIPE_PRICE_TEAM_GRADUATED_YEARLY</code>. The same with the Stripe CLI (yearly: <code>interval=year</code>, amounts 9999 / 7999 / 5999):
+        <pre class="env" style="white-space: pre-wrap">stripe prices create --product prod_… -d currency=usd \
+  -d "recurring[interval]=month" -d "recurring[usage_type]=licensed" \
+  -d billing_scheme=tiered -d tiers_mode=graduated \
+  -d "tiers[0][up_to]=10"  -d "tiers[0][unit_amount]=999" \
+  -d "tiers[1][up_to]=29"  -d "tiers[1][unit_amount]=799" \
+  -d "tiers[2][up_to]=inf" -d "tiers[2][unit_amount]=599"</pre>
+        The website sends the <b>total seat count</b> as the quantity (5 to 500). Before opening a team checkout the server reads the Price back from Stripe and stays closed unless it matches this table exactly. Check a test checkout: 11 seats monthly must show <b>$107.89</b>, 30 seats <b>$257.70</b>, 30 seats yearly <b>$2,579.70</b> (before tax). The plan and number of seats a buyer gets always come from Stripe, never from the browser.
+        <br />Earlier <b>volume</b> Prices (<code>STRIPE_PRICE_TEAM_MONTHLY</code> / <code>_YEARLY</code>) must not be reused: they would charge a whole 30-seat team the $5.99 rate. If any subscriptions exist on them, leave those variables set so the server keeps recognising them; nothing is migrated and no new checkout uses them.</li>
       <li>Developers → API keys: copy the <b>secret key</b> into <code>STRIPE_SECRET_KEY</code>.</li>
     </ul>
   </div>
+
+  <div class="footer"><span>Auvren launch guide</span><span>7</span></div>
+</section>
+
+<section class="page">
+  <div class="eyebrow">Step by step · payments</div>
+  <h2>Week 2: Stripe, continued</h2>
 
   <div class="step">
     <div class="step-head"><div class="num-badge">7</div><h3>Webhook: how keys are delivered automatically</h3><span class="pill must">Must</span><span class="step-cost">Free</span></div>
@@ -265,7 +287,7 @@
   </div>
 
   <div class="callout"><b>What a buyer sees:</b> Buy on the website → sign in or create an account → Stripe checkout → back to the success page, which shows the key and the three steps to activate. The key is also always on their account page.</div>
-  <div class="footer"><span>Auvren launch guide</span><span>7</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>8</span></div>
 </section>
 
 <!-- 6. Apps -->
@@ -310,7 +332,7 @@
       <li>Paste the links into <code>website/src/config.ts</code> (<code>MAC_INSTALLER</code>, <code>WINDOWS_INSTALLER</code>); the buttons switch from "Coming soon" to Download.</li>
     </ul>
   </div>
-  <div class="footer"><span>Auvren launch guide</span><span>8</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>9</span></div>
 </section>
 
 <!-- 7. Launch -->
@@ -348,7 +370,7 @@
   </div>
 
   <div class="callout blue"><b>Change the prices any time:</b> make new prices in Stripe, update the two <code>STRIPE_PRICE_…</code> variables and <code>website/src/config.ts</code>. Existing subscribers keep their price.</div>
-  <div class="footer"><span>Auvren launch guide</span><span>9</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>10</span></div>
 </section>
 
 <!-- 8. Google / Microsoft sign-in -->
@@ -372,7 +394,7 @@
     <li>Add the client IDs and secrets to Vercel; then the buttons and endpoints get built (about 1–2 days of work, not done yet).</li>
     <li><b>Apple:</b> if the app is ever sold through Apple's App Store with Google sign-in, Apple also requires a privacy-focused option such as Sign in with Apple. Selling directly from the website, it isn't required.</li>
   </ul>
-  <div class="footer"><span>Auvren launch guide</span><span>10</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>11</span></div>
 </section>
 
 <!-- 9. Growth -->
@@ -386,7 +408,7 @@
     <tr><td><span class="pill soon">Soon</span></td><td><b>Key-delivery email</b> after purchase</td><td>The key arrives by email as well as on screen (uses Resend from step 5)</td><td class="num">Included</td></tr>
     <tr><td><span class="pill soon">Soon</span></td><td><b>Uptime monitor</b> (Better Stack, UptimeRobot)</td><td>Alert if sign-in or checkout goes down</td><td class="num">Free</td></tr>
     <tr><td><span class="pill soon">Soon</span></td><td><b>Website analytics</b> (Vercel Analytics or Plausible)</td><td>Which pages lead to trials and purchases</td><td class="num">Free → $9/mo</td></tr>
-    <tr><td><span class="pill later">Later</span></td><td><b>Team plans</b>: buy 5 or 20 seats in one checkout</td><td>Companies want one invoice; Stripe quantity-based subscriptions</td><td class="num">Same fees</td></tr>
+    <tr><td><span class="pill done">Done</span></td><td><b>Team plans</b>: buy 5 to 500 seats in one checkout</td><td>One invoice per company; one graduated Stripe Price per billing period, quantity = seats</td><td class="num">Same fees</td></tr>
     <tr><td><span class="pill later">Later</span></td><td><b>Admin page for you</b>: look up a customer, resend a key, reset devices</td><td>Faster support</td><td class="num">Build</td></tr>
     <tr><td><span class="pill later">Later</span></td><td><b>Shared cloud projects</b> with history across the team</td><td>Today projects are files; history travels with the file</td><td class="num">Storage costs</td></tr>
     <tr><td><span class="pill later">Later</span></td><td><b>iPad app on the App Store</b></td><td>Field use; App Store takes 15–30% of iPad sales</td><td class="num">Included in $99</td></tr>
@@ -402,7 +424,7 @@
     <tr><td>10,000</td><td class="num">~$300–600/mo</td><td class="num">~$18/mo</td><td class="num">negotiate with Stripe</td></tr>
   </table>
   <p class="muted" style="font-size:9.5pt">Estimates. Hosting and database grow slowly because the apps only check in every few hours; projects never pass through your servers.</p>
-  <div class="footer"><span>Auvren launch guide</span><span>11</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>12</span></div>
 </section>
 
 <!-- 10. Reference -->
@@ -424,8 +446,10 @@ STRIPE_SECRET_KEY=sk_live_…<br />
 STRIPE_WEBHOOK_SECRET=whsec_…<br />
 STRIPE_PRICE_MONTHLY=price_…<br />
 STRIPE_PRICE_YEARLY=price_…<br />
-STRIPE_PRICE_TEAM_MONTHLY=price_…          <span class="c"># per person, volume tiers</span><br />
-STRIPE_PRICE_TEAM_YEARLY=price_…
+STRIPE_PRICE_TEAM_GRADUATED_MONTHLY=price_…  <span class="c"># graduated: 1–10 / 11–29 / 30+</span><br />
+STRIPE_PRICE_TEAM_GRADUATED_YEARLY=price_…<br />
+<span class="c"># Only if subscriptions already exist on the old volume Prices:</span><br />
+<span class="c"># STRIPE_PRICE_TEAM_MONTHLY=price_…  STRIPE_PRICE_TEAM_YEARLY=price_…</span>
   </div>
   <h3>In the code</h3>
   <table>
@@ -442,7 +466,7 @@ STRIPE_PRICE_TEAM_YEARLY=price_…
     <tr><td>Offline use</td><td>Up to 14 days between check-ins; 3 days' grace after a failed renewal</td></tr>
     <tr><td>Key shown after purchase</td><td>On the success page for 7 days, on the account page always</td></tr>
   </table>
-  <div class="footer"><span>Auvren launch guide</span><span>12</span></div>
+  <div class="footer"><span>Auvren launch guide</span><span>13</span></div>
 </section>
 
 </body>

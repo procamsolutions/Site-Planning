@@ -9,9 +9,15 @@
 //   RESEND_API_KEY, MAIL_FROM
 //                           Sends verification and reset codes (Resend). Without them sign-up answers
 //                           503 in production; in local development codes are printed to the console.
-//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_MONTHLY, STRIPE_PRICE_YEARLY,
-//   STRIPE_PRICE_TEAM_MONTHLY, STRIPE_PRICE_TEAM_YEARLY (per person, volume tiers 5–10 / 11–29 / 30+)
+//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_MONTHLY, STRIPE_PRICE_YEARLY
 //                           Optional until Stripe is set up; purchases answer 503 without them.
+//   STRIPE_PRICE_TEAM_GRADUATED_MONTHLY, STRIPE_PRICE_TEAM_GRADUATED_YEARLY
+//                           One graduated team Price per billing period: tier ends 10 / 29 / unlimited at the
+//                           rates in shared/pricing.ts, no flat fees, quantity = total seats. Team checkout
+//                           stays closed until Stripe confirms the Price matches that schedule.
+//   STRIPE_PRICE_TEAM_MONTHLY, STRIPE_PRICE_TEAM_YEARLY (legacy, optional)
+//                           Earlier per-person volume Prices. Never used for a new checkout; still recognised
+//                           so any subscription already on them keeps its seats and renewals. Not migrated.
 import { loadKeyMaterial, type Plan } from './crypto.js';
 import { Accounts, ResendMailer, type Mailer } from './accounts.js';
 import { Licensing } from './licensing.js';
@@ -36,10 +42,19 @@ export async function createContext(env: Env, query: Query, devMailer: Mailer | 
   if (env.STRIPE_PRICE_MONTHLY) priceFor.monthly = env.STRIPE_PRICE_MONTHLY;
   if (env.STRIPE_PRICE_YEARLY) priceFor.yearly = env.STRIPE_PRICE_YEARLY;
   const prices = Object.fromEntries(Object.entries(priceFor).map(([plan, price]) => [price, plan as Plan]));
-  // Team plans: one per-person price per billing period, with the 5–10 / 11–29 / 30+ volume tiers set in Stripe.
+  // Team plans. Legacy volume Prices are recognised for existing subscriptions only; new checkouts
+  // use the graduated Prices, and never one whose ID is also listed as a legacy Price.
+  const legacyTeam = [env.STRIPE_PRICE_TEAM_MONTHLY, env.STRIPE_PRICE_TEAM_YEARLY].filter(Boolean);
+  const teamPriceFor: Partial<Record<Plan, string>> = {};
+  for (const [cycle, id] of [['monthly', env.STRIPE_PRICE_TEAM_GRADUATED_MONTHLY], ['yearly', env.STRIPE_PRICE_TEAM_GRADUATED_YEARLY]] as const) {
+    if (!id) continue;
+    if (legacyTeam.includes(id)) console.error(`team ${cycle} checkout closed: the graduated Price ID is also set as a legacy volume Price`);
+    else teamPriceFor[cycle] = id;
+  }
   const teamPrices: Record<string, Plan> = {};
   if (env.STRIPE_PRICE_TEAM_MONTHLY) teamPrices[env.STRIPE_PRICE_TEAM_MONTHLY] = 'monthly';
   if (env.STRIPE_PRICE_TEAM_YEARLY) teamPrices[env.STRIPE_PRICE_TEAM_YEARLY] = 'yearly';
+  for (const [cycle, id] of Object.entries(teamPriceFor)) teamPrices[id] = cycle as Plan;
   const payments = env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET
     ? new StripePayments(env.STRIPE_SECRET_KEY, env.STRIPE_WEBHOOK_SECRET) : null;
 
@@ -48,7 +63,7 @@ export async function createContext(env: Env, query: Query, devMailer: Mailer | 
   const now = () => Math.floor(Date.now() / 1000);
   return {
     licensing: new Licensing(store, keys, prices, now, teamPrices), accounts: new Accounts(store, mailer, now),
-    store, payments, priceFor, teamPriceFor: { monthly: env.STRIPE_PRICE_TEAM_MONTHLY, yearly: env.STRIPE_PRICE_TEAM_YEARLY },
+    store, payments, priceFor, teamPriceFor,
     siteURL, ipSalt: salt, now,
   };
 }

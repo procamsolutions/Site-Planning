@@ -18,6 +18,8 @@ export interface PlatformInfo {
  * `null` that platform's button says "Coming soon". The apps need a license key after their
  * free week, so the installers themselves can be public.
  */
+import { INDIVIDUAL_CENTS, TEAM_TIERS } from '../shared/pricing';
+
 const MAC_INSTALLER = null as string | null;
 const WINDOWS_INSTALLER = null as string | null;
 
@@ -37,8 +39,9 @@ export const siteConfig = {
     /** Proposed launch prices: not yet a confirmed commercial offer. */
     status: 'proposed' as 'proposed' | 'confirmed',
     currency: 'USD',
-    monthly: 14.99,
-    yearly: 139.99,
+    /** Individual, in dollars for display. The schedule itself, in cents, is shared/pricing.ts. */
+    monthly: INDIVIDUAL_CENTS.monthly / 100,
+    yearly: INDIVIDUAL_CENTS.yearly / 100,
     planName: 'Individual',
     features: [
       'Camera planning and coverage tools',
@@ -47,29 +50,37 @@ export const siteConfig = {
       'Local project files',
     ],
     /**
-     * Plans on the Pricing page, per person. Keys are sold only on the website. Team plans let the
-     * buyer create a key for each employee from their account, up to the plan's number of people.
+     * Plans on the Pricing page. Keys are sold only on the website. Team plans let the buyer create
+     * a key for each employee from their account, up to the number of seats bought.
+     *
+     * Team prices are graduated (shared/pricing.ts): seats 1–10 at the Team rate, seats 11–29 at the
+     * Business rate and seats 30+ at the Enterprise rate. Each lower rate applies only to the seats in
+     * its band, never to the whole team. `tier` points at the band a plan's headline rate comes from.
      */
     plans: [
       {
-        id: 'individual', name: 'Individual', people: '1 person', minPeople: 1, monthly: 14.99, yearly: 139.99,
+        id: 'individual', name: 'Individual', people: '1 person', minPeople: 1, tier: null,
+        cents: INDIVIDUAL_CENTS,
         blurb: 'For an installer working on their own.',
         features: ['The full app on macOS and Windows', 'Use it on up to 2 computers', 'Project history with your employee ID'],
       },
       {
-        id: 'team', name: 'Team', people: '5–10 people', minPeople: 5, monthly: 9.99, yearly: 99.99, highlight: true,
+        id: 'team', name: 'Team', people: '5–10 seats', minPeople: 5, tier: 0,
+        cents: TEAM_TIERS[0].cents,
         blurb: 'For small installation crews.',
         features: ['Everything in Individual', 'Create a key for each employee from your account', 'See who changed what in every project', 'One bill for the whole team'],
       },
       {
-        id: 'business', name: 'Business', people: '11–29 people', minPeople: 11, monthly: 7.99, yearly: 79.99,
+        id: 'business', name: 'Business', people: '11–29 seats', minPeople: 11, tier: 1, highlight: true,
+        cents: TEAM_TIERS[1].cents,
         blurb: 'For growing integrators.',
         features: ['Everything in Team', 'Move keys between employees any time', 'Add or remove people as you grow'],
       },
       {
-        id: 'enterprise', name: 'Enterprise', people: '30+ people', minPeople: 30, monthly: 5.99, yearly: 59.99,
+        id: 'enterprise', name: 'Enterprise', people: '30+ seats', minPeople: 30, tier: 2,
+        cents: TEAM_TIERS[2].cents,
         blurb: 'For large companies. 50+? Talk to us.',
-        features: ['Everything in Business', 'Our lowest price per person', 'Custom terms for 50 or more people'],
+        features: ['Everything in Business', 'Our lowest rate for each seat from the 30th', 'Custom terms for 50 or more people'],
       },
     ],
   },

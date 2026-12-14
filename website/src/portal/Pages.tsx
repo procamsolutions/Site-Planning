@@ -3,6 +3,9 @@ import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode
 import { Logo } from '../components/Logo';
 import { DownloadCards } from '../components/Download';
 import { siteConfig } from '../config';
+import {
+  formatCents, maxYearlySavingsPercent, teamBreakdown, teamTotalCents, yearlySavingsPercent, TEAM_TIERS, type Cycle, type TierLine,
+} from '../../shared/pricing';
 import { api, ApiError, currentAccount, formatDate, message, type AccountInfo, type LicenseInfo } from './api';
 import { AuthForms, VerifyEmail } from './AuthForms';
 
@@ -358,9 +361,13 @@ export function PurchasePage() {
   useEffect(() => setPeople(TEAM_RANGES[planID]?.[0] ?? 1), [planID]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const each = cycle === 'monthly' ? plan.monthly : plan.yearly;
-  const total = Math.round(each * people * 100) / 100;
   const team = planID !== 'individual';
+  // Totals come from the shared schedule, in cents: the same numbers the server's Stripe Price charges.
+  const lines: TierLine[] = team ? teamBreakdown(people, cycle) : [];
+  const totalFor = (c: Cycle) => (team ? teamTotalCents(people, c) : plan.cents[c]);
+  const total = totalFor(cycle);
+  const savingPercent = yearlySavingsPercent(totalFor('monthly'), totalFor('yearly'));
+  const savingCents = totalFor('monthly') * 12 - totalFor('yearly');
 
   const checkout = async () => {
     setBusy(true);
@@ -385,7 +392,7 @@ export function PurchasePage() {
             {(['monthly', 'yearly'] as const).map((c) => (
               <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
                 {c === 'monthly' ? 'Monthly' : 'Yearly'}
-                {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+                {c === 'yearly' && <span className="cycle-switch__save">Save {savingPercent}%</span>}
               </button>
             ))}
           </div>
@@ -395,28 +402,47 @@ export function PurchasePage() {
               <label key={p.id} className={`plan-option${planID === p.id ? ' is-on' : ''}`}>
                 <input type="radio" name="plan" value={p.id} checked={planID === p.id} onChange={() => setPlanID(p.id)} />
                 <span className="plan-option__name">{p.name} · {p.people}</span>
-                <span className="plan-option__price num">{money(cycle === 'monthly' ? p.monthly : p.yearly)}
-                  <small>{p.id === 'individual' ? '' : '/person'}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
+                <span className="plan-option__price num">{formatCents(p.cents[cycle])}
+                  <small>{seatUnit(p.tier, 'short')}/{cycle === 'monthly' ? 'mo' : 'yr'}</small></span>
               </label>
             ))}
           </fieldset>
           {team && (
             <div className="people-picker">
-              <label htmlFor="people">Number of people</label>
+              <label htmlFor="people">Number of seats</label>
               <div className="people-picker__row">
-                <button type="button" className="btn btn--ghost btn--sm" aria-label="Fewer people" disabled={people <= range[0]}
+                <button type="button" className="btn btn--ghost btn--sm" aria-label="Fewer seats" disabled={people <= range[0]}
                   onClick={() => setPeople(Math.max(range[0], people - 1))}>−</button>
                 <input id="people" type="number" inputMode="numeric" min={range[0]} max={range[1]} value={people}
                   onChange={(e) => setPeople(Math.min(range[1], Math.max(range[0], Math.trunc(Number(e.target.value) || range[0]))))} />
-                <button type="button" className="btn btn--ghost btn--sm" aria-label="More people" disabled={people >= range[1]}
+                <button type="button" className="btn btn--ghost btn--sm" aria-label="More seats" disabled={people >= range[1]}
                   onClick={() => setPeople(Math.min(range[1], people + 1))}>+</button>
                 <span className="muted">{plan.people}</span>
               </div>
             </div>
           )}
+          {team && (
+            <table className="price-breakdown num" aria-label="How the total is worked out">
+              <tbody>
+                {lines.map((l) => (
+                  <tr key={l.from}>
+                    <th scope="row">{l.from === l.to ? `Seat ${l.from}` : `Seats ${l.from}–${l.to}`}</th>
+                    <td>{l.seats} × {formatCents(l.unitCents)}</td>
+                    <td>{formatCents(l.subtotalCents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <p className="purchase-total num">
-            <span>Total</span>
-            <b>{money(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
+            <span>Total{team ? ` for ${people} seats` : ''}</span>
+            <b>{formatCents(total)}</b> / {cycle === 'monthly' ? 'month' : 'year'}
+          </p>
+          <p className="purchase-total__note num">
+            Before tax.{' '}
+            {cycle === 'yearly'
+              ? `Saves ${formatCents(savingCents)} (${savingPercent}%) versus paying monthly.`
+              : `Yearly would save ${formatCents(savingCents)} (${savingPercent}%).`}
           </p>
           <ul className="plan-card__features purchase-features">{plan.features.map((f) => <li key={f}>{f}</li>)}</ul>
           <p className="fineprint">
@@ -435,7 +461,7 @@ export function PurchasePage() {
                 <p>Buying as <strong>{a.name}</strong> ({a.email}).</p>
                 {error && <p className="form-result form-result--error" role="alert">{error}</p>}
                 <button className="btn btn--primary btn--block btn--lg" onClick={checkout} disabled={busy}>
-                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${money(total)}`}
+                  {busy ? 'Opening checkout…' : `Continue to secure checkout · ${formatCents(total)}`}
                 </button>
                 <p className="fineprint">Payment is handled by Stripe. Auvren never sees your card details.</p>
               </>
@@ -540,7 +566,21 @@ export function DownloadPage() {
 
 // MARK: Pricing
 
-type Cycle = 'monthly' | 'yearly';
+/** "/seat" for the first band, "/additional seat" for the lower bands: those rates never cover the whole team. */
+function seatUnit(tier: number | null, form: 'short' | 'long'): string {
+  if (tier === null) return form === 'short' ? '' : 'per';
+  if (tier === 0) return form === 'short' ? '/seat' : 'per seat';
+  return form === 'short' ? '/additional seat' : 'per additional seat';
+}
+
+/** Which seats a band's rate covers, and what the seats before it cost. */
+function bandNote(tier: number, cycle: Cycle): string {
+  const band = TEAM_TIERS[tier];
+  const seats = band.upTo === null ? `Seats ${band.from} and up` : `Seats ${band.from}–${band.upTo}`;
+  if (tier === 0) return `${seats}, 5-seat minimum`;
+  const before = TEAM_TIERS.slice(0, tier).map((t) => `${t.from}–${t.upTo} at ${formatCents(t.cents[cycle])}`).join(', ');
+  return `${seats} · seats ${before}`;
+}
 
 export function PricingPage() {
   const { account, signOut } = useAccount();
@@ -550,12 +590,12 @@ export function PricingPage() {
     <header className="pricing-hero">
       <p className="eyebrow">Pricing</p>
       <h1 className="pricing-hero__title">Simple pricing that grows with your team</h1>
-      <p className="lede">One price per person, and the bigger the team, the less each person costs. Try it free for 7 days first.</p>
+      <p className="lede">Team plans start at 5 seats. Seats 11–29 and seats from the 30th cost less, so each extra person costs less as your team grows, and adding a seat never lowers your bill. Try it free for 7 days first.</p>
       <div className="cycle-switch" role="radiogroup" aria-label="Billing period">
         {(['monthly', 'yearly'] as const).map((c) => (
           <button key={c} role="radio" aria-checked={cycle === c} className={cycle === c ? 'is-on' : undefined} onClick={() => setCycle(c)}>
             {c === 'monthly' ? 'Monthly' : 'Yearly'}
-            {c === 'yearly' && <span className="cycle-switch__save">2 months free</span>}
+            {c === 'yearly' && <span className="cycle-switch__save">Save up to {maxYearlySavingsPercent()}%</span>}
           </button>
         ))}
       </div>
@@ -565,10 +605,12 @@ export function PricingPage() {
     <Shell title="Pricing" account={account} onSignOut={signOut} hero={hero}>
       <div className="plan-grid">
         {plans.map((plan) => {
-          const price = cycle === 'monthly' ? plan.monthly : plan.yearly;
-          const team = plan.id !== 'individual';
+          const price = plan.cents[cycle];
+          const team = plan.tier !== null;
           const highlight = 'highlight' in plan && plan.highlight;
-          const saving = Math.round((plan.monthly * 12 - plan.yearly) * 100) / 100;
+          const per = cycle === 'monthly' ? 'month' : 'year';
+          const exampleTotal = team ? teamTotalCents(plan.minPeople, cycle) : price;
+          const saving = plan.cents.monthly * 12 - plan.cents.yearly;
           return (
             <article key={plan.id} className={`plan-card${highlight ? ' plan-card--highlight' : ''}`}>
               {highlight && <span className="plan-card__badge">Most popular</span>}
@@ -578,12 +620,15 @@ export function PricingPage() {
                 <p className="plan-card__blurb">{plan.blurb}</p>
               </header>
               <div className="plan-card__pricing">
-                <p className="plan-card__price num">{money(price)}</p>
-                <p className="plan-card__unit">{team ? 'per person, ' : ''}per {cycle === 'monthly' ? 'month' : 'year'}</p>
+                <p className="plan-card__price num">{formatCents(price)}</p>
+                <p className="plan-card__unit">{team ? `${seatUnit(plan.tier, 'long')} / ${per}` : `per ${per}`}</p>
+                {plan.tier !== null && <p className="plan-card__band num">{bandNote(plan.tier, cycle)}</p>}
                 <p className="plan-card__detail num">
-                  {cycle === 'yearly'
-                    ? <>{money(Math.round((price / 12) * 100) / 100)}/month · <span className="plan-card__save">save {money(saving)}{team ? '/person' : ''}</span></>
-                    : team ? `From ${money(Math.round(price * plan.minPeople * 100) / 100)}/month for ${plan.minPeople} people` : 'Billed monthly · cancel any time'}
+                  {team
+                    ? <>{plan.minPeople} seats: <b className="plan-card__total">{formatCents(exampleTotal)}/{per} total</b></>
+                    : cycle === 'yearly'
+                      ? <>{formatCents(Math.round(price / 12))}/month · <span className="plan-card__save">save {formatCents(saving)} ({yearlySavingsPercent(plan.cents.monthly, plan.cents.yearly)}%)</span></>
+                      : 'Billed monthly · cancel any time'}
                 </p>
               </div>
               <a className={`btn ${highlight ? 'btn--primary' : 'btn--ghost'} btn--block`} href={`/purchase.html?plan=${plan.id}&cycle=${cycle}`}>
@@ -620,6 +665,14 @@ export function PricingPage() {
 }
 
 const FAQ: [string, string][] = [
+  ['How is a team priced?', (() => {
+    const [a, b, c] = TEAM_TIERS;
+    const m = (t: typeof a) => formatCents(t.cents.monthly), y = (t: typeof a) => formatCents(t.cents.yearly);
+    return `By seat, in bands. Seats ${a.from}–${a.upTo} are ${m(a)} a month each, seats ${b.from}–${b.upTo} are ${m(b)} each and every seat from the ${c.from}th is ${m(c)}, `
+      + `so 11 seats cost ${formatCents(teamTotalCents(11, 'monthly'))} a month and 30 cost ${formatCents(teamTotalCents(30, 'monthly'))}. `
+      + 'The lower rates apply only to the seats in their band, never to the whole team, so adding a seat always adds to the bill. '
+      + `Yearly is ${y(a)}, ${y(b)} and ${y(c)} per seat in the same bands.`;
+  })()],
   ['How do team keys work?', 'After you buy a team plan, create a key for each employee on your account page and assign it to their email. They sign in to the app with that email and enter the key. You can move a key to someone else at any time.'],
   ['What happens after the free week?', 'The app asks for a license key. Your projects stay on your computer and open again as soon as a key is entered.'],
   ['Can I change plans or team size?', 'Yes. Add or remove people, or switch between monthly and yearly, from Billing on your account page. Stripe adjusts the next bill.'],
