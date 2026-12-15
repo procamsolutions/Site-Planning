@@ -207,6 +207,10 @@ struct DoorInspector: View {
                     )
                 }
                 Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(door.wallID) }
+                Button(door.kind.isWindow ? "Place More Like This Window" : "Place More Like This Door", systemImage: "plus.square.on.square") {
+                    store.copyDoor(door)
+                }
+                .help("Switch to Add Door / Window; every wall you click gets a copy with this type, size and sill")
             } header: {
                 Text("Position & Size")
             } footer: {

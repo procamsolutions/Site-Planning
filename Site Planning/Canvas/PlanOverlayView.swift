@@ -146,6 +146,14 @@ struct PlanOverlayView: View {
             store.handleItemClick(item, extending: extending)
             return
         }
+        // Add Door / Window: tapping an existing one copies it (on iPad this tap wins over the
+        // door's own tap, so find it here).
+        if store.tool == .door,
+           let item = store.item(at: meters, deviceRadius: projection.meters(forViewDistance: deviceTapDistance) ?? 0, lineRadius: 0),
+           case .door = item {
+            store.handleItemClick(item)
+            return
+        }
         // Cameras and doors find walls from a little farther away; ⌥ turns camera snapping off.
         let snapDistance = store.tool == .camera || store.tool == .door ? cameraWallSnapDistance : wallJoinDistance
         store.handleCanvasClick(

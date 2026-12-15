@@ -381,3 +381,99 @@ enum PlatformInfo {
         #endif
     }
 }
+
+// MARK: - Secondary click
+
+extension View {
+    /// Runs `action` on a right-click (Mac) or secondary click from an iPad trackpad or mouse
+    /// inside this view. The click is consumed only when `action` returns `true`.
+    func onSecondaryClick(_ action: @escaping () -> Bool) -> some View {
+        background(SecondaryClickView(action: action))
+    }
+}
+
+#if os(macOS)
+private struct SecondaryClickView: NSViewRepresentable {
+    var action: () -> Bool
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) { view.action = action }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.removeMonitor() }
+
+    /// Watches this window's right-clicks with a local monitor (it takes no part in hit-testing,
+    /// so the canvas and map above it keep their own clicks).
+    final class MonitorView: NSView {
+        var action: () -> Bool = { false }
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window, !self.isHidden,
+                      self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
+                return self.action() ? nil : event
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+#else
+private struct SecondaryClickView: UIViewRepresentable {
+    var action: () -> Bool
+
+    func makeUIView(context: Context) -> RecognizerView {
+        let view = RecognizerView()
+        view.action = action
+        return view
+    }
+
+    func updateUIView(_ view: RecognizerView, context: Context) { view.action = action }
+
+    /// A secondary-button tap recognizer on the window, limited to this view's bounds.
+    final class RecognizerView: UIView, UIGestureRecognizerDelegate {
+        var action: () -> Bool = { false }
+        private lazy var recognizer: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(secondaryTapped))
+            tap.buttonMaskRequired = .secondary
+            tap.delegate = self
+            return tap
+        }()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            isUserInteractionEnabled = false
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recognizer.view?.removeGestureRecognizer(recognizer)
+            window?.addGestureRecognizer(recognizer)
+        }
+
+        @objc private func secondaryTapped() { _ = action() }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !isHidden && bounds.contains(touch.location(in: self))
+        }
+    }
+}
+#endif

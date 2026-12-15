@@ -107,6 +107,12 @@ struct CanvasContainerView: View {
                 DORILegend().padding(12)
             }
         }
+        // Draw Wall: right-click takes back the last wall placed.
+        .onSecondaryClick {
+            guard store.canRemoveLastWall else { return false }
+            store.removeLastPlacedWall()
+            return true
+        }
     }
 }
 

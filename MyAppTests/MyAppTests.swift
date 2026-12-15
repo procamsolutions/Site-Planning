@@ -726,6 +726,53 @@ struct DoorTests {
         #expect(Door(wallID: wall.id, centerOffsetMeters: 2).effectiveSillHeightMeters == 0)
     }
 
+    @Test("Right-click undo removes the last walls placed and continues the chain from there")
+    func removeLastWall() throws {
+        let (store, first) = try storeWithWall()   // Wall tool, chain at (10, 0).
+        store.handleCanvasClick(at: CGPoint(x: 10, y: 6))
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 6))
+        #expect(store.project.walls.count == 3)
+        store.removeLastPlacedWall()
+        #expect(store.project.walls.count == 2)
+        #expect(store.pendingWallStart == CGPoint(x: 10, y: 6))
+        store.handleCanvasClick(at: CGPoint(x: 4, y: 9))   // Carries on from the restored corner.
+        #expect(store.project.walls.last?.start == CGPoint(x: 10, y: 6))
+        store.removeLastPlacedWall()
+        store.removeLastPlacedWall()
+        store.removeLastPlacedWall()
+        #expect(store.project.walls.isEmpty && !store.canRemoveLastWall)
+        // Only walls from this Draw Wall session: switching tools forgets them.
+        store.handleCanvasClick(at: CGPoint(x: 0, y: 0))
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0))
+        store.tool = .select
+        store.tool = .wall
+        #expect(!store.canRemoveLastWall)
+        _ = first
+    }
+
+    @Test("Clicking a window with Add Door / Window copies its type, size and sill to new ones")
+    func copyWindow() throws {
+        let (store, _) = try storeWithWall()
+        store.tool = .door
+        store.newDoorKind = .window
+        store.handleCanvasClick(at: CGPoint(x: 3, y: 0), joinRadius: 0.4)
+        let id = try #require(store.project.doors.first?.id)
+        store.project.doors[0].widthMeters = 1.4
+        store.project.doors[0].heightMeters = 0.8
+        store.project.doors[0].sillHeightMeters = 1.3
+        store.newDoorKind = .single
+        store.handleItemClick(.door(id))
+        #expect(store.newDoorKind == .window)
+        store.handleCanvasClick(at: CGPoint(x: 8, y: 0), joinRadius: 0.4)
+        let copy = try #require(store.project.doors.last)
+        #expect(copy.id != id && copy.kind == .window)
+        #expect(copy.widthMeters == 1.4 && copy.heightMeters == 0.8 && copy.sillHeightMeters == 1.3)
+        // Picking another type places standard ones again.
+        store.newDoorKind = .double
+        store.handleCanvasClick(at: CGPoint(x: 5.5, y: 0), joinRadius: 0.4)
+        #expect(store.project.doors.last?.widthMeters == DoorKind.double.defaultWidthMeters)
+    }
+
     @Test("3D cuts the opening with a header and draws the door")
     func doorIn3D() throws {
         let (store, wall) = try storeWithWall()

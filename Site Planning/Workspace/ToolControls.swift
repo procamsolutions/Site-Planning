@@ -138,6 +138,7 @@ struct TouchToolBar: View {
                 } else if store.tool.hasOptions {
                     ToolOptions(store: store)
                         .fixedSize()  // Keeps "Full Wall" etc. on one line.
+                    if store.canRemoveLastWall { undoWallButton }
                 } else if store.viewMode != .blueprint {
                     hint
                 }
@@ -169,10 +170,18 @@ struct TouchToolBar: View {
         ToolPicker(store: store)
     }
 
+    /// Takes back the last wall (right-click on a Mac or with a trackpad).
+    private var undoWallButton: some View {
+        Button("Undo Wall", systemImage: "arrow.uturn.backward") { store.removeLastPlacedWall() }
+            .buttonStyle(.bordered)
+            .fixedSize()
+    }
+
     @ViewBuilder private var drawingControls: some View {
         Button("Done", systemImage: "checkmark") { finishDrawing() }
             .buttonStyle(.borderedProminent)
             .fixedSize()
+        if store.canRemoveLastWall { undoWallButton }
         Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
             .buttonStyle(.bordered)
             .fixedSize()
