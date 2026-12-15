@@ -131,19 +131,82 @@ export function LicenseGate({ state }: { state: LicenseState }) {
       </section>
       <section className="license-option">
         <h3>🔑&nbsp; Enter a license key</h3>
-        <p className="secondary">Monthly and yearly keys look like AUV-M-… or AUV-Y-…. A key works only for the email it’s assigned to.</p>
-        <form onSubmit={(e) => { const v = values(e); void run(() => api.activate(v.key)) }}>
-          <input name="key" aria-label="License key" className="mono" placeholder="AUV-Y-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" required minLength={20} maxLength={80} spellCheck={false} />
-          <div className="buttons">
-            <button className="primary" type="submit" disabled={busy}>Activate</button>
-            <span className="spacer" />
-            <button type="button" className="link" onClick={() => api.open('purchase')}>Buy a Key</button>
-            <button type="button" className="link" onClick={() => api.open('account')}>Manage Keys</button>
-          </div>
-        </form>
+        <KeyForm busy={busy} run={run} />
       </section>
       <button className="link" onClick={() => run(api.signOut)}>Sign Out</button>
     </Frame>
+  )
+}
+
+/** The license key box, on the welcome screen and in the Enter License Key dialog. */
+function KeyForm({ busy, run }: { busy: boolean; run: (call: () => Promise<LicenseResult>) => Promise<void> }) {
+  const api = window.api.license
+  return (
+    <>
+      <p className="secondary">Monthly and yearly keys look like AUV-M-… or AUV-Y-…. A key works only for the email it’s assigned to.</p>
+      <form onSubmit={(e) => { const v = values(e); void run(() => api.activate(v.key)) }}>
+        <input name="key" aria-label="License key" className="mono" placeholder="AUV-Y-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" required minLength={20} maxLength={80} spellCheck={false} />
+        <div className="buttons">
+          <button className="primary" type="submit" disabled={busy}>Activate</button>
+          <span className="spacer" />
+          <button type="button" className="link" onClick={() => api.open('purchase')}>Buy a Key</button>
+          <button type="button" className="link" onClick={() => api.open('account')}>Manage Keys</button>
+        </div>
+      </form>
+    </>
+  )
+}
+
+const shortDate = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' })
+
+/**
+ * Above the workspace: why projects are read-only and how to fix it, or a warning a few days
+ * before the license would stop working. Nothing when all is well.
+ */
+export function LicenseBanner({ state, onEnterKey }: { state: LicenseState; onEnterKey: () => void }) {
+  const { busy, error, run } = useAction()
+  const api = window.api.license
+  const retry = <button disabled={busy} onClick={() => run(api.retry)}>Try Again</button>
+  if (state.phase === 'readOnly') {
+    return (
+      <div className="license-banner read-only" role="status">
+        <p><strong>Read-only.</strong> {state.reason} You can still open, view and export projects.</p>
+        {error && <p className="bad">{error}</p>}
+        <div className="buttons">
+          <button className="primary" onClick={onEnterKey}>Enter License Key…</button>
+          <button onClick={() => api.open('purchase')}>Buy or Renew…</button>
+          {retry}
+        </div>
+      </div>
+    )
+  }
+  if (state.phase !== 'licensed' || !state.endsSoon) return null
+  const date = shortDate(state.expiresAt)
+  const message = state.plan === 'trial' ? `Your free week ends ${date}.`
+    : state.offline ? `Auvren needs to reach the internet by ${date} to keep your license active.`
+    : `Your license runs out ${date}.`
+  return (
+    <div className="license-banner" role="status">
+      <p>{message} After that, projects open read-only until it’s renewed.</p>
+      {error && <p className="bad">{error}</p>}
+      <div className="buttons">
+        {state.plan === 'trial' ? <button onClick={onEnterKey}>Enter License Key…</button> : retry}
+        <button onClick={() => api.open('purchase')}>{state.plan === 'trial' ? 'Buy a Key…' : 'Renew…'}</button>
+      </div>
+    </div>
+  )
+}
+
+/** Enter a key without leaving the project (from the read-only banner). */
+export function KeyDialog({ onClose }: { onClose: () => void }) {
+  const { busy, error, run } = useAction()
+  return (
+    <Dialog title="Enter License Key" onClose={onClose}>
+      <div className="license-card" aria-busy={busy}>
+        <KeyForm busy={busy} run={async (call) => { await run(call) }} />
+        {error && <p className="license-error" role="alert">{error}</p>}
+      </div>
+    </Dialog>
   )
 }
 
@@ -163,15 +226,16 @@ const PLAN = { trial: 'Free trial', monthly: 'Monthly key', yearly: 'Yearly key'
 
 export function AccountDialog({ state, onClose }: { state: LicenseState; onClose: () => void }) {
   const { busy, error, run } = useAction()
-  if (state.phase !== 'licensed') return null
-  const date = new Date(state.expiresAt * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' })
+  if (state.phase !== 'licensed' && state.phase !== 'readOnly') return null
+  const date = state.phase === 'licensed' ? shortDate(state.expiresAt) : ''
   return (
     <Dialog title="Account & License" onClose={onClose}>
       <fieldset>
         <p><span>Name</span><span>{state.account.name}</span></p>
         <p><span>Email</span><span>{state.account.email}</span></p>
         <p><span>Employee ID</span><span className="mono">{state.account.employeeID}</span></p>
-        <p><span>License</span><span>{PLAN[state.plan]} · {state.plan === 'trial' ? `ends ${date}` : `next check by ${date}`}</span></p>
+        <p><span>License</span><span>{state.phase === 'readOnly' ? 'Read-only'
+          : `${PLAN[state.plan]} · ${state.plan === 'trial' ? `ends ${date}` : `next check by ${date}`}`}</span></p>
       </fieldset>
       {error && <p className="bad" role="alert">{error}</p>}
       <div className="buttons">

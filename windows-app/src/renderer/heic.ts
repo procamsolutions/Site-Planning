@@ -1,8 +1,9 @@
 import { isHEICBytes } from '../shared/format/heic'
 import Decoder from './heic.worker?worker'
 import type { HEICReply } from './heic.worker'
+import { bytesFromBase64 } from './base64'
 
-const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+const bytesOf = bytesFromBase64
 
 export const isHEIC = (base64: string): boolean => {
   try { return isHEICBytes(bytesOf(base64.slice(0, 64))) } catch { return false }

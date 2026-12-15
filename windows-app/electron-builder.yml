@@ -1,7 +1,11 @@
-# Windows installer. Nothing here publishes anything.
+# Windows installer. Nothing here publishes or signs anything: electron-builder.release.yml adds
+# signing, the EULA and the update feed for real releases.
+#
+# appId must never change after the first release: Windows ties upgrades, the uninstaller and
+# the taskbar to it. (It keeps the app's earlier name on purpose.)
 appId: com.procamsolutions.siteplanning
 productName: Auvren
-copyright: Pro Cam Solutions
+copyright: © 2026 Pro Cam Solutions
 directories:
   output: release
 files:
@@ -10,6 +14,14 @@ files:
   # Cloud-sync tools leave numbered conflict copies ("index 2.js"); never ship them.
   - "!**/* [0-9].*"
 asar: true
+# The HEIC decoder (libheif, LGPL-3.0) stays outside the archive, so it can be replaced with a
+# modified build without touching the rest of the app; the integrity check covers only the archive.
+asarUnpack:
+  - out/renderer/assets/heic.worker-*.js
+extraResources:
+  - from: build/notices
+    to: licenses
+    filter: ['THIRD-PARTY-NOTICES.txt']
 publish: null
 # Lock down the shipped Electron binary.
 electronFuses:
@@ -18,6 +30,8 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+  enableCookieEncryption: true
 win:
   target:
     - target: nsis
@@ -27,8 +41,11 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   artifactName: Auvren-Setup-${version}.${ext}
+  # Asks before removing settings and recovery copies on uninstall (never during updates).
+  include: build/installer.nsh
 fileAssociations:
   - ext: camplan
     name: Camera Plan
     description: Camera Plan project
     role: Editor
+    icon: build/camplan.ico

@@ -5,7 +5,7 @@ export interface Rect { x: number; y: number; width: number; height: number }
 
 export function planBounds(p: Project, extra?: Rect, margin = 6): Rect {
   const points: Point[] = [
-    ...p.cameras.map((c) => c.position), ...p.recorders.map((r) => r.position),
+    ...p.cameras.map((c) => c.position), ...p.recorders.map((r) => r.position), ...p.devices.map((d) => d.position),
     ...p.walls.flatMap((w) => [w.start, w.end]), ...p.cableRuns.flatMap((c) => c.waypoints),
   ]
   if (extra) points.push([extra.x, extra.y], [extra.x + extra.width, extra.y + extra.height])

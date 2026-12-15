@@ -1,0 +1,108 @@
+# Builds a signed Windows release from a tag like windows-v1.2.3 and attaches it to a DRAFT GitHub
+# release; a person publishes it. Secrets live in the "windows-release" environment (add required
+# reviewers there so no release builds without approval):
+#   LICENSE_PUBLIC_KEY      production licensing public key (base64, 32 bytes)
+#   UPDATE_URL              https:// folder the update feed is served from
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE   Azure Artifact Signing
+# Optional, to upload the update feed to Cloudflare R2 (or any S3-compatible host):
+#   UPDATE_BUCKET, UPDATE_S3_ENDPOINT, UPDATE_ACCESS_KEY_ID, UPDATE_SECRET_ACCESS_KEY
+name: Windows release
+
+on:
+  push:
+    tags: ['windows-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: windows-release
+    defaults:
+      run:
+        working-directory: windows-app
+        shell: pwsh
+    env:
+      MAIN_VITE_LICENSE_PUBLIC_KEY: ${{ secrets.LICENSE_PUBLIC_KEY }}
+      MAIN_VITE_UPDATE_URL: ${{ secrets.UPDATE_URL }}
+      UPDATE_URL: ${{ secrets.UPDATE_URL }}
+      # Secrets can't be tested in a step's condition, so whether a bucket is set is noted here.
+      HAS_UPDATE_BUCKET: ${{ secrets.UPDATE_BUCKET != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            windows-app/package-lock.json
+            website/package-lock.json
+
+      - name: Refuse to build without what a release needs
+        run: |
+          if (Select-String -Path build/eula.txt -Pattern '^DRAFT' -Quiet) { throw 'build/eula.txt is still a draft: have it reviewed and remove the DRAFT line.' }
+          if (-not $env:MAIN_VITE_LICENSE_PUBLIC_KEY) { throw 'LICENSE_PUBLIC_KEY is not set: the app could never be activated.' }
+          if (-not $env:UPDATE_URL.StartsWith('https://')) { throw 'UPDATE_URL must be an https:// address.' }
+
+      - name: Version from the tag
+        run: |
+          $version = '${{ github.ref_name }}'.Replace('windows-v', '')
+          npm version $version --no-git-tag-version --allow-same-version
+
+      - run: npm ci
+      - run: npm ci
+        working-directory: website
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright test --reporter=list,github
+
+      - name: Build the signed installer
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: npx electron-builder --win --x64 --config electron-builder.release.yml --publish never
+
+      - name: Check the signatures
+        run: |
+          foreach ($file in @(Get-ChildItem release/Auvren-Setup-*.exe) + @(Get-Item release/win-unpacked/Auvren.exe)) {
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name) is not validly signed: $($signature.Status)" }
+            Write-Host "$($file.Name): signed by $($signature.SignerCertificate.Subject)"
+          }
+
+      - name: Install, check the file association, launch with a project
+        run: ./tools/windows-smoke.ps1
+
+      - name: Draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create '${{ github.ref_name }}' --draft --title "Auvren for Windows ${{ github.ref_name }}" `
+            --notes 'Draft: check it, then publish. Updates reach customers once the feed is uploaded.' `
+            (Get-ChildItem release/Auvren-Setup-*.exe).FullName (Get-ChildItem release/Auvren-Setup-*.exe.blockmap).FullName release/latest.yml
+
+      - name: Upload the update feed
+        if: env.HAS_UPDATE_BUCKET == 'true'
+        env:
+          UPDATE_BUCKET: ${{ secrets.UPDATE_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.UPDATE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.UPDATE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          # The installer first, latest.yml last, so no one is told about an update before it's there.
+          foreach ($file in @(Get-ChildItem release/Auvren-Setup-*.exe) + @(Get-ChildItem release/*.blockmap)) {
+            aws s3 cp $file.FullName "s3://$env:UPDATE_BUCKET/windows/$($file.Name)" --endpoint-url '${{ secrets.UPDATE_S3_ENDPOINT }}'
+          }
+          aws s3 cp release/latest.yml "s3://$env:UPDATE_BUCKET/windows/latest.yml" --endpoint-url '${{ secrets.UPDATE_S3_ENDPOINT }}' --cache-control no-cache

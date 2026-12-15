@@ -8,6 +8,7 @@ import { BlueprintViewer } from '../blueprint/viewer'
 import { isMouseWheel } from '../wheel'
 import { NumberInput, Segmented, Slider } from './fields'
 import { Icon, type IconName } from './Icon'
+import { fromSmallDisplay, smallSymbol, toSmallDisplay, unitSystem } from '../../shared/model/units'
 
 const ORBIT_DEGREES_PER_POINT = 0.35
 
@@ -108,7 +109,14 @@ export function BlueprintPane({ store, commands }: {
       onClick={() => store.set({ blueprintOptions: { ...options, [key]: !options[key] } })}><Icon name={icon} size={15} /></button>
   )
   const thickness = store.currentFloorWallThickness
-  const setThickness = (meters: number) => store.setWallThickness(Math.round(meters * 1000) / 1000)
+  // Shown in inches when the app uses feet; steps of 1 in or 0.05 m.
+  const feet = unitSystem() === 'feet'
+  const shown = toSmallDisplay(thickness)
+  const step = feet ? 1 : 0.05
+  const setShown = (value: number) => {
+    const meters = fromSmallDisplay(value)
+    store.setWallThickness(feet ? meters : Math.round(meters * 1000) / 1000)
+  }
   const needsKey = store.project.canvasMode === 'map' && !input.underlay && !!store.project.mapOrigin
 
   return (
@@ -136,7 +144,7 @@ export function BlueprintPane({ store, commands }: {
           store.select(viewer.pick(e.clientX - box.left, e.clientY - box.top))
         }}
         onPointerCancel={() => { drag.current = null }} />
-      {failed && <div className="empty"><p>This computer couldn’t start 3D graphics. The 2D plan and exports work as usual.</p></div>}
+      {failed && <div className="empty"><p>This computer couldn’t start 3D graphics. The 2D plan and exports work as usual. To draw 3D without the graphics card, choose View › Use Software 3D.</p></div>}
       <div className="bar" role="toolbar" aria-label="3D display">
         {toggle('showLabels', 'tag', 'Labels')}
         {toggle('showWiring', 'wiring', 'Wiring')}
@@ -147,10 +155,10 @@ export function BlueprintPane({ store, commands }: {
         <span className="divider" />
         <span className="stepper" title="Wall thickness for every wall on this floor and for new walls; change one wall in its inspector">
           <Icon name="wall" size={14} />
-          <NumberInput label="Wall Thickness" value={thickness} onCommit={setThickness} />
-          <span className="unit">m</span>
-          <button aria-label="Thinner Walls" disabled={thickness <= WALL_THICKNESS_RANGE[0]} onClick={() => setThickness(thickness - 0.05)}>−</button>
-          <button aria-label="Thicker Walls" disabled={thickness >= WALL_THICKNESS_RANGE[1]} onClick={() => setThickness(thickness + 0.05)}>+</button>
+          <NumberInput label="Wall Thickness" value={shown} onCommit={setShown} />
+          <span className="unit">{smallSymbol()}</span>
+          <button aria-label="Thinner Walls" disabled={thickness <= WALL_THICKNESS_RANGE[0]} onClick={() => setShown(shown - step)}>−</button>
+          <button aria-label="Thicker Walls" disabled={thickness >= WALL_THICKNESS_RANGE[1]} onClick={() => setShown(shown + step)}>+</button>
         </span>
         <span className="divider" />
         <Segmented label="Projection" value={options.isometric ? 'iso' : 'persp'}

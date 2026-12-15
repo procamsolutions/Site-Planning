@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AccountDialog, HistoryDialog, LicenseGate, useLicense } from './components/License'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { AccountDialog, HistoryDialog, KeyDialog, LicenseBanner, LicenseGate, useLicense } from './components/License'
 import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
 import type { DocumentContent, MenuAction } from '../shared/ipc'
@@ -11,12 +11,15 @@ import { ExportDialog } from './components/ExportDialog'
 import { Inspector } from './components/Inspector'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
-import { BlueprintPane } from './components/BlueprintPane'
 import { UnderlayContext, useUnderlay } from './blueprint/underlay'
 import { Toolbar } from './components/Toolbar'
+import { setProjectSnapshot } from './components/ErrorBoundary'
 import { AddPhotos } from './components/Photos'
 import { normalizedJPEG } from './photos'
 import type { PhotoSubject } from '../shared/model/types'
+
+/** The 3D view (three.js) loads the first time 3D or Split View is opened, not at startup. */
+const BlueprintPane = lazy(() => import('./components/BlueprintPane').then((m) => ({ default: m.BlueprintPane })))
 
 /** A project being edited: the file's envelope (kept for unknown fields) and the editor. */
 interface Session { document: CamPlanDocument; store: ProjectStore; key: number }
@@ -79,8 +82,15 @@ function Workspace({ session }: { session: Session }) {
     return () => { current = false }
   }, [imageData, store])
 
-  useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store, version])
+  // Only when it changes: telling the main process on every edit cost a message, a title change and
+  // a disk call per mouse move while dragging.
+  useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store])
   useEffect(() => { if (store.selection) setInspector(true) }, [store.selection])
+  // So a failure while drawing can still hand the project back on reload. Not cleared when the
+  // workspace goes away: the error screen replacing it is exactly when it's needed.
+  useEffect(() => {
+    setProjectSnapshot(() => encodeCamPlan({ ...file, project: store.projectForSaving() }))
+  }, [store, file])
 
   // A few seconds after the last change: save to the project's file, or keep a recovery copy.
   const autosaveFailed = useRef(false)
@@ -156,6 +166,8 @@ function Workspace({ session }: { session: Session }) {
     else if (result.status === 'error') setError(result.message)
   }, [store, file])
 
+  const [dialog, setDialog] = useState<'account' | 'history' | 'key' | null>(null)
+
   useEffect(() => window.api.onMenu((action: MenuAction) => {
     const active = window.document.activeElement as HTMLElement | null
     const typing = !!active?.closest('input, textarea')
@@ -174,6 +186,7 @@ function Workspace({ session }: { session: Session }) {
     else if (action === 'zoomIn') canvasCommands.current?.zoom(1.25)
     else if (action === 'zoomOut') canvasCommands.current?.zoom(1 / 1.25)
     else if (action === 'zoomFit') canvasCommands.current?.fit()
+    else if (action === 'account' || action === 'history') setDialog(action)
   }), [store, save, chooseFloorPlan])
 
   // Return finishes a drawing, Esc cancels it, Delete removes the selection.
@@ -182,7 +195,9 @@ function Workspace({ session }: { session: Session }) {
       const target = event.target as Element
       // An open dialog owns the keyboard, even when focus has fallen back to the page behind it.
       if (target.closest('input, textarea, select, dialog') || window.document.querySelector('dialog[open]')) return
-      if (event.key === 'Escape') store.cancelInProgressDrawing()
+      // Ctrl+Shift+Z redoes too (the menu shows Ctrl+Y); inside text fields the field's own redo runs.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'z') store.redo()
+      else if (event.key === 'Escape') store.cancelInProgressDrawing()
       else if (event.key === 'Enter' && !target.closest('button')) store.finishDrawing()
       else if (event.key === 'Delete' || event.key === 'Backspace') store.deleteSelection()
       else return
@@ -194,18 +209,22 @@ function Workspace({ session }: { session: Session }) {
 
   // Sign in and a free week or license key come first; history records the signed-in person.
   const license = useLicense()
-  const [dialog, setDialog] = useState<'account' | 'history' | null>(null)
   useEffect(() => {
     store.editor = license && license.phase !== 'signedOut' && license.account.verified
       ? { name: license.account.name, employeeID: license.account.employeeID } : null
+    store.setReadOnly(license?.phase === 'readOnly')
   }, [license, store])
+  // A key entered from the read-only banner closes its dialog once it works.
+  useEffect(() => { if (license?.phase === 'licensed' && dialog === 'key') setDialog(null) }, [license, dialog])
   if (!license) return null
-  if (license.phase !== 'licensed') return <LicenseGate state={license} />
+  // Read-only still opens the workspace: people are never locked out of their own projects.
+  if (license.phase !== 'licensed' && license.phase !== 'readOnly') return <LicenseGate state={license} />
 
   return (
     <AddPhotos.Provider value={addPhotos}>
     <UnderlayContext.Provider value={underlay}>
-    <div className="app">
+    <div className={`app${store.readOnly ? ' read-only' : ''}`}>
+      <LicenseBanner state={license} onEnterKey={() => setDialog('key')} />
       <Toolbar store={store} onImport={chooseFloorPlan} onExport={() => setExporting(true)} onToggleInspector={() => setInspector(!inspector)}
         onAccount={() => setDialog('account')} onHistory={() => setDialog('history')} />
       <div className="columns">
@@ -214,7 +233,11 @@ function Workspace({ session }: { session: Session }) {
           <div className="views">
             {store.viewMode !== 'blueprint' &&
               <Canvas store={store} image={image} loadFailed={loadFailed} onImport={chooseFloorPlan} onDropFile={dropFile} commands={canvasCommands} />}
-            {store.viewMode !== 'plan' && <BlueprintPane store={store} commands={canvasCommands} />}
+            {store.viewMode !== 'plan' && (
+              <Suspense fallback={<div className="blueprint loading" aria-busy="true" />}>
+                <BlueprintPane store={store} commands={canvasCommands} />
+              </Suspense>
+            )}
           </div>
           <StatusBar store={store} />
         </main>
@@ -222,6 +245,7 @@ function Workspace({ session }: { session: Session }) {
       </div>
       {dialog === 'account' && <AccountDialog state={license} onClose={() => setDialog(null)} />}
       {dialog === 'history' && <HistoryDialog activity={store.activity} onClose={() => setDialog(null)} />}
+      {dialog === 'key' && <KeyDialog onClose={() => setDialog(null)} />}
       {exporting && <ExportDialog store={store} image={image} onClose={() => setExporting(false)} />}
       {error && (
         <div className="alert" role="alertdialog" aria-label="Error">

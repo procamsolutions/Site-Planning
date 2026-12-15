@@ -1,0 +1,27 @@
+DRAFT - FOR LEGAL REVIEW. The release build refuses to use this file while this line is here.
+
+AUVREN END USER LICENSE AGREEMENT
+
+By installing or using Auvren ("the Software") you agree to these terms. If you don't agree, don't install or use it.
+
+1. License. Pro Cam Solutions grants you a non-exclusive, non-transferable license to install and use the Software for your own business, under an active free trial or paid subscription, on up to the number of computers your plan allows.
+
+2. Your projects. Projects you create belong to you. They are saved on your computer; the Software does not upload them.
+
+3. Accounts and licensing. The Software contacts Auvren's servers to sign you in and to check your license, sending your email address, a one-way hash of this computer's ID and the computer's name. If your trial or subscription ends, projects remain available to open, view and export, but can't be changed until the license is renewed.
+
+4. Restrictions. Don't copy, resell, sublicense, or reverse engineer the Software, or work around its license checks, except where the law allows this regardless of this agreement.
+
+5. Third-party software. The Software includes open-source components under their own licenses, listed in Help > Third-Party Notices. Nothing here limits your rights under those licenses.
+
+6. Updates. The Software may download and install updates from Auvren.
+
+7. No warranty. The Software is provided "as is", without warranties of any kind. Camera coverage, ranges and other results are planning estimates; check them on site.
+
+8. Limitation of liability. To the extent the law allows, Pro Cam Solutions is not liable for indirect, incidental or consequential damages, or for lost data or profits, and its total liability is limited to the amount you paid for the Software in the twelve months before the claim.
+
+9. Termination. This license ends if you break these terms. You may stop using the Software at any time.
+
+10. Governing law. [To be completed.]
+
+Contact: [support address to be completed]

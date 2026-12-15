@@ -1,45 +1,93 @@
-# Builds and tests the Windows app. Touches only windows-app/; publishes nothing.
+# Builds and tests the Windows app on two versions of Windows. Publishes nothing: the installer
+# it uploads trusts a throwaway test licensing key, so it can't be used as a release.
 name: Windows app
 
 on:
   workflow_dispatch:
   push:
-    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+    paths: ['windows-app/**', 'website/server/**', '.github/workflows/windows-app.yml']
   pull_request:
-    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+    paths: ['windows-app/**', 'website/server/**', '.github/workflows/windows-app.yml']
 
 permissions:
   contents: read
 
+# A newer push to the same branch replaces a run still going.
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: windows-app
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Actions are pinned to exact commits (v4 at the time of writing).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: windows-app/package-lock.json
+          cache-dependency-path: |
+            windows-app/package-lock.json
+            website/package-lock.json
       - run: npm ci
+      - name: Install the licensing server (the license tests run it locally)
+        run: npm ci
+        working-directory: website
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: End-to-end tests (unpackaged app on Windows)
+      - name: No high or critical advisories in code that ships in the app
+        run: node tools/audit-bundled.mjs
+      - name: End-to-end tests (development build)
         run: npx playwright test --reporter=list,github # failures show as public annotations
+
+      - name: Throwaway licensing key for the installed-app tests
+        run: node tools/test-keys.mjs >> $env:GITHUB_ENV
+
+      - name: An older version's installer, for the upgrade test
+        if: matrix.os == 'windows-2025'
+        run: |
+          npm version 0.0.1 --no-git-tag-version --allow-same-version
+          npm run build
+          npx electron-builder --win --x64 --publish never
+          Move-Item release/Auvren-Setup-0.0.1.exe "$env:RUNNER_TEMP/Auvren-Setup-previous.exe"
+          git checkout -- package.json package-lock.json
+          Remove-Item release -Recurse -Force
+
       - name: Build installer
-        run: npx electron-builder --win --x64 --publish never
+        run: |
+          npm run build
+          npx electron-builder --win --x64 --publish never
+
+      - name: Upgrade from the older version (settings and recovery copies kept)
+        if: matrix.os == 'windows-2025'
+        run: ./tools/windows-lifecycle.ps1 -Step upgrade -Previous "$env:RUNNER_TEMP/Auvren-Setup-previous.exe"
+
       - name: Install, check the file association, launch with a project
-        shell: pwsh
         run: ./tools/windows-smoke.ps1
-      - uses: actions/upload-artifact@v4
+
+      - name: Installed app (sign-up, built-in key, project, notices)
+        run: |
+          $env:AUVREN_PACKAGED_EXE = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Auvren.exe | Select-Object -First 1).FullName
+          npx playwright test tests/e2e/packaged.spec.ts --reporter=list,github
+
+      - name: Uninstall (app, entry and file association removed; settings kept)
+        run: ./tools/windows-lifecycle.ps1 -Step uninstall
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: windows-app
+          name: windows-app-${{ matrix.os }}-test-build
           path: |
             windows-app/release/*.exe
             windows-app/test-results/**

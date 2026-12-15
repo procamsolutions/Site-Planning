@@ -5,6 +5,8 @@ import { floorByID, floorsTopDown, storeyHeight } from '../../shared/model/floor
 import { activeCameraCount } from '../../shared/model/project'
 import { isValidIPv4 } from '../../shared/model/defaults'
 import { formatNumber } from '../../shared/export/format'
+import { deviceKindTitle } from '../../shared/model/devices'
+import { FEET_PER_METER_EXACT, formatLength, fromDisplay, lengthSymbol, toDisplay, unitSystem } from '../../shared/model/units'
 import { NumberInput, Row, Segmented, Select } from './fields'
 import { Icon, type IconName } from './Icon'
 import { AddPhotosButton, PhotoImage } from './Photos'
@@ -39,7 +41,7 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
                 <input type="checkbox" checked={store.isMapLocked} disabled={!store.mapCamera}
                   onChange={(e) => (e.target.checked ? store.lockMap() : store.unlockMap())} /> Lock Map & Calibrate
               </label>
-              <button title="Moves the plan's 0,0 m origin to the center of the visible map"
+              <button title="Moves the plan's 0,0 origin to the center of the visible map"
                 disabled={store.isMapLocked || !store.mapCamera} onClick={() => store.reanchorMapOrigin()}>
                 Re-anchor Plan to Map Center
               </button>
@@ -56,9 +58,9 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
             <input aria-label="Floor Name" type="text" placeholder="Floor name" value={floor.name}
               onChange={(e) => store.renameFloor(floor.id, e.target.value)} />
             <Row label="Floor Height">
-              <NumberInput key={floor.id} label="Floor Height" value={storeyHeight(project, floor)}
-                onCommit={(v) => store.setFloorHeight(floor.id, v)} />
-              <span className="unit">m</span>
+              <NumberInput key={floor.id} label="Floor Height" value={toDisplay(storeyHeight(project, floor))}
+                onCommit={(v) => store.setFloorHeight(floor.id, fromDisplay(v))} />
+              <span className="unit">{lengthSymbol()}</span>
             </Row>
           </>
         )}
@@ -67,7 +69,7 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
           <button title="New floors start with a copy of this floor's walls" onClick={() => store.addFloor(true)}>Add Basement</button>
           <button aria-label="Delete Floor" title="Delete this floor and everything on it" disabled={project.floors.length < 2}
             onClick={() => {
-              if (floor && confirm(`Delete “${floor.name}”?\n\nIts walls, cameras, recorders and cables are removed. Photos are kept but unpinned.`)) {
+              if (floor && confirm(`Delete “${floor.name}”?\n\nIts walls, cameras, office devices, recorders and cables are removed. Photos are kept but unpinned.`)) {
                 store.deleteFloor(floor.id)
               }
             }}><Icon name="trash" size={14} /></button>
@@ -79,7 +81,7 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
         <button onClick={() => { store.setTool('reference'); store.clearReferenceLine() }}>
           <Icon name="reference" size={14} /> Draw Reference Line
         </button>
-        {measured !== null && <Row label="Line on canvas">{formatNumber(measured, 2, 2)} m</Row>}
+        {measured !== null && <Row label="Line on canvas">{formatLength(measured, 2)}</Row>}
         {project.canvasMode === 'floorPlan' ? (
           <>
             <Row label="Known length">
@@ -90,7 +92,9 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
             <div className="buttons">
               <button disabled={!store.canApplyCalibration} onClick={() => store.applyCalibration()}>Apply Scale</button>
               <span className="spacer" />
-              <span className="secondary" title="Current floor-plan scale">{formatNumber(project.pixelsPerMeter, 1, 1)} px/m</span>
+              <span className="secondary" title="Current floor-plan scale">{unitSystem() === 'feet'
+                ? `${formatNumber(project.pixelsPerMeter / FEET_PER_METER_EXACT, 1, 1)} px/ft`
+                : `${formatNumber(project.pixelsPerMeter, 1, 1)} px/m`}</span>
             </div>
           </>
         ) : <p className="hint">Use the reference line to check a known distance.</p>}
@@ -117,10 +121,21 @@ export function Sidebar({ store, onImport }: { store: ProjectStore; onImport: ()
         )))}
       </ul>
 
+      <h2>Office Devices</h2>
+      <ul>
+        {!plan.devices.length && <li className="secondary none">No office devices on this floor</li>}
+        {plan.devices.map((d) => item('device', d.id, d.kind, d.name, (
+          <>
+            <small>{d.locationLabel ? `${deviceKindTitle(d)} · ${d.locationLabel}` : deviceKindTitle(d)}</small>
+            <small className={`mono${d.ipAddress && !isValidIPv4(d.ipAddress) ? ' bad' : ''}`}>{d.ipAddress || 'No IP'}</small>
+          </>
+        )))}
+      </ul>
+
       <h2>Site Photos</h2>
       <div className="stack">
         <AddPhotosButton subject={store.selectedPhotoSubject} />
-        <p className="hint">Photos added while a camera or recorder is selected are linked to it.</p>
+        <p className="hint">Photos added while a camera, device or recorder is selected are linked to it.</p>
       </div>
       <ul>
         {[...project.photos].reverse().map((photo) => item('photo', photo.id, <PhotoImage data={photo.imageData} className="thumb" />,

@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { Point, Project } from '../../shared/model/types'
 import { CABLE_TYPES } from '../../shared/model/types'
 import { installationSchedule, lensDescription, type InstallationSchedule } from '../../shared/export/schedule'
-import { formatNumber, metersAndFeet } from '../../shared/export/format'
+import { formatNumber } from '../../shared/export/format'
+import { formatLength } from '../../shared/model/units'
 import { defaultFloorID, scopedToFloor } from '../../shared/model/floors'
 import { planBounds, type Rect } from '../../shared/geometry/bounds'
 import { DORI_LEVELS, FEET_PER_METER } from '../../shared/geometry/optics'
@@ -30,6 +31,7 @@ type Page =
   | { section: 'Site Layout' }
   | { section: 'Recorder Schedule'; rows: InstallationSchedule['recorders'] }
   | { section: 'Camera & Network Schedule'; rows: InstallationSchedule['cameras'] }
+  | { section: 'Office Device Schedule'; rows: InstallationSchedule['devices'] }
   | { section: 'Cable Bill of Materials'; rows: InstallationSchedule['cables']; totals: boolean }
 
 /** Splits rows into page-sized slices; an empty table still gets one page. */
@@ -42,6 +44,8 @@ export function reportPages(schedule: InstallationSchedule): Page[] {
   const pages: Page[] = [{ section: 'Site Layout' }]
   for (const rows of chunks(schedule.recorders)) pages.push({ section: 'Recorder Schedule', rows })
   for (const rows of chunks(schedule.cameras)) pages.push({ section: 'Camera & Network Schedule', rows })
+  // Only projects with office devices get this section.
+  if (schedule.devices.length) for (const rows of chunks(schedule.devices)) pages.push({ section: 'Office Device Schedule', rows })
   const cables = chunks(schedule.cables)
   cables.forEach((rows, i) => {
     const last = i === cables.length - 1
@@ -86,7 +90,7 @@ function Content({ page, schedule, locale }: { page: Page; schedule: Installatio
         rows={page.rows.map((r) => [r.name, r.type, dash(r.model), dash(r.ipAddress), dash(r.serialNumber),
           `${formatNumber(r.storageTB, 0, 6, locale)} TB`, `${r.channelsUsed}/${r.channelsTotal}`,
           r.channelsUsed > r.channelsTotal ? `OVER by ${r.channelsUsed - r.channelsTotal}` : String(Math.max(0, r.channelsTotal - r.channelsUsed)),
-          metersAndFeet(r.cableMeters, locale)])}
+          formatLength(r.cableMeters, 1, locale)])}
         over={new Set(page.rows.flatMap((r, i) => (r.channelsUsed > r.channelsTotal ? [i] : [])))} />
     )
   }
@@ -98,10 +102,20 @@ function Content({ page, schedule, locale }: { page: Page; schedule: Installatio
             ['Lens / Resolution', 104], ['Mount', 38, true], ['HFOV', 36, true], ['Max ID Distance', 64, true]]}
           rows={page.rows.map((r) => [dash(r.recorderName), r.channel === undefined ? '—' : String(r.channel), r.name, dash(r.coverageArea),
             dash(r.ipAddress), dash(r.serialNumber), `${lensDescription(r, locale)} · ${r.resolution}`,
-            `${one(r.mountHeightMeters, locale)} m`, `${whole(r.horizontalFOVDegrees, locale)}°`,
-            metersAndFeet(r.maxIdentificationMeters, locale)])} />
+            formatLength(r.mountHeightMeters, 1, locale), `${whole(r.horizontalFOVDegrees, locale)}°`,
+            formatLength(r.maxIdentificationMeters, 1, locale)])} />
         <p className="note">Max ID distance: farthest range with ≥ 250 px/m (IEC EN 62676-4 identification) for the lens and sensor.</p>
       </>
+    )
+  }
+  if (page.section === 'Office Device Schedule') {
+    return (
+      <Table empty="No office devices placed."
+        columns={[['Type', 84], ['Device', 84], ['Location', 84], ['IP Address', 70], ['MAC Address', 84], ['Serial Number', 70],
+          ['Jack', 36], ['Wired To', 64], ['Cable', 50, true]]}
+        rows={page.rows.map((r) => [r.type, r.name, dash([r.location, r.floor].filter(Boolean).join(' · ')), dash(r.ipAddress),
+          dash(r.macAddress), dash(r.serialNumber), dash(r.jack), dash(r.recorderName),
+          r.cableMeters === undefined ? '—' : formatLength(r.cableMeters, 0, locale)])} />
     )
   }
   if (page.section !== 'Cable Bill of Materials') return null
@@ -116,7 +130,7 @@ function Content({ page, schedule, locale }: { page: Page; schedule: Installatio
         <Table empty="No cable runs routed."
           columns={[['#', 24, true], ['From', 130], ['To', 130], ['Type', 70], ['Routed', 70, true], ['Slack', 44, true],
             ['Total (m)', 70, true], ['Total (ft)', 70, true]]}
-          rows={page.rows.map((r) => [String(r.number), r.from, r.to, r.type, `${one(r.routedMeters, locale)} m`,
+          rows={page.rows.map((r) => [String(r.number), r.from, r.to, r.type, formatLength(r.routedMeters, 1, locale),
             `${formatNumber(r.slackPercent, 0, 6, locale)}%`, one(r.totalMeters, locale), whole(r.totalMeters * FEET_PER_METER, locale)])} />
       )}
       {page.totals && (
@@ -223,6 +237,7 @@ export function reportHTML(
                   </div>
                   {summary('Cameras', String(schedule.cameras.length))}
                   {summary('Recorders', String(schedule.recorders.length))}
+                  {!!schedule.devices.length && summary('Devices', String(schedule.devices.length))}
                   {summary('Cable', `${whole(schedule.totalCableMeters * FEET_PER_METER, locale)} ft`)}
                   {summary('Basis', project.canvasMode === 'map' ? 'Satellite' : 'Floor plan')}
                 </div>

@@ -2,7 +2,7 @@
 import { createContext, useContext, useRef } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import type { PhotoSubject, SitePhoto } from '../../shared/model/types'
-import { sameSubject } from '../../shared/model/project'
+import { sameSubject, subjectID, subjectKind } from '../../shared/model/project'
 import { bytesFromBase64 } from '../floorplan'
 import { Row, Section, Select, TextField } from './fields'
 import { Icon } from './Icon'
@@ -14,17 +14,43 @@ export function AddPhotosButton({ subject }: { subject?: PhotoSubject }) {
   return <button onClick={() => add(subject)}><Icon name="import" size={14} /> Add Photos…</button>
 }
 
-/** Photo bytes are only checked as base64 on load, so show nothing if they aren't a JPEG or PNG. */
-export function PhotoImage({ data, className, alt = '' }: { data: string; className: string; alt?: string }) {
-  let type: string | null = null
+/**
+ * Each photo becomes a Blob URL once, and is then shown from it. Building a `data:` URL from the
+ * base64 text on every redraw copied megabytes per photo per mouse move. Photo bytes are only
+ * checked as base64 on load, so anything that isn't a JPEG or PNG shows nothing.
+ */
+const photoURLs = new Map<string, string | null>()
+const PHOTO_URL_LIMIT = 400
+
+function photoURL(data: string): string | null {
+  const cached = photoURLs.get(data)
+  if (cached !== undefined) {
+    // Most recently used goes last, so the oldest is dropped first.
+    photoURLs.delete(data)
+    photoURLs.set(data, cached)
+    return cached
+  }
+  let url: string | null = null
   try {
-    const head = bytesFromBase64(data.slice(0, 8))
-    type = head[0] === 0xff && head[1] === 0xd8 ? 'image/jpeg' : head[0] === 0x89 && head[1] === 0x50 ? 'image/png' : null
-  } catch { type = null }
-  return type ? <img className={className} src={`data:${type};base64,${data}`} alt={alt} /> : <span className={`${className} missing`} />
+    const bytes = bytesFromBase64(data)
+    const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : bytes[0] === 0x89 && bytes[1] === 0x50 ? 'image/png' : null
+    if (type) url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
+  } catch { url = null }
+  photoURLs.set(data, url)
+  if (photoURLs.size > PHOTO_URL_LIMIT) {
+    const [oldest, old] = photoURLs.entries().next().value as [string, string | null]
+    photoURLs.delete(oldest)
+    if (old) URL.revokeObjectURL(old)
+  }
+  return url
 }
 
-/** Photos linked to a camera or recorder, shown in its inspector. */
+export function PhotoImage({ data, className, alt = '' }: { data: string; className: string; alt?: string }) {
+  const url = photoURL(data)
+  return url ? <img className={className} src={url} alt={alt} decoding="async" /> : <span className={`${className} missing`} />
+}
+
+/** Photos linked to a camera, recorder or office device, shown in its inspector. */
 export function DevicePhotos({ store, subject }: { store: ProjectStore; subject: PhotoSubject }) {
   const photos = store.project.photos.filter((p) => sameSubject(p.subject, subject))
   return (
@@ -43,9 +69,11 @@ export function DevicePhotos({ store, subject }: { store: ProjectStore; subject:
   )
 }
 
-const key = (s?: PhotoSubject) => (!s ? '' : 'camera' in s ? `c:${s.camera._0}` : `r:${s.recorder._0}`)
-const subjectFor = (value: string): PhotoSubject =>
-  value.startsWith('c:') ? { camera: { _0: value.slice(2) } } : { recorder: { _0: value.slice(2) } }
+const key = (s?: PhotoSubject) => (!s ? '' : `${subjectKind(s)}:${subjectID(s)}`)
+const subjectFor = (value: string): PhotoSubject => {
+  const [kind, id] = value.split(':')
+  return kind === 'camera' ? { camera: { _0: id } } : kind === 'device' ? { device: { _0: id } } : { recorder: { _0: id } }
+}
 
 export function PhotoEditor({ store, photo }: { store: ProjectStore; photo: SitePhoto }) {
   const full = useRef<HTMLDialogElement>(null)
@@ -71,12 +99,13 @@ export function PhotoEditor({ store, photo }: { store: ProjectStore; photo: Site
         <Row label="Added">{Number.isNaN(added.getTime()) ? photo.addedAt
           : added.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</Row>
       </Section>
-      <Section title="Linked Device" footer="Link a photo of an NVR, camera or its label to that device.">
+      <Section title="Linked Device" footer="Link a photo of an NVR, camera, office device or its label to that device.">
         <Row label="Device">
           <Select label="Device" value={key(photo.subject)}
             options={[['', 'None'],
-              ...project.recorders.map((r) => [`r:${r.id}`, label(r.name, r.floorID)] as const),
-              ...project.cameras.map((c) => [`c:${c.id}`, label(c.name, c.floorID)] as const)]}
+              ...project.recorders.map((r) => [`recorder:${r.id}`, label(r.name, r.floorID)] as const),
+              ...project.cameras.map((c) => [`camera:${c.id}`, label(c.name, c.floorID)] as const),
+              ...project.devices.map((d) => [`device:${d.id}`, label(d.name, d.floorID)] as const)]}
             onChange={(v) => edit((p) => { if (v) p.subject = subjectFor(v); else delete p.subject })} />
         </Row>
         {photo.subject && <button onClick={() => store.reveal(photo.subject!)}>Show Device</button>}

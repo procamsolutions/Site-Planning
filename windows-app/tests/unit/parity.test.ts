@@ -8,7 +8,7 @@ import { coordinate, mapPoint, metersPerMapPoint } from '../../src/shared/geomet
 import { doriDistances, fieldOfView } from '../../src/shared/geometry/optics'
 import { elevationMeters, scopedToFloor, storeyHeight } from '../../src/shared/model/floors'
 import { formatFixed } from '../../src/shared/export/format'
-import { cameraCSV, installationSchedule } from '../../src/shared/export/schedule'
+import { cameraCSV, deviceCSV, installationSchedule } from '../../src/shared/export/schedule'
 import { portMapCSV } from '../../src/shared/export/portmap'
 import { loadFixture, reference } from './helpers'
 
@@ -98,6 +98,8 @@ describe('parity with the Apple calculations', () => {
       const schedule = installationSchedule(loadFixture(`apple-${name}.camplan`).project)
       const expected = reference.schedules[name]
       expect(cameraCSV(schedule, 'en-US')).toBe(expected.cameraCSV)
+      // Same bytes, except that typed text starting like a formula gets a guard apostrophe.
+      expect(deviceCSV(schedule)).toBe(expected.deviceCSV.replace(',=1+1,', ",'=1+1,"))
       close(schedule.cables.map((c) => ({ from: c.from, to: c.to, routed: c.routedMeters, total: c.totalMeters })), expected.cables)
       close(schedule.cableTotals.map((t) => ({ type: t.type, meters: t.totalMeters, boxes: t.boxes })), expected.totals)
       close(schedule.recorders.map((r) => r.cableMeters), expected.recorderCable)
@@ -116,6 +118,6 @@ describe('parity with the Apple calculations', () => {
   })
 
   it('port map CSV', () => {
-    expect(portMapCSV(full.recorders[0].rackDevices, full.cameras)).toBe(reference.portMapCSV)
+    expect(portMapCSV(full.recorders[0].rackDevices, full.cameras, false, full.devices)).toBe(reference.portMapCSV)
   })
 })

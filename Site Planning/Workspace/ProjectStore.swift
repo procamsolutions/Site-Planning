@@ -106,6 +106,13 @@ enum LengthUnit: String, CaseIterable, Identifiable {
 final class ProjectStore {
     var project: ProjectModel {
         didSet {
+            // Read-only (the license lapsed): every change, undo included, comes through here,
+            // so putting the old value back refuses them all. It goes straight to @Observable's
+            // stored value: through `project` it would come back here and recurse.
+            guard Self.editingAllowed() else {
+                _project = oldValue
+                return
+            }
             snapshotBox?.project = project
             recordUndoableChange(from: oldValue)
             noteActivity(from: oldValue)
@@ -139,6 +146,10 @@ final class ProjectStore {
 
     // MARK: Undo bookkeeping (see ProjectDocument.swift)
     @ObservationIgnored weak var undoManager: UndoManager?
+
+    /// Whether projects may be changed. The app points this at the license (read-only once it
+    /// lapses); tests and previews leave it always true.
+    static var editingAllowed: () -> Bool = { true }
     @ObservationIgnored var pendingUndoBaseline: ProjectModel?
     @ObservationIgnored var pendingUndoCommit: Task<Void, Never>?
     @ObservationIgnored var isRestoringUndoState = false

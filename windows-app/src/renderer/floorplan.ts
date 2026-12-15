@@ -1,10 +1,17 @@
 // Decodes a stored floor plan. The size matches `PlatformImage.load` on the Mac: a
 // bitmap's pixels after EXIF rotation, or a PDF page's size in points.
-import * as pdfjs from 'pdfjs-dist'
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { heicToJPEG, isHEIC } from './heic'
+import { bytesFromBase64 } from './base64'
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerURL
+export { bytesFromBase64 }
+
+/** pdf.js is large, so it loads the first time a PDF is opened, not at startup. */
+async function pdf() {
+  const pdfjs = await import('pdfjs-dist')
+  pdfjs.GlobalWorkerOptions.workerSrc = workerURL
+  return pdfjs
+}
 
 export interface FloorPlanImage {
   /** A data: URL, so the same value works on screen and in the report. */
@@ -27,7 +34,6 @@ export function loadFloorPlan(data: string): Promise<FloorPlanImage> {
   return loading
 }
 
-export const bytesFromBase64 = (data: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
 
 export async function base64FromFile(file: Blob): Promise<string> {
   const url = await new Promise<string>((resolve, reject) => {
@@ -55,7 +61,7 @@ async function decode(data: string): Promise<FloorPlanImage> {
 
 /** The Subject field of a PDF, where port-map exports carry their data. */
 export async function pdfSubject(bytes: Uint8Array): Promise<string | undefined> {
-  const task = pdfjs.getDocument({ data: bytes })
+  const task = (await pdf()).getDocument({ data: bytes })
   try {
     const { info } = await (await task.promise).getMetadata()
     const subject = (info as { Subject?: unknown }).Subject
@@ -67,7 +73,7 @@ export async function pdfSubject(bytes: Uint8Array): Promise<string | undefined>
 
 async function renderPDF(bytes: Uint8Array): Promise<FloorPlanImage> {
   const assets = new URL('pdfjs/', document.baseURI).href
-  const task = pdfjs.getDocument({
+  const task = (await pdf()).getDocument({
     data: bytes, cMapUrl: `${assets}cmaps/`, cMapPacked: true, standardFontDataUrl: `${assets}standard_fonts/`,
     wasmUrl: `${assets}wasm/`,
   })
@@ -80,7 +86,10 @@ async function renderPDF(bytes: Uint8Array): Promise<FloorPlanImage> {
     canvas.width = Math.ceil(viewport.width)
     canvas.height = Math.ceil(viewport.height)
     await page.render({ canvas, viewport, background: 'white' }).promise
-    return { url: canvas.toDataURL('image/png'), width: size.width, height: size.height }
+    // Encoded off the main thread: toDataURL on a 6000-pixel page froze the window for seconds.
+    const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PDF page couldn’t be drawn'))), 'image/png'))
+    canvas.width = canvas.height = 0 // Hand the page's memory back now.
+    return { url: `data:image/png;base64,${await base64FromFile(png)}`, width: size.width, height: size.height }
   } finally {
     await task.destroy()
   }

@@ -18,6 +18,7 @@ const api: DesktopAPI = {
     startTrial: () => ipcRenderer.invoke('license:trial'),
     activate: (key) => ipcRenderer.invoke('license:activate', key),
     deactivate: () => ipcRenderer.invoke('license:deactivate'),
+    retry: () => ipcRenderer.invoke('license:retry'),
     editor: () => ipcRenderer.invoke('license:editor'),
     open: (page) => ipcRenderer.send('license:open', page),
     onChange: (listener) => listen('license:changed', listener),
@@ -29,7 +30,7 @@ const api: DesktopAPI = {
   searchAddress: (query) => ipcRenderer.invoke('map:search', query),
   pickFloorPlan: () => ipcRenderer.invoke('floorplan:pick'),
   pickPhotos: () => ipcRenderer.invoke('photos:pick'),
-  exportCSV: (csv, title) => ipcRenderer.invoke('export:csv', csv, title),
+  exportCSV: (csv, title, schedule) => ipcRenderer.invoke('export:csv', csv, title, schedule),
   exportPDF: (html, title) => ipcRenderer.invoke('export:pdf', html, title),
   exportPortMapCSV: (csv, recorderName) => ipcRenderer.invoke('portmap:csv', csv, recorderName),
   exportPortMapPDF: (html, recorderName, data) => ipcRenderer.invoke('portmap:pdf', html, recorderName, data),
@@ -39,6 +40,8 @@ const api: DesktopAPI = {
   setMapKey: (key) => ipcRenderer.invoke('map:key', key),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   onMenu: (listener) => listen<MenuAction>('menu', listener),
+  reportError: (message) => ipcRenderer.send('app:error', message),
+  reloadWindow: (projectText) => ipcRenderer.send('app:reload', projectText),
   onLoad: (listener) => listen<DocumentContent>('doc:load', listener),
 }
 

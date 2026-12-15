@@ -121,7 +121,7 @@ describe('calibration', () => {
     store.setTool('reference')
     store.handleCanvasClick([0, 0])
     store.handleCanvasClick([4, 0])
-    store.set({ referenceLength: 20 })
+    store.set({ referenceLength: 20, referenceUnit: 'm' })
     store.applyCalibration()
     expect(store.project.pixelsPerMeter).toBe(10)
     expect(store.project.cameras[0].position).toEqual([20, 10])

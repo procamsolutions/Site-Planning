@@ -12,7 +12,7 @@ export type PlaceResult = { places: { label: string; latitude: number; longitude
 export type AutosaveResult = { status: 'saved' | 'recovery' } | { status: 'conflict' | 'error'; message: string }
 export type MenuAction =
   | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
-  | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
+  | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit' | 'account' | 'history'
 
 export interface LicenseAccount { name: string; email: string; employeeID: string; verified: boolean }
 /** The app's license state; tokens and keys stay in the main process. */
@@ -20,7 +20,15 @@ export type LicenseState =
   | { phase: 'signedOut' }
   | { phase: 'verifying'; account: LicenseAccount }
   | { phase: 'needsLicense'; account: LicenseAccount; reason?: string }
-  | { phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean }
+  /** Licensed here before, but not now: projects open, show and export, but can't be changed. */
+  | { phase: 'readOnly'; account: LicenseAccount; reason: string; hasKey: boolean }
+  | {
+    phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean
+    /** The last check couldn't reach the server. */
+    offline: boolean
+    /** Three days or less until it stops working (judged by the main process's clock). */
+    endsSoon: boolean
+  }
 export type LicenseResult = { ok: true } | { ok: false; message: string }
 
 export interface DesktopAPI {
@@ -34,6 +42,8 @@ export interface DesktopAPI {
     startTrial(): Promise<LicenseResult>
     activate(key: string): Promise<LicenseResult>
     deactivate(): Promise<LicenseResult>
+    /** Checks with the server now ("Try Again"). */
+    retry(): Promise<LicenseResult>
     /** Name and employee ID of the signed-in person, for project history. */
     editor(): Promise<{ name: string; employeeID: string } | null>
     open(page: 'account' | 'purchase'): void
@@ -47,7 +57,8 @@ export interface DesktopAPI {
   searchAddress(query: string): Promise<PlaceResult>
   pickFloorPlan(): Promise<PickResult>
   pickPhotos(): Promise<PhotoPick>
-  exportCSV(csv: string, title: string): Promise<SaveResult>
+  /** `schedule` picks the file name: "<title> Camera Schedule.csv" or "<title> Office Device Schedule.csv". */
+  exportCSV(csv: string, title: string, schedule?: 'camera' | 'device'): Promise<SaveResult>
   exportPDF(html: string, title: string): Promise<SaveResult>
   exportPortMapCSV(csv: string, recorderName: string): Promise<SaveResult>
   /** `data` is the CSV embedded in the PDF so either app can import it again. */
@@ -60,5 +71,9 @@ export interface DesktopAPI {
   /** Used for "Copy Password"; the window itself has no clipboard permission. */
   copyText(text: string): void
   onMenu(listener: (action: MenuAction) => void): () => void
+  /** Sends a window error to the log file (text only). */
+  reportError(message: string): void
+  /** Starts the page again, keeping the given project text (or the newest one saved). */
+  reloadWindow(projectText?: string): void
   onLoad(listener: (document: DocumentContent) => void): () => void
 }

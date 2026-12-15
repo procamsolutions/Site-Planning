@@ -1,28 +1,34 @@
 // The right column, switching on what's selected (Inspector/*.swift).
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import { WALL_THICKNESS_RANGE } from '../../shared/editor/store'
 import {
   CABLE_TYPES, BODY_STYLES, CAMERA_MOUNTS, DOOR_KINDS, RECORDER_TYPES, WALL_KINDS,
-  type CableRun, type CameraNode, type Door, type RecorderNode, type WallSegment,
+  type CableRun, type CameraNode, type Door, type OfficeDevice, type RecorderNode, type WallSegment,
 } from '../../shared/model/types'
+import { DEVICE_GROUPS, DEVICE_KINDS } from '../../shared/model/devices'
 import {
   CAMERA_PRESETS, CHANNEL_PRESETS, DOOR_WIDTHS, FOCAL_LENGTH_PRESETS, RECORDER_PRESETS, RESOLUTION_PRESETS, SENSOR_PRESETS,
   applyCameraPreset, isValidIPv4, presetMatches, recorderPresetMatches,
 } from '../../shared/model/defaults'
-import { activeCameraCount, cameraByID, recorderByID, routedLengthMeters, sumLengths, totalLengthMeters } from '../../shared/model/project'
-import { cameraDORI, cameraFOV, DORI_LEVELS, DORI_PPM, FEET_PER_METER } from '../../shared/geometry/optics'
+import {
+  activeCameraCount, cameraByID, deviceByID, devicesWiredTo, recorderByID, routedLengthMeters, sumLengths, totalLengthMeters,
+} from '../../shared/model/project'
+import { cameraDORI, cameraFOV, DORI_LEVELS, DORI_PPM } from '../../shared/geometry/optics'
 import { nearBlindRadius, occludesView } from '../../shared/geometry/coverage'
 import { doorHeight, doorOccludes, doorSwings, wallLength } from '../../shared/geometry/door'
-import { formatNumber, metersAndFeet } from '../../shared/export/format'
+import { formatNumber } from '../../shared/export/format'
+import { formatLength, formatSmall } from '../../shared/model/units'
 import { CABLE_STYLE, DORI_COLORS, automaticWallColor, css } from '../colors'
-import { NumberField, Row, Section, Segmented, Select, Slider, TextField } from './fields'
+import { GroupedSelect, LengthField, NumberField, Row, Section, Segmented, Select, Slider, TextField } from './fields'
 import { ColorControl } from './Toolbar'
 import { DevicePhotos, PhotoEditor } from './Photos'
 import { Icon } from './Icon'
 import { Logins } from './Logins'
 import { RackEquipment } from './RackEquipment'
-import { CameraFeed } from './CameraFeed'
+
+/** Loads three.js only when a camera's feed preview is first shown. */
+const CameraFeed = lazy(() => import('./CameraFeed').then((m) => ({ default: m.CameraFeed })))
 
 const same = <T extends string>(values: readonly T[]) => values.map((v) => [v, v] as const)
 const deg = (value: number) => `${formatNumber(value, 1, 1)}°`
@@ -37,6 +43,9 @@ export function Inspector({ store }: { store: ProjectStore }) {
   } else if (selection?.kind === 'recorder') {
     const recorder = find(project.recorders)
     content = recorder && <Recorder key={recorder.id} store={store} recorder={recorder} />
+  } else if (selection?.kind === 'device') {
+    const device = find(project.devices)
+    content = device && <Device key={device.id} store={store} device={device} />
   } else if (selection?.kind === 'cable') {
     const cable = find(project.cableRuns)
     content = cable && <Cable key={cable.id} store={store} cable={cable} />
@@ -52,9 +61,12 @@ export function Inspector({ store }: { store: ProjectStore }) {
   }
   return (
     <aside className="inspector" aria-label="Inspector">
-      {content || (
-        <div className="empty"><h2>No Selection</h2><p>Select a camera, recorder, cable, or wall on the canvas or in the sidebar.</p></div>
-      )}
+      {/* Read-only (license lapsed): every field shows its value but can't be changed. */}
+      <fieldset className="inspector-fields" disabled={store.readOnly}>
+        {content || (
+          <div className="empty"><h2>No Selection</h2><p>Select a camera, office device, recorder, cable, or wall on the canvas or in the sidebar.</p></div>
+        )}
+      </fieldset>
     </aside>
   )
 }
@@ -97,7 +109,7 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
         onClick={() => store.set({ showCameraFeed: !store.showCameraFeed })}>
         <Icon name="camera" size={14} /> Preview Camera Feed
       </button>
-      {store.showCameraFeed && <CameraFeed store={store} camera={camera} />}
+      {store.showCameraFeed && <Suspense fallback={null}><CameraFeed store={store} camera={camera} /></Suspense>}
       {tab === 'optics' ? (
         <>
           <Section title="Hardware Preset" footer="Presets fill in style, lens, sensor, resolution and IR range. All fields stay editable.">
@@ -163,9 +175,9 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
             </Row>
           </Section>
           <Section title="Position">
-            <NumberField label="X" unit="m" value={camera.position[0]} onCommit={(v) => edit((c) => { c.position[0] = v })} />
-            <NumberField label="Y" unit="m" value={camera.position[1]} onCommit={(v) => edit((c) => { c.position[1] = v })} />
-            <NumberField label="Mount Height" unit="m" value={camera.mountingHeightMeters}
+            <LengthField label="X" meters={camera.position[0]} onCommit={(v) => edit((c) => { c.position[0] = v })} />
+            <LengthField label="Y" meters={camera.position[1]} onCommit={(v) => edit((c) => { c.position[1] = v })} />
+            <LengthField label="Mount Height" meters={camera.mountingHeightMeters}
               onCommit={(v) => edit((c) => { c.mountingHeightMeters = v })} />
             <Row label="Yaw">
               <Slider label="Yaw" min={-180} max={180} step={1} value={camera.panDegrees} onChange={(v) => edit((c) => { c.panDegrees = v })} />
@@ -175,7 +187,7 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
               <Slider label="Tilt" min={0} max={90} step={1} value={camera.tiltDegrees} onChange={(v) => edit((c) => { c.tiltDegrees = v })} />
               <span className="unit">{formatNumber(camera.tiltDegrees, 0, 0)}°</span>
             </Row>
-            <NumberField label="Max Range (IR)" unit="m" digits={1} value={camera.maxIRRangeMeters}
+            <LengthField label="Max Range (IR)" digits={1} meters={camera.maxIRRangeMeters}
               onCommit={(v) => edit((c) => { c.maxIRRangeMeters = v })} />
           </Section>
           <Section title="Field of View">
@@ -183,18 +195,18 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
             <Row label="Vertical">{deg(fov.verticalDegrees)}</Row>
             <Row label="Diagonal">{deg(fov.diagonalDegrees)}</Row>
             <Row label="Ground Blind Zone" title="Ground closer than this to the camera's base is below the bottom of the view">
-              {metersAndFeet(nearBlindRadius(camera.mountingHeightMeters, camera.tiltDegrees, fov.verticalDegrees))}
+              {formatLength(nearBlindRadius(camera.mountingHeightMeters, camera.tiltDegrees, fov.verticalDegrees))}
             </Row>
           </Section>
           <Section title="DORI Distances">
             {[...DORI_LEVELS].reverse().map((level) => (
               <Row key={level} title={`${level} requires ≥ ${formatNumber(DORI_PPM[level])} px/m`}
                 label={<><i className="swatch" style={{ background: DORI_COLORS[level] }} />{level}</>}>
-                {metersAndFeet(dori[level])}
+                {formatLength(dori[level])}
               </Row>
             ))}
             {camera.maxIRRangeMeters > 0 && camera.maxIRRangeMeters < dori.Detection && (
-              <p className="hint">Cone is capped at the {formatNumber(camera.maxIRRangeMeters)} m max range.</p>
+              <p className="hint">Cone is capped at the {formatLength(camera.maxIRRangeMeters)} max range.</p>
             )}
           </Section>
         </>
@@ -235,7 +247,7 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
             {runs.map((run) => (
               <button key={run.id} className="link" onClick={() => store.select({ kind: 'cable', id: run.id })}>
                 <span>{run.cableType} from {recorderByID(store.project, run.recorderID)?.name ?? 'recorder'}</span>
-                <span>{metersAndFeet(totalLengthMeters(run))}</span>
+                <span>{formatLength(totalLengthMeters(run))}</span>
               </button>
             ))}
           </Section>
@@ -281,8 +293,8 @@ function Recorder({ store, recorder }: { store: ProjectStore; recorder: Recorder
         </Row>
       </Section>
       <Section title="Placement">
-        <NumberField label="X" unit="m" value={recorder.position[0]} onCommit={(v) => edit((r) => { r.position[0] = v })} />
-        <NumberField label="Y" unit="m" value={recorder.position[1]} onCommit={(v) => edit((r) => { r.position[1] = v })} />
+        <LengthField label="X" meters={recorder.position[0]} onCommit={(v) => edit((r) => { r.position[0] = v })} />
+        <LengthField label="Y" meters={recorder.position[1]} onCommit={(v) => edit((r) => { r.position[1] = v })} />
         <Row label="Rotation">
           {formatNumber(recorder.rotationDegrees, 0, 0)}°
           <button title="Rotate Left 90°" onClick={() => rotate(-90)}>↺</button>
@@ -313,11 +325,23 @@ function Recorder({ store, recorder }: { store: ProjectStore; recorder: Recorder
           return (
             <button key={camera.id} className="link" onClick={() => store.select({ kind: 'camera', id: camera.id })}>
               <span>{camera.name}<small>{camera.channelNumber === undefined ? 'No channel' : `CH ${camera.channelNumber}`}</small></span>
-              <span className={meters > 0 ? '' : 'warn'}>{meters > 0 ? metersAndFeet(meters) : 'Not wired'}</span>
+              <span className={meters > 0 ? '' : 'warn'}>{meters > 0 ? formatLength(meters) : 'Not wired'}</span>
             </button>
           )
         })}
-        <Row label="Total Cable"><b>{metersAndFeet(sumLengths(runs))}</b></Row>
+        <Row label="Total Cable"><b>{formatLength(sumLengths(runs))}</b></Row>
+      </Section>
+      <Section title="Connected Office Devices">
+        {!devicesWiredTo(project, recorder.id).length && <p className="hint">No office devices wired</p>}
+        {devicesWiredTo(project, recorder.id).map((device) => {
+          const meters = sumLengths(runs.filter((r) => r.deviceID === device.id))
+          return (
+            <button key={device.id} className="link" onClick={() => store.select({ kind: 'device', id: device.id })}>
+              <span>{device.name}<small>{DEVICE_KINDS[device.kind].title}</small></span>
+              <span>{formatLength(meters)}</span>
+            </button>
+          )
+        })}
       </Section>
       <RackEquipment store={store} recorder={recorder} />
       <DevicePhotos store={store} subject={{ recorder: { _0: recorder.id } }} />
@@ -333,7 +357,9 @@ function Cable({ store, cable }: { store: ProjectStore; cable: CableRun }) {
     <>
       <Section title="Route">
         <Row label="From">{endName(cable.recorderID, recorderByID(store.project, cable.recorderID)?.name, 'Missing recorder')}</Row>
-        <Row label="To">{endName(cable.cameraID, cameraByID(store.project, cable.cameraID)?.name, 'Missing camera')}</Row>
+        <Row label="To">{cable.deviceID
+          ? endName(cable.deviceID, deviceByID(store.project, cable.deviceID)?.name, 'Missing device')
+          : endName(cable.cameraID, cameraByID(store.project, cable.cameraID)?.name, 'Missing camera')}</Row>
         <Row label="Cable Type">
           <Select label="Cable Type" value={cable.cableType} options={same(CABLE_TYPES)} onChange={(v) => edit((c) => { c.cableType = v })} />
         </Row>
@@ -346,25 +372,24 @@ function Cable({ store, cable }: { store: ProjectStore; cable: CableRun }) {
           onClick={() => edit((c) => { c.waypoints = [c.waypoints[0], c.waypoints[c.waypoints.length - 1]] })}>Remove Bends</button>
       </Section>
       <Section title="Length">
-        <NumberField label="Vertical Run" unit="m" value={cable.verticalRunMeters} onCommit={(v) => edit((c) => { c.verticalRunMeters = v })} />
+        <LengthField label="Vertical Run" meters={cable.verticalRunMeters} onCommit={(v) => edit((c) => { c.verticalRunMeters = v })} />
         <NumberField label="Service Slack" unit="%" digits={1} value={cable.slackPercentage}
           onCommit={(v) => edit((c) => { c.slackPercentage = v })} />
-        <Row label="Routed">{formatNumber(routedLengthMeters(cable), 1, 1)} m</Row>
-        <Row label="Total">
-          <b>{formatNumber(totalLengthMeters(cable), 1, 1)} m · {formatNumber(totalLengthMeters(cable) * FEET_PER_METER, 0, 0)} ft</b>
-        </Row>
+        <Row label="Routed">{formatLength(routedLengthMeters(cable))}</Row>
+        <Row label="Total"><b>{formatLength(totalLengthMeters(cable))}</b></Row>
       </Section>
       <DeleteButton store={store} title="Delete Cable" />
     </>
   )
 }
 
-function SliderRow({ title, value, min, max, step, onChange }: {
-  title: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void
+/** A length slider; the label shows it in the chosen units (small sizes in inches with feet). */
+function SliderRow({ title, value, min, max, step, onChange, small = false }: {
+  title: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; small?: boolean
 }) {
   return (
     <div>
-      <Row label={title}>{formatNumber(value, 2, 2)} m</Row>
+      <Row label={title}>{small ? formatSmall(value) : formatLength(value, 2)}</Row>
       <Slider label={title} value={value} min={min} max={max} step={step} onChange={onChange} />
     </div>
   )
@@ -373,7 +398,7 @@ function SliderRow({ title, value, min, max, step, onChange }: {
 function Wall({ store, wall }: { store: ProjectStore; wall: WallSegment }) {
   const edit = (recipe: (w: WallSegment) => void) => store.edit('walls', wall.id, recipe)
   const point = (label: string, key: 'start' | 'end', axis: 0 | 1) => (
-    <NumberField label={label} unit="m" value={wall[key][axis]} onCommit={(v) => edit((w) => { w[key][axis] = v })} />
+    <LengthField label={label} meters={wall[key][axis]} onCommit={(v) => edit((w) => { w[key][axis] = v })} />
   )
   return (
     <>
@@ -387,11 +412,11 @@ function Wall({ store, wall }: { store: ProjectStore; wall: WallSegment }) {
       </Section>
       <Section title="Endpoints">
         {point('Start X', 'start', 0)}{point('Start Y', 'start', 1)}{point('End X', 'end', 0)}{point('End Y', 'end', 1)}
-        <Row label="Length">{formatNumber(wallLength(wall), 2, 2)} m</Row>
+        <Row label="Length">{formatLength(wallLength(wall), 2)}</Row>
       </Section>
       <Section title="Dimensions" footer="Shift-click more walls to adjust them together.">
         <SliderRow title="Thickness" value={wall.thicknessMeters} min={WALL_THICKNESS_RANGE[0]} max={WALL_THICKNESS_RANGE[1]} step={0.01}
-          onChange={(v) => edit((w) => { w.thicknessMeters = v })} />
+          small onChange={(v) => edit((w) => { w.thicknessMeters = v })} />
         <SliderRow title="Height" value={wall.heightMeters} min={0.5} max={10} step={0.05} onChange={(v) => edit((w) => { w.heightMeters = v })} />
       </Section>
       <button onClick={() => store.selectAllWalls()}>Select All Walls on This Floor</button>
@@ -407,11 +432,11 @@ function MultiWall({ store }: { store: ProjectStore }) {
     <>
       <Section title="Selection">
         <Row label="Walls">{walls.length}</Row>
-        <Row label="Total Length">{formatNumber(walls.reduce((sum, w) => sum + wallLength(w), 0), 2, 2)} m</Row>
+        <Row label="Total Length">{formatLength(walls.reduce((sum, w) => sum + wallLength(w), 0), 2)}</Row>
       </Section>
       <Section title="Dimensions" footer={`Changes apply to all ${walls.length} selected walls. Shift-click a wall to add or remove it.`}>
         <SliderRow title="Thickness" value={walls[0]?.thicknessMeters ?? 0} min={WALL_THICKNESS_RANGE[0]} max={WALL_THICKNESS_RANGE[1]}
-          step={0.01} onChange={(v) => store.setSelectedWalls('thicknessMeters', v)} />
+          step={0.01} small onChange={(v) => store.setSelectedWalls('thicknessMeters', v)} />
         <SliderRow title="Height" value={walls[0]?.heightMeters ?? 0} min={0.5} max={10} step={0.05}
           onChange={(v) => store.setSelectedWalls('heightMeters', v)} />
       </Section>
@@ -452,6 +477,10 @@ function DoorEditor({ store, door }: { store: ProjectStore; door: Door }) {
                 onChange={(v) => edit((d) => { d.hingeAtStart = v === 'start' })} />
             </Row>
           )}
+          <div className="actions">
+            <button onClick={() => edit((d) => { d.opensLeft = !d.opensLeft })}>Flip Swing</button>
+            {door.kind === 'Door' && <button onClick={() => edit((d) => { d.hingeAtStart = !d.hingeAtStart })}>Swap Hinge</button>}
+          </div>
         </Section>
       )}
       <Section title="Position & Size">
@@ -471,6 +500,64 @@ function DoorEditor({ store, door }: { store: ProjectStore; door: Door }) {
         {wall && <button onClick={() => store.select({ kind: 'wall', id: wall.id })}>Select Wall</button>}
       </Section>
       <DeleteButton store={store} title="Delete Door" />
+    </>
+  )
+}
+
+/** Editor for a printer, IP phone, access point or other office device (OfficeDeviceInspector.swift). */
+function Device({ store, device }: { store: ProjectStore; device: OfficeDevice }) {
+  const edit = (recipe: (d: OfficeDevice) => void) => store.edit('devices', device.id, recipe)
+  const runs = store.project.cableRuns.filter((r) => r.deviceID === device.id)
+  return (
+    <>
+      <Section title="Device">
+        <TextField label="Name" placeholder="Front Desk Printer" value={device.name} onChange={(v) => edit((d) => { d.name = v })} />
+        <Row label="Type">
+          <GroupedSelect label="Type" value={device.kind}
+            groups={DEVICE_GROUPS.map(([title, kinds]) => [title, kinds.map((k) => [k, DEVICE_KINDS[k].title] as const)])}
+            onChange={(kind) => edit((d) => {
+              // Keep a typed height; only follow the type's default while it's untouched.
+              if (d.mountingHeightMeters === DEVICE_KINDS[d.kind].height) d.mountingHeightMeters = DEVICE_KINDS[kind].height
+              d.kind = kind
+            })} />
+        </Row>
+        {device.kind === 'other' && (
+          <TextField label="Custom Type" placeholder="Time Clock, Badge Printer…" value={device.customKindName}
+            onChange={(v) => edit((d) => { d.customKindName = v })} />
+        )}
+        <TextField label="Location" placeholder="Reception" value={device.locationLabel}
+          onChange={(v) => edit((d) => { d.locationLabel = v })} />
+      </Section>
+      <Section title="Placement">
+        <LengthField label="X" meters={device.position[0]} onCommit={(v) => edit((d) => { d.position[0] = v })} />
+        <LengthField label="Y" meters={device.position[1]} onCommit={(v) => edit((d) => { d.position[1] = v })} />
+        <LengthField label="Mount Height" meters={device.mountingHeightMeters}
+          onCommit={(v) => edit((d) => { d.mountingHeightMeters = v })} />
+      </Section>
+      <Section title="Network & Hardware">
+        <IPField value={device.ipAddress} onChange={(v) => edit((d) => { d.ipAddress = v })} />
+        <TextField label="MAC Address" mono placeholder="00:11:22:33:44:55" value={device.macAddress}
+          onChange={(v) => edit((d) => { d.macAddress = v })} />
+        <TextField label="Serial Number" value={device.serialNumber} onChange={(v) => edit((d) => { d.serialNumber = v })} />
+        <TextField label="Model Number" value={device.modelNumber} onChange={(v) => edit((d) => { d.modelNumber = v })} />
+        <TextField label="Wall Jack" placeholder="D-104" value={device.jackLabel} onChange={(v) => edit((d) => { d.jackLabel = v })} />
+      </Section>
+      <Logins logins={device.logins} edit={(recipe) => edit((d) => recipe(d.logins))} />
+      <Section title="Cable Run">
+        {!runs.length && <p className="hint">Not wired — use Route Cable from a recorder to this device.</p>}
+        {runs.map((run) => (
+          <button key={run.id} className="link" onClick={() => store.select({ kind: 'cable', id: run.id })}>
+            <span>{run.cableType} from {recorderByID(store.project, run.recorderID)?.name ?? 'open end'}</span>
+            <span>{formatLength(totalLengthMeters(run))}</span>
+          </button>
+        ))}
+      </Section>
+      <Section title="Notes">
+        <textarea aria-label="Notes" rows={3} placeholder="Toner model, extension number, VLAN…" value={device.notes}
+          onChange={(e) => edit((d) => { d.notes = e.target.value })} />
+      </Section>
+      <DevicePhotos store={store} subject={{ device: { _0: device.id } }} />
+      <DeleteButton store={store} title="Delete Device" />
     </>
   )
 }

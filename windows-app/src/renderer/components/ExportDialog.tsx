@@ -1,10 +1,10 @@
-// File › Export Installation Package: PDF site report and CSV camera schedule
+// File › Export Installation Package: PDF site report and CSV camera and device schedules
 // (Export/ExportPackageSheet.swift).
 import { useEffect, useRef, useState } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import type { SaveResult } from '../../shared/ipc'
-import { cameraCSV, installationSchedule } from '../../shared/export/schedule'
-import { metersAndFeet } from '../../shared/export/format'
+import { cameraCSV, deviceCSV, installationSchedule } from '../../shared/export/schedule'
+import { formatLength } from '../../shared/model/units'
 import { mapDrawingArea, reportHTML, type Imagery } from '../report/report'
 import { attribution, imagerySource } from '../../shared/geometry/imagery'
 import { composeImagery } from '../imagery'
@@ -81,7 +81,8 @@ export function ExportDialog({ store, image, onClose }: { store: ProjectStore; i
         <p><span>Site layout</span><span>{store.project.canvasMode !== 'map' ? 'Floor plan' : withImagery ? 'Satellite' : 'Satellite (without imagery)'}</span></p>
         <p><span>Recorder schedule</span><span>{schedule.recorders.length} recorders</span></p>
         <p><span>Camera &amp; network schedule</span><span>{schedule.cameras.length} cameras</span></p>
-        <p><span>Cable bill of materials</span><span>{schedule.cables.length} runs · {metersAndFeet(schedule.totalCableMeters)}</span></p>
+        <p><span>Office device schedule</span><span>{schedule.devices.length} devices</span></p>
+        <p><span>Cable bill of materials</span><span>{schedule.cables.length} runs · {formatLength(schedule.totalCableMeters)}</span></p>
       </fieldset>
       {result?.status === 'error' && <p className="bad" role="alert">{result.message}</p>}
       {result?.status === 'saved' && (
@@ -92,7 +93,9 @@ export function ExportDialog({ store, image, onClose }: { store: ProjectStore; i
         <span className="spacer" />
         <button onClick={() => dialog.current!.close()} disabled={busy}>Done</button>
         <button disabled={busy} title="Camera / IP / serial schedule for Excel"
-          onClick={() => run(() => window.api.exportCSV(cameraCSV(schedule), options.title))}>Export CSV…</button>
+          onClick={() => run(() => window.api.exportCSV(cameraCSV(schedule), options.title, 'camera'))}>Export CSV…</button>
+        <button disabled={busy || !schedule.devices.length} title="Office device / IP / serial schedule for Excel"
+          onClick={() => run(() => window.api.exportCSV(deviceCSV(schedule), options.title, 'device'))}>Device CSV…</button>
         <button className="primary" disabled={busy} onClick={() => run(exportPDF)}>
           Export PDF…
         </button>

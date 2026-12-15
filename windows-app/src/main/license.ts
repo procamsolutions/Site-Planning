@@ -9,18 +9,31 @@ import { app, safeStorage } from 'electron'
 import { createHash, type KeyObject } from 'node:crypto'
 import { CLOCK_TOLERANCE, permits, publicKeyFrom, verifyToken, type TokenPayload } from './licenseToken'
 import { execFile } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { safeWrite } from './safeWrite'
+import { log } from './log'
 import { hostname, platform } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
+/** Settings baked in when the app is built (electron-vite reads MAIN_VITE_* from the environment). */
+const built = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+
 /** The development server's key (`npm run keys:generate` in website/). */
 const DEV_PUBLIC_KEY = 'uegmLi58RTbVScZT3oZpxx4DWRQEdmAAjMtBJS1LWU4='
-/** The production server's key. Set before release (see the setup guide); while it's empty a
- *  packaged app can't be activated (it fails closed). */
-const PRODUCTION_PUBLIC_KEY = ''
+/**
+ * The production server's key, set at build time: MAIN_VITE_LICENSE_PUBLIC_KEY (see the launch
+ * guide). While it's empty a packaged app can't be activated: it fails closed.
+ */
+const PRODUCTION_PUBLIC_KEY = built.MAIN_VITE_LICENSE_PUBLIC_KEY ?? ''
 
-export const SERVER = app.isPackaged ? 'https://auvren.com' : (process.env.AUVREN_SERVER ?? 'http://localhost:5180')
+/** Unpackaged (development and test) builds may point at another server and key. */
+export const SERVER = app.isPackaged
+  ? (built.MAIN_VITE_LICENSE_SERVER || 'https://auvren.com')
+  : (process.env.AUVREN_SERVER ?? 'http://localhost:5180')
+const DEVELOPMENT_KEY = process.env.AUVREN_PUBLIC_KEY || DEV_PUBLIC_KEY
+/** Warn this long before a license stops working. */
+export const WARN_SECONDS = 3 * 86400
 const REFRESH_MS = 6 * 3600 * 1000
 
 export interface Account { name: string; email: string; employeeID: string; verified: boolean }
@@ -30,7 +43,9 @@ export type LicenseState =
   | { phase: 'signedOut' }
   | { phase: 'verifying'; account: Account }
   | { phase: 'needsLicense'; account: Account; reason?: string }
-  | { phase: 'licensed'; account: Account; plan: TokenPayload['plan']; expiresAt: number; hasKey: boolean }
+  /** Licensed here before, but not now: projects open and export, but can't be changed. */
+  | { phase: 'readOnly'; account: Account; reason: string; hasKey: boolean }
+  | { phase: 'licensed'; account: Account; plan: TokenPayload['plan']; expiresAt: number; hasKey: boolean; offline: boolean; endsSoon: boolean }
 
 export class LicenseError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
@@ -65,23 +80,33 @@ export const deviceID = (): Promise<string> =>
 
 // MARK: Storage
 
-interface Stored { session?: string; account?: Account; key?: string; token?: string; latestSeen?: number }
+interface Stored {
+  session?: string; account?: Account; key?: string; token?: string; latestSeen?: number
+  /** This computer has had a working trial or key, so losing it means read-only, not locked out. */
+  everLicensed?: boolean
+}
 
 const storeFile = () => join(app.getPath('userData'), 'license.bin')
 
 async function load(): Promise<Stored> {
+  if (!safeStorage.isEncryptionAvailable()) return {}
   try {
-    const data = await readFile(storeFile())
-    const text = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(data) : data.toString('utf8')
-    return JSON.parse(text) as Stored
+    return JSON.parse(safeStorage.decryptString(await readFile(storeFile()))) as Stored
   } catch {
     return {}
   }
 }
 
+/**
+ * Written whole or not at all (a cut-off file would sign the person out). Never as plain text: if
+ * Windows can't encrypt it, the session is kept only until the app closes.
+ */
 async function save(stored: Stored): Promise<void> {
-  const text = JSON.stringify(stored)
-  await writeFile(storeFile(), safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(text) : text, { mode: 0o600 })
+  if (!safeStorage.isEncryptionAvailable()) {
+    log.warn('License not saved: Windows data protection is unavailable, so it lasts until the app closes')
+    return
+  }
+  await safeWrite(storeFile(), safeStorage.encryptString(JSON.stringify(stored)))
 }
 
 // MARK: Server
@@ -106,14 +131,24 @@ interface Issued { token: string; plan: string; expiresAt: number }
 
 // MARK: The manager
 
+/**
+ * Seconds since 1970. Automated tests of a development checkout can move it forward
+ * (AUVREN_TEST_CLOCK_OFFSET, in seconds) to reach expiry without waiting; an installed app ignores it.
+ */
+const clockOffset = !app.isPackaged ? Number(process.env.AUVREN_TEST_CLOCK_OFFSET ?? 0) || 0 : 0
+const clock = () => Date.now() / 1000 + clockOffset
+
 export class LicenseManager {
   private stored: Stored = {}
   private reason: string | undefined
   private readonly key: KeyObject | null
   private listeners = new Set<(state: LicenseState) => void>()
   private timer: NodeJS.Timeout | null = null
+  private expiry: NodeJS.Timeout | null = null
+  /** The last check couldn't reach the server. */
+  private offline = false
 
-  constructor(publicKey = app.isPackaged ? PRODUCTION_PUBLIC_KEY : DEV_PUBLIC_KEY, private now = () => Date.now() / 1000) {
+  constructor(publicKey = app.isPackaged ? PRODUCTION_PUBLIC_KEY : DEVELOPMENT_KEY, private now = clock) {
     this.key = publicKey ? publicKeyFrom(publicKey) : null
   }
 
@@ -125,7 +160,10 @@ export class LicenseManager {
     this.timer = setInterval(() => void this.refresh(), REFRESH_MS)
   }
 
-  stop(): void { if (this.timer) clearInterval(this.timer) }
+  stop(): void {
+    if (this.timer) clearInterval(this.timer)
+    if (this.expiry) clearTimeout(this.expiry)
+  }
 
   onChange(listener: (state: LicenseState) => void): () => void {
     this.listeners.add(listener)
@@ -141,16 +179,30 @@ export class LicenseManager {
     // Automated UI tests of a development checkout only; an installed (packaged) app ignores it.
     if (!app.isPackaged && process.env.AUVREN_E2E_UNLOCKED === '1') {
       return { phase: 'licensed', account: { name: 'Test User', email: 'test@example.com', employeeID: 'E-TEST00', verified: true },
-        plan: 'trial', expiresAt: this.now() + 86400, hasKey: false }
+        plan: 'trial', expiresAt: this.now() + 86400, hasKey: false, offline: false, endsSoon: false }
     }
     const { account, session } = this.stored
     if (!session || !account) return { phase: 'signedOut' }
     if (!account.verified) return { phase: 'verifying', account }
     const token = await this.validToken()
-    if (token) return { phase: 'licensed', account, plan: token.plan, expiresAt: token.exp, hasKey: !!this.stored.key }
+    if (token) {
+      return {
+        phase: 'licensed', account, plan: token.plan, expiresAt: token.exp, hasKey: !!this.stored.key, offline: this.offline,
+        endsSoon: token.exp - this.now() <= WARN_SECONDS,
+      }
+    }
     const clock = this.now() + CLOCK_TOLERANCE < (this.stored.latestSeen ?? 0)
       ? 'Your computer’s date and time look wrong. Set them correctly, then try again.' : undefined
-    return { phase: 'needsLicense', account, ...(this.reason ?? clock ? { reason: this.reason ?? clock } : {}) }
+    const reason = this.reason ?? clock
+    if (this.stored.everLicensed) {
+      return {
+        phase: 'readOnly', account, hasKey: !!this.stored.key,
+        reason: reason ?? (this.offline
+          ? 'Auvren couldn’t check your license for two weeks. Connect to the internet and choose Try Again.'
+          : 'Your license needs to be renewed.'),
+      }
+    }
+    return { phase: 'needsLicense', account, ...(reason ? { reason } : {}) }
   }
 
   /** The signed-in person, for project history. */
@@ -162,6 +214,14 @@ export class LicenseManager {
   private async emit(): Promise<void> {
     const state = await this.state()
     for (const listener of this.listeners) listener(state)
+    // Tell the window when the token runs out, even with no server answer in between.
+    if (this.expiry) clearTimeout(this.expiry)
+    if (state.phase === 'licensed') {
+      // When the warning starts, and when the token runs out.
+      const next = state.endsSoon ? state.expiresAt : state.expiresAt - WARN_SECONDS
+      const ms = Math.min(2 ** 31 - 1, (next - this.now()) * 1000 + 1000)
+      this.expiry = setTimeout(() => void this.emit(), Math.max(1000, ms))
+    }
   }
 
   private async update(change: Partial<Stored>): Promise<void> {
@@ -178,7 +238,8 @@ export class LicenseManager {
       throw new LicenseError(0, 'bad_token', 'The server’s answer couldn’t be verified. Try again.')
     }
     this.reason = undefined
-    await this.update({ token: issued.token, latestSeen: Math.max(this.stored.latestSeen ?? 0, payload.iat) })
+    this.offline = false
+    await this.update({ token: issued.token, everLicensed: true, latestSeen: Math.max(this.stored.latestSeen ?? 0, payload.iat) })
   }
 
   /** A 401 means the session ended: forget it. */
@@ -249,11 +310,22 @@ export class LicenseManager {
     if (!session) return
     try {
       const { account } = await post<{ account: Account }>('api/auth/me', {}, session)
+      this.offline = false
       await this.update({ account })
       if (account.verified) await this.refreshLicense()
     } catch (e) {
       if (e instanceof LicenseError && e.status === 401) await this.update({ session: undefined, account: undefined, token: undefined })
+      else if (e instanceof LicenseError && e.status === 0) {
+        this.offline = true
+        await this.emit()
+      }
     }
+  }
+
+  /** "Try Again": checks now, and says so if the server still can't be reached. */
+  async retry(): Promise<void> {
+    await this.refresh()
+    if (this.offline) throw new LicenseError(0, 'offline', 'Couldn’t reach the Auvren server. Check your internet connection and try again.')
   }
 
   private async refreshLicense(): Promise<void> {
@@ -271,6 +343,9 @@ export class LicenseManager {
         await this.update({ token: undefined, ...(dropKey ? { key: undefined } : {}) })
       } else if (e instanceof LicenseError && e.status === 401) {
         await this.update({ session: undefined, account: undefined, token: undefined })
+      } else if (e instanceof LicenseError && e.status === 0) {
+        this.offline = true
+        await this.emit()
       }
       // Offline: the stored token stays in charge.
     }

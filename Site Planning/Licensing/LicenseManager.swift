@@ -18,6 +18,9 @@ final class LicenseManager {
         /// Signed in, but no trial or key is running here. `reason` says why (trial over, key
         /// belongs to another email…).
         case needsLicense(LicenseAccount, reason: String?)
+        /// Licensed on this computer before, but not now: projects open, show and export, but
+        /// can't be changed. People are never locked out of their own projects.
+        case readOnly(LicenseAccount, reason: String)
         case licensed(LicenseAccount, LicenseToken)
     }
 
@@ -29,11 +32,20 @@ final class LicenseManager {
     var account: LicenseAccount? {
         switch phase {
         case .signedOut: nil
-        case .verifying(let a), .needsLicense(let a, _), .licensed(let a, _): a
+        case .verifying(let a), .needsLicense(let a, _), .readOnly(let a, _), .licensed(let a, _): a
         }
     }
 
     var isUnlocked: Bool { if case .licensed = phase { true } else { false } }
+    var isReadOnly: Bool { if case .readOnly = phase { true } else { false } }
+    /// The last check couldn't reach the server.
+    private(set) var isOffline = false
+
+    /// Three days or less until the license stops working, so the window warns.
+    var endsSoon: Bool {
+        guard case .licensed(_, let token) = phase else { return false }
+        return token.expiresAt.timeIntervalSinceNow <= LicenseConfig.warningInterval
+    }
     /// The license key in use on this computer, if any (the free week has none).
     var licenseKey: String? { Keychain.read(Keys.licenseKey) }
 
@@ -43,6 +55,17 @@ final class LicenseManager {
 
     private enum Keys {
         static let session = "session", account = "account", licenseKey = "license-key", token = "token", latestSeen = "latest-seen"
+        /// Set once a trial or key has worked here: losing it then means read-only, not locked out.
+        static let everLicensed = "ever-licensed"
+    }
+
+    /// What follows when the license stops working: read-only if it ever worked here, otherwise
+    /// the choice of free week or key.
+    private func lapsed(_ account: LicenseAccount, reason: String?) -> Phase {
+        guard Keychain.read(Keys.everLicensed) != nil else { return .needsLicense(account, reason: reason) }
+        return .readOnly(account, reason: reason ?? (isOffline
+            ? "Auvren couldn’t check your license for two weeks. Connect to the internet and choose Try Again."
+            : "Your license needs to be renewed."))
     }
 
     init(service: LicenseService = LicenseService()) {
@@ -82,7 +105,7 @@ final class LicenseManager {
             noteTime(.now)
             phase = .licensed(account, token)
         } else {
-            phase = .needsLicense(account, reason: clockReason())
+            phase = lapsed(account, reason: clockReason())
         }
     }
 
@@ -104,7 +127,9 @@ final class LicenseManager {
             throw LicenseServiceError(status: 0, code: "bad_token", message: "The server’s answer couldn’t be verified. Try again.")
         }
         Keychain.write(Keys.token, issued.token)
+        Keychain.write(Keys.everLicensed, "1")
         noteTime(token.issuedAt)
+        isOffline = false
         phase = .licensed(account, token)
     }
 
@@ -198,8 +223,15 @@ final class LicenseManager {
             try await service.deactivate(key: key, token: token)
             Keychain.write(Keys.licenseKey, nil)
             Keychain.write(Keys.token, nil)
-            phase = .needsLicense(account, reason: nil)
+            phase = lapsed(account, reason: "This computer’s key was deactivated.")
         }
+    }
+
+    /// "Try Again": checks with the server now, and says so if it still can't be reached.
+    func retry() async {
+        lastError = nil
+        await refresh()
+        if isOffline { lastError = "Couldn’t reach the Auvren server. Check your internet connection and try again." }
     }
 
     /// Checks the account and license with the server and takes a fresh token. Offline, the
@@ -215,6 +247,7 @@ final class LicenseManager {
             forgetSession()
         } catch {
             // Offline: keep what we have.
+            isOffline = true
         }
     }
 
@@ -227,7 +260,10 @@ final class LicenseManager {
             } else if let stored = Keychain.read(Keys.token), let publicKey, LicenseToken(stored, publicKey: publicKey)?.isTrial == true {
                 issued = try await service.trial(token: token)
             } else {
-                if case .licensed = phase {} else { phase = .needsLicense(account, reason: nil) }
+                switch phase {
+                case .licensed, .readOnly: break
+                default: phase = .needsLicense(account, reason: nil)
+                }
                 return
             }
             try accept(issued, account: account)
@@ -235,11 +271,12 @@ final class LicenseManager {
             // The server says no: trial over, subscription ended, key moved to another email…
             Keychain.write(Keys.token, nil)
             if error.code == "not_activated" || error.code == "email_mismatch" { Keychain.write(Keys.licenseKey, nil) }
-            phase = .needsLicense(account, reason: error.message)
+            phase = lapsed(account, reason: error.message)
         } catch let error as LicenseServiceError where error.isSignedOut {
             forgetSession()
         } catch {
             // Offline or a server hiccup: the stored token (if any) stays in charge.
+            isOffline = true
             if let stored = validStoredToken() { phase = .licensed(account, stored) }
         }
     }
@@ -248,12 +285,17 @@ final class LicenseManager {
     func startRefreshing() {
         guard refreshTask == nil else { return }
         refreshTask = Task { [weak self] in
+            var lastCheck = Date.distantPast
             while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: .seconds(LicenseConfig.refreshInterval))
-                // The token may have expired while waiting, without a server answer.
+                if Date.now.timeIntervalSince(lastCheck) >= LicenseConfig.refreshInterval {
+                    lastCheck = .now
+                    await self?.refresh()
+                }
+                // Often enough to notice the token running out (and the warning starting) on time,
+                // even with no server answer in between.
+                try? await Task.sleep(for: .seconds(15 * 60))
                 if let self, case .licensed(let account, _) = self.phase, self.validStoredToken() == nil {
-                    self.phase = .needsLicense(account, reason: self.clockReason())
+                    self.phase = self.lapsed(account, reason: self.clockReason())
                 }
             }
         }

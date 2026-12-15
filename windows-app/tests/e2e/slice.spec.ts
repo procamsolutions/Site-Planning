@@ -37,6 +37,8 @@ test('the first workflow, start to finish', async () => {
   await page.getByRole('button', { name: 'Draw Reference Line' }).click()
   await clickPlan(page, 100, 500)
   await clickPlan(page, 500, 500)
+  // Lengths show in feet by default; this one is typed in meters.
+  await page.getByLabel('Unit', { exact: true }).selectOption('m')
   await page.getByLabel('Known length').fill('20')
   await page.getByLabel('Known length').press('Enter')
   await page.getByRole('button', { name: 'Apply Scale' }).click()
