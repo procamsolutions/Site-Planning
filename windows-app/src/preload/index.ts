@@ -18,6 +18,7 @@ const api: DesktopAPI = {
     startTrial: () => ipcRenderer.invoke('license:trial'),
     activate: (key) => ipcRenderer.invoke('license:activate', key),
     deactivate: () => ipcRenderer.invoke('license:deactivate'),
+    retry: () => ipcRenderer.invoke('license:retry'),
     editor: () => ipcRenderer.invoke('license:editor'),
     open: (page) => ipcRenderer.send('license:open', page),
     onChange: (listener) => listen('license:changed', listener),

@@ -1,20 +1,101 @@
 import SwiftUI
 
 /// Shows the workspace once the app is unlocked; before that, sign-up / sign-in, the email
-/// code, and the choice of the free week or a license key.
+/// code, and the choice of the free week or a license key. Once the license has worked here,
+/// a lapse makes projects read-only instead of hiding them.
 struct LicenseGate<Content: View>: View {
     @State private var license = LicenseManager.shared
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         Group {
-            if license.isUnlocked {
+            if license.isUnlocked || license.isReadOnly {
                 content()
+                    .safeAreaInset(edge: .top, spacing: 0) { LicenseBanner(license: license) }
             } else {
                 LicenseWelcomeView(license: license)
             }
         }
-        .task { license.startRefreshing() }
+        .task {
+            ProjectStore.editingAllowed = { !LicenseManager.shared.isReadOnly }
+            license.startRefreshing()
+        }
+    }
+}
+
+/// Above the workspace: why projects are read-only and how to fix it, or a warning a few days
+/// before the license would stop working. Nothing when all is well.
+struct LicenseBanner: View {
+    var license: LicenseManager
+    @State private var enteringKey = false
+
+    var body: some View {
+        if let message {
+            HStack(spacing: 12) {
+                Image(systemName: license.isReadOnly ? "lock.fill" : "clock.badge.exclamationmark")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(message)
+                    if let error = license.lastError { Text(error).foregroundStyle(.red) }
+                }
+                Spacer()
+                if license.isReadOnly || isTrial {
+                    Button("Enter License Key…") { enteringKey = true }
+                }
+                Link(isTrial ? "Buy a Key…" : "Buy or Renew…", destination: LicenseConfig.purchasePage)
+                if !isTrial {
+                    Button("Try Again") { Task { await license.retry() } }
+                        .disabled(license.isWorking)
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(license.isReadOnly ? Color.red.opacity(0.12) : Color.orange.opacity(0.14))
+            .sheet(isPresented: $enteringKey) {
+                if let account = license.account {
+                    KeyEntrySheet(license: license, account: account)
+                }
+            }
+            .onChange(of: license.isUnlocked) { _, unlocked in if unlocked { enteringKey = false } }
+        }
+    }
+
+    private var isTrial: Bool {
+        if case .licensed(_, let token) = license.phase { token.isTrial } else { false }
+    }
+
+    private var message: String? {
+        switch license.phase {
+        case .readOnly(_, let reason):
+            return "Read-only. \(reason) You can still open, view and export projects."
+        case .licensed(_, let token) where license.endsSoon:
+            let date = token.expiresAt.formatted(date: .abbreviated, time: .omitted)
+            let when = token.isTrial ? "Your free week ends \(date)."
+                : license.isOffline ? "Auvren needs to reach the internet by \(date) to keep your license active."
+                : "Your license runs out \(date)."
+            return "\(when) After that, projects open read-only until it’s renewed."
+        default:
+            return nil
+        }
+    }
+}
+
+/// Enter a key without leaving the project (from the read-only banner).
+private struct KeyEntrySheet: View {
+    var license: LicenseManager
+    var account: LicenseAccount
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ChooseLicenseForm(license: license, account: account, reason: nil)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
     }
 }
 
@@ -32,7 +113,7 @@ struct LicenseWelcomeView: View {
                         case .signedOut: SignInForm(license: license)
                         case .verifying(let account): VerifyForm(license: license, account: account)
                         case .needsLicense(let account, let reason): ChooseLicenseForm(license: license, account: account, reason: reason)
-                        case .licensed: EmptyView()
+                        case .licensed, .readOnly: EmptyView()
                         }
                     }
                     if let error = license.lastError {

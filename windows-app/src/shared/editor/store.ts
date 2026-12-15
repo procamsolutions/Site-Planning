@@ -235,8 +235,21 @@ export class ProjectStore {
     this.changed()
   }
 
+  /**
+   * The license has lapsed: projects can be opened, viewed and exported, not changed. Every
+   * change goes through `update` and undo/redo, so refusing there covers every tool and field.
+   */
+  readOnly = false
+  setReadOnly(readOnly: boolean): void {
+    if (readOnly === this.readOnly) return
+    this.readOnly = readOnly
+    if (readOnly) this.cancelInProgressDrawing()
+    this.changed()
+  }
+
   /** Every change to the model goes through here. Rapid changes share one undo step. */
   update(recipe: (p: Draft<Project>) => void): void {
+    if (this.readOnly) return
     const next = produce(this.project, recipe)
     if (next === this.project) return
     const now = this.clock()
@@ -256,6 +269,7 @@ export class ProjectStore {
   redo(): void { this.restore(this.redoStack, this.undoStack) }
 
   private restore(from: Project[], to: Project[]): void {
+    if (this.readOnly) return
     const state = from.pop()
     if (!state) return
     to.push(this.project)

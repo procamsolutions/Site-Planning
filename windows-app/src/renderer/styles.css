@@ -231,3 +231,14 @@ dialog.export input[type=password] { width: 100%; }
 .crash h1 { font-size: 18px; margin: 0; }
 .crash p { margin: 0; }
 .crash button { justify-self: start; }
+
+/* License banner: read-only mode, or a few days' warning (License.tsx). */
+.license-banner { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d3a3; font-size: 13px; }
+.license-banner p { margin: 0; flex: 1; }
+.license-banner .buttons { display: flex; gap: 8px; }
+.license-banner.read-only { background: #fdecea; color: #611a15; border-color: #f3c1bc; }
+@media (prefers-color-scheme: dark) {
+  .license-banner { background: #3a2a10; color: #ffd9a0; border-color: #5c4318; }
+  .license-banner.read-only { background: #3d1a17; color: #ffc9c2; border-color: #6b2b25; }
+}
+.inspector-fields { border: 0; margin: 0; padding: 0; min-width: 0; }

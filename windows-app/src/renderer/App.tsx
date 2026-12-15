@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { AccountDialog, HistoryDialog, LicenseGate, useLicense } from './components/License'
+import { AccountDialog, HistoryDialog, KeyDialog, LicenseBanner, LicenseGate, useLicense } from './components/License'
 import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
 import type { DocumentContent, MenuAction } from '../shared/ipc'
@@ -166,7 +166,7 @@ function Workspace({ session }: { session: Session }) {
     else if (result.status === 'error') setError(result.message)
   }, [store, file])
 
-  const [dialog, setDialog] = useState<'account' | 'history' | null>(null)
+  const [dialog, setDialog] = useState<'account' | 'history' | 'key' | null>(null)
 
   useEffect(() => window.api.onMenu((action: MenuAction) => {
     const active = window.document.activeElement as HTMLElement | null
@@ -212,14 +212,19 @@ function Workspace({ session }: { session: Session }) {
   useEffect(() => {
     store.editor = license && license.phase !== 'signedOut' && license.account.verified
       ? { name: license.account.name, employeeID: license.account.employeeID } : null
+    store.setReadOnly(license?.phase === 'readOnly')
   }, [license, store])
+  // A key entered from the read-only banner closes its dialog once it works.
+  useEffect(() => { if (license?.phase === 'licensed' && dialog === 'key') setDialog(null) }, [license, dialog])
   if (!license) return null
-  if (license.phase !== 'licensed') return <LicenseGate state={license} />
+  // Read-only still opens the workspace: people are never locked out of their own projects.
+  if (license.phase !== 'licensed' && license.phase !== 'readOnly') return <LicenseGate state={license} />
 
   return (
     <AddPhotos.Provider value={addPhotos}>
     <UnderlayContext.Provider value={underlay}>
-    <div className="app">
+    <div className={`app${store.readOnly ? ' read-only' : ''}`}>
+      <LicenseBanner state={license} onEnterKey={() => setDialog('key')} />
       <Toolbar store={store} onImport={chooseFloorPlan} onExport={() => setExporting(true)} onToggleInspector={() => setInspector(!inspector)}
         onAccount={() => setDialog('account')} onHistory={() => setDialog('history')} />
       <div className="columns">
@@ -240,6 +245,7 @@ function Workspace({ session }: { session: Session }) {
       </div>
       {dialog === 'account' && <AccountDialog state={license} onClose={() => setDialog(null)} />}
       {dialog === 'history' && <HistoryDialog activity={store.activity} onClose={() => setDialog(null)} />}
+      {dialog === 'key' && <KeyDialog onClose={() => setDialog(null)} />}
       {exporting && <ExportDialog store={store} image={image} onClose={() => setExporting(false)} />}
       {error && (
         <div className="alert" role="alertdialog" aria-label="Error">

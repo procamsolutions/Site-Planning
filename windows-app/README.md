@@ -107,6 +107,24 @@ rename, an interrupted process, a locked file (it retries, then reports) and a r
 each the original stays intact. This is tested behaviour, not a guarantee against disk failure. The
 locked-file cases are simulated; a file held open by another Windows program hasn't been tried.
 
+## Accounts and license
+
+- First run: create an account (or sign in), verify the email with a 6-digit code, then start the
+  free week or enter a key.
+- Three days before the license stops working, a banner says so: the free week ending, or the app
+  needing to reach the internet. Tokens last up to two weeks offline.
+- **Read-only, never locked out:** once a trial or key has worked on a computer, a lapse (trial
+  over, subscription ended, two weeks offline) makes projects read-only. They still open, show and
+  export; editing and saving are off until a key works again. The banner offers **Enter License
+  Key…**, **Buy or Renew…** and **Try Again**.
+- The production public key and server address are set when the installer is built:
+  `MAIN_VITE_LICENSE_PUBLIC_KEY` and `MAIN_VITE_LICENSE_SERVER` (default `https://auvren.com`).
+  Without the key a packaged app fails closed.
+- The license file is encrypted with Windows' data protection and written whole; if that protection
+  isn't available it's kept in memory only, never as plain text.
+- `tests/e2e/license.spec.ts` runs the website's licensing server locally with a throwaway key pair:
+  sign-up, email code, free week, the warning, and read-only mode after it ends.
+
 ## When something goes wrong
 
 - If a window's page crashes or stops responding, Auvren asks to reload or close it. Unsaved work is

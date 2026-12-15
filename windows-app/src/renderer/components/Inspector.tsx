@@ -61,9 +61,12 @@ export function Inspector({ store }: { store: ProjectStore }) {
   }
   return (
     <aside className="inspector" aria-label="Inspector">
-      {content || (
-        <div className="empty"><h2>No Selection</h2><p>Select a camera, office device, recorder, cable, or wall on the canvas or in the sidebar.</p></div>
-      )}
+      {/* Read-only (license lapsed): every field shows its value but can't be changed. */}
+      <fieldset className="inspector-fields" disabled={store.readOnly}>
+        {content || (
+          <div className="empty"><h2>No Selection</h2><p>Select a camera, office device, recorder, cable, or wall on the canvas or in the sidebar.</p></div>
+        )}
+      </fieldset>
     </aside>
   )
 }

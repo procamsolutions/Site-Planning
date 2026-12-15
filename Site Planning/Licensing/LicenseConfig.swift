@@ -25,4 +25,6 @@ nonisolated enum LicenseConfig {
     static let clockTolerance: TimeInterval = 24 * 3600
     /// How often a running app re-checks its license with the server.
     static let refreshInterval: TimeInterval = 6 * 3600
+    /// How long before a license stops working the window starts warning.
+    static let warningInterval: TimeInterval = 3 * 24 * 3600
 }

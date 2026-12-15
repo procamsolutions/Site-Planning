@@ -8,12 +8,42 @@ import UIKit
 
 // MARK: - SceneKit view
 
+/// SceneKit's jittered supersampling makes a texture the size of the view. Drawn while the view
+/// is zero pixels wide or tall (mid-layout), Metal aborts the app with "MTLTextureDescriptor has
+/// height of zero". So jitter only while the view has a size.
+class JitterSafeSCNView: SCNView {
+    /// What the view should do when it has a size.
+    var wantsJittering = false { didSet { updateJittering(for: bounds.size) } }
+
+    fileprivate func updateJittering(for size: CGSize) {
+        let jitter = wantsJittering && size.width >= 1 && size.height >= 1
+        if isJitteringEnabled != jitter { isJitteringEnabled = jitter }
+    }
+
+    #if os(macOS)
+    override func setFrameSize(_ newSize: NSSize) {
+        updateJittering(for: newSize) // Off before shrinking to nothing, on after growing.
+        super.setFrameSize(newSize)
+        updateJittering(for: newSize)
+    }
+    #else
+    override var frame: CGRect {
+        willSet { updateJittering(for: newValue.size) }
+        didSet { updateJittering(for: frame.size) }
+    }
+    override var bounds: CGRect {
+        willSet { updateJittering(for: newValue.size) }
+        didSet { updateJittering(for: bounds.size) }
+    }
+    #endif
+}
+
 #if os(macOS)
 
 /// SCNView with blueprint navigation that matches the 2D canvas:
 /// drag to orbit · ⌥-drag, right-drag, middle-drag or two-finger scroll to pan ·
 /// mouse wheel or pinch to zoom · click to select.
-final class BlueprintSCNView: SCNView {
+final class BlueprintSCNView: JitterSafeSCNView {
     var controller: BlueprintSceneController?
     var onSelect: ((CanvasSelection?) -> Void)?
 
@@ -106,7 +136,7 @@ struct BlueprintSceneView: NSViewRepresentable {
         view.pointOfView = controller.orbitCameraNode
         view.antialiasingMode = .multisampling4X
         // Progressive jittered supersampling while the view is still keeps 1 px grid lines crisp.
-        view.isJitteringEnabled = true
+        view.wantsJittering = true
         view.backgroundColor = BlueprintPalette.background
         view.allowsCameraControl = false  // Navigation is handled by BlueprintSCNView.
         view.controller = controller
@@ -125,12 +155,12 @@ struct CameraFeedView: NSViewRepresentable {
     let controller: BlueprintSceneController
 
     func makeNSView(context: Context) -> SCNView {
-        let view = SCNView(frame: .zero)
+        let view = JitterSafeSCNView(frame: .zero)
         view.scene = controller.scene
         view.pointOfView = controller.feedCameraNode
         view.antialiasingMode = .multisampling4X
         // Progressive jittered supersampling while the view is still keeps 1 px grid lines crisp.
-        view.isJitteringEnabled = true
+        view.wantsJittering = true
         view.backgroundColor = BlueprintPalette.background
         view.allowsCameraControl = false
         return view
@@ -145,7 +175,7 @@ struct CameraFeedView: NSViewRepresentable {
 
 /// SCNView with touch navigation for iPad: drag (finger or Apple Pencil) to orbit ·
 /// two-finger drag or trackpad scroll to pan · pinch to zoom · tap to select.
-final class BlueprintSCNView: SCNView, UIGestureRecognizerDelegate {
+final class BlueprintSCNView: JitterSafeSCNView, UIGestureRecognizerDelegate {
     var controller: BlueprintSceneController?
     var onSelect: ((CanvasSelection?) -> Void)?
 
@@ -227,7 +257,7 @@ struct BlueprintSceneView: UIViewRepresentable {
         view.scene = controller.scene
         view.pointOfView = controller.orbitCameraNode
         view.antialiasingMode = .multisampling4X
-        view.isJitteringEnabled = true
+        view.wantsJittering = true
         view.backgroundColor = BlueprintPalette.background
         view.allowsCameraControl = false  // Navigation is handled by BlueprintSCNView.
         view.controller = controller
@@ -246,11 +276,11 @@ struct CameraFeedView: UIViewRepresentable {
     let controller: BlueprintSceneController
 
     func makeUIView(context: Context) -> SCNView {
-        let view = SCNView(frame: .zero)
+        let view = JitterSafeSCNView(frame: .zero)
         view.scene = controller.scene
         view.pointOfView = controller.feedCameraNode
         view.antialiasingMode = .multisampling4X
-        view.isJitteringEnabled = true
+        view.wantsJittering = true
         view.backgroundColor = BlueprintPalette.background
         view.allowsCameraControl = false
         return view

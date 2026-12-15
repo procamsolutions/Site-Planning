@@ -4,9 +4,9 @@ name: Windows app
 on:
   workflow_dispatch:
   push:
-    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+    paths: ['windows-app/**', 'website/server/**', '.github/workflows/windows-app.yml']
   pull_request:
-    paths: ['windows-app/**', '.github/workflows/windows-app.yml']
+    paths: ['windows-app/**', 'website/server/**', '.github/workflows/windows-app.yml']
 
 permissions:
   contents: read
@@ -24,8 +24,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: windows-app/package-lock.json
+          cache-dependency-path: |
+            windows-app/package-lock.json
+            website/package-lock.json
       - run: npm ci
+      - name: Install the licensing server (the license tests run it locally)
+        run: npm ci
+        working-directory: website
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

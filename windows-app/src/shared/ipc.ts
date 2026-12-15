@@ -20,7 +20,15 @@ export type LicenseState =
   | { phase: 'signedOut' }
   | { phase: 'verifying'; account: LicenseAccount }
   | { phase: 'needsLicense'; account: LicenseAccount; reason?: string }
-  | { phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean }
+  /** Licensed here before, but not now: projects open, show and export, but can't be changed. */
+  | { phase: 'readOnly'; account: LicenseAccount; reason: string; hasKey: boolean }
+  | {
+    phase: 'licensed'; account: LicenseAccount; plan: 'trial' | 'monthly' | 'yearly'; expiresAt: number; hasKey: boolean
+    /** The last check couldn't reach the server. */
+    offline: boolean
+    /** Three days or less until it stops working (judged by the main process's clock). */
+    endsSoon: boolean
+  }
 export type LicenseResult = { ok: true } | { ok: false; message: string }
 
 export interface DesktopAPI {
@@ -34,6 +42,8 @@ export interface DesktopAPI {
     startTrial(): Promise<LicenseResult>
     activate(key: string): Promise<LicenseResult>
     deactivate(): Promise<LicenseResult>
+    /** Checks with the server now ("Try Again"). */
+    retry(): Promise<LicenseResult>
     /** Name and employee ID of the signed-in person, for project history. */
     editor(): Promise<{ name: string; employeeID: string } | null>
     open(page: 'account' | 'purchase'): void

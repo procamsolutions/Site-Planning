@@ -357,6 +357,7 @@ function registerLicenseIPC(): void {
   handle('license:trial', (event) => { senderOf(event); return licenseCall(() => license.startTrial()) })
   handle('license:activate', (event, key) => { senderOf(event); return licenseCall(() => license.activate(field(key, 80))) })
   handle('license:deactivate', (event) => { senderOf(event); return licenseCall(() => license.deactivate()) })
+  handle('license:retry', (event) => { senderOf(event); return licenseCall(() => license.retry()) })
   handle('license:editor', (event) => { senderOf(event); return license.editor })
   // Only these two pages of our own website, in the default browser.
   on('license:open', (event, page) => {

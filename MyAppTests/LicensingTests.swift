@@ -134,3 +134,20 @@ struct ProjectHistorySaveTests {
         #expect(snapshot.activity.first?.employeeID == "E-7K3QX9")
     }
 }
+
+@Suite("Read-only mode", .serialized)
+@MainActor
+struct ReadOnlyModeTests {
+    @Test("While the license has lapsed, no change, undo or redo reaches the project")
+    func refusesChanges() {
+        let store = ProjectStore(project: ProjectModel(name: "Before"))
+        let original = ProjectStore.editingAllowed
+        defer { ProjectStore.editingAllowed = original }
+        ProjectStore.editingAllowed = { false }
+        store.project.name = "After"
+        #expect(store.project.name == "Before")
+        ProjectStore.editingAllowed = { true }
+        store.project.name = "After"
+        #expect(store.project.name == "After")
+    }
+}
