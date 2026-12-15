@@ -21,6 +21,9 @@ import { activeCameraCount } from '../../shared/model/project'
 import { CEILING_DROP_ROD_METERS } from '../../shared/editor/store'
 import { formatNumber } from '../../shared/export/format'
 import { cableColor } from '../colors'
+import { buildDeviceModel } from './devices'
+import { deviceKindTitle } from '../../shared/model/devices'
+import type { OfficeDevice } from '../../shared/model/types'
 
 export const PALETTE = {
   background: 0x0e1722, floor: 0x1e2e42, gridMinor: 0x2e4462, gridMajor: 0x47668f, wallSide: 0x223042, wallCap: 0xe6f2ff,
@@ -51,7 +54,7 @@ export interface SceneInput {
   underlay: Underlay | null
 }
 
-export interface Pick { kind: 'camera' | 'recorder' | 'wall' | 'cable' | 'door'; id: UUID }
+export interface Pick { kind: 'camera' | 'recorder' | 'device' | 'wall' | 'cable' | 'door'; id: UUID }
 
 /** Textures kept between rebuilds: labels by their text, and the underlay. */
 export class TextureCache {
@@ -243,6 +246,11 @@ function wallNode(wall: WallSegment, doors: Door[]): Group {
       strip.rotation.y = angle
       node.add(strip)
     }
+    // Doors placed on a doorway still stand in it, at their own height.
+    for (const door of doors) {
+      const geometry = doorGeometry(door, wall)
+      if (geometry) node.add(doorNode(door, geometry, Math.min(doorHeight(door), wall.heightMeters)))
+    }
     return node
   }
 
@@ -264,7 +272,9 @@ function wallNode(wall: WallSegment, doors: Door[]): Group {
   for (const door of doors) {
     const geometry = doorGeometry(door, wall)
     if (!geometry) continue
-    const top = Math.min(doorHeight(door), height)
+    // The door's own height (its inspector slider), up to the wall's set height. A low fence is
+    // drawn shorter than that, so a gate in it can stand taller than the fence.
+    const top = Math.min(doorHeight(door), wall.heightMeters)
     if (height > top + 0.02) block(geometry.jambStart, geometry.jambEnd, top, height)
     node.add(doorNode(door, geometry, top))
   }
@@ -631,17 +641,28 @@ function buildFloor(
   if (options.showWiring) {
     const ceiling = wiringCeiling(floor.walls)
     for (const run of floor.cableRuns) {
-      const cameraHeight = project.cameras.find((c) => c.id === run.cameraID)?.mountingHeightMeters ?? ceiling
+      const cameraHeight = project.cameras.find((c) => c.id === run.cameraID)?.mountingHeightMeters
+        ?? project.devices.find((d) => d.id === run.deviceID)?.mountingHeightMeters ?? ceiling
       const rackHeight = project.recorders.find((r) => r.id === run.recorderID)?.rackHeightMeters ?? RACK_HEIGHT
       parent.add(cableNode(run, cameraHeight, rackHeight, ceiling, options.elevatedCableRouting))
     }
   }
   const showLabels = options.showLabels && current
-  const is = (kind: 'camera' | 'recorder', id: UUID) => current && selection?.kind === kind && selection.id === id
+  const is = (kind: 'camera' | 'recorder' | 'device', id: UUID) => current && selection?.kind === kind && selection.id === id
   for (const recorder of floor.recorders) {
     parent.add(recorderNode(recorder, activeCameraCount(project, recorder), is('recorder', recorder.id), showLabels, textures))
   }
   for (const camera of floor.cameras) parent.add(cameraNode(camera, floor.walls, is('camera', camera.id), showLabels, textures))
+  for (const device of floor.devices) parent.add(deviceNode(device, floor.walls, is('device', device.id), showLabels, textures))
+}
+
+/** An office device: its own model for each kind, with a label. */
+function deviceNode(device: OfficeDevice, walls: WallSegment[], selected: boolean, showLabel: boolean, textures: TextureCache): Group {
+  const model = buildDeviceModel(device, walls, selected)
+  model.node.userData.pick = { kind: 'device', id: device.id } satisfies Pick
+  overlayOnly(model.ring)
+  if (showLabel) model.node.add(label([device.name, deviceKindTitle(device), device.ipAddress || 'No IP'], model.labelAnchor, textures))
+  return model.node
 }
 
 /** Frees the GPU memory of a built scene (cached textures stay). */

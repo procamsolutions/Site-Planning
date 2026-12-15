@@ -105,7 +105,7 @@ export function setLoginCount(logins: DeviceLogin[], value: number, firstRole = 
 export function emptyProject(): Project {
   return {
     name: 'Untitled Layout', canvasMode: 'floorPlan', pixelsPerMeter: 50, floorPlanRotationDegrees: 0,
-    cameras: [], recorders: [], cableRuns: [], walls: [], floors: [newFloor(0)], photos: [], doors: [],
+    cameras: [], recorders: [], devices: [], cableRuns: [], walls: [], floors: [newFloor(0)], photos: [], doors: [],
   }
 }
 

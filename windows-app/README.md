@@ -49,9 +49,12 @@ those tests also covered on Windows.
 | Open and save `.camplan` | Yes | Fields this version doesn't know are kept |
 | Floor plan import (PNG, JPEG, HEIC, PDF), calibration, rotation | Yes | HEIC is stored as JPEG on import |
 | Cameras: presets, optics, DORI coverage, wall/ceiling/pole mounts | Yes | |
+| Office devices: 16 kinds (printers, phones, access points, switches…), inspector, cables, rack links, 3D models | Yes | Device schedule CSV matches the Mac byte for byte |
+| Feet or meters (Display › Units), feet by default | Yes | Remembered between launches |
 | Recorders, channels, storage, rack size and rotation | Yes | |
 | Cables: bends, junctions, slack, vertical run | Yes | |
-| Walls, fences, doorways, doors, garage doors | Yes | |
+| Walls, fences, doorways, doors, garage doors | Yes | Flip Swing and Swap Hinge buttons, as on the Mac |
+| Windows in walls | Partial | Kept from Mac files and removed with their wall; not drawn or editable yet |
 | Multiple floors and basements | Yes | |
 | Site photos: add, caption, link, pin | Yes | HEIC included. Full size opens inside the app, not in a photo viewer |
 | Rack switches and patch panels, port map CSV and PDF | Yes | PDFs import into either app |
@@ -63,6 +66,9 @@ those tests also covered on Windows.
 | Address search on the map | Partial | US street addresses and coordinates; no business or place names |
 | Satellite style switch (Hybrid or Satellite) | Yes | |
 | Autosave | Yes | File > Autosave turns it off |
+| Sign-in, free week, license keys | Yes | File › Account & License… or the toolbar |
+| Project history (who changed what) | Yes | File › Project History… |
+| Undo and redo | Yes | Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z |
 | Version history | No | One earlier version is kept as `.camplan.bak` |
 | Apple Pencil | No | iPad only |
 
@@ -80,7 +86,7 @@ those tests also covered on Windows.
 7. **The 3D view hasn't been compared side by side with the Mac app.** It needs working graphics
    acceleration; if Windows can't provide it, the 3D pane says so and 2D still works.
 8. **Build tools have known advisories** (see [Checks run](#checks-run-and-results)).
-9. **No licensing or billing.** Planned separately in [docs/commercial-release.md](docs/commercial-release.md).
+9. **Licensing can't unlock a packaged build yet:** the production public key isn't set (`src/main/license.ts`).
 10. **Review before selling:** the HEIC decoder is [libheif](https://github.com/catdad-experiments/libheif-js)
     under the LGPL-3.0 (its license ships in the app), and HEIC's video coding is covered by patents.
 
@@ -106,9 +112,12 @@ locked-file cases are simulated; a file held open by another Windows program has
 - **Device logins are stored as plain text** inside `.camplan` files and their `.bak` copies. They are
   not encrypted, on Windows or Mac. Share those files accordingly. Logins are left out of the PDF
   report, CSV exports and port maps.
-- Projects stay on your computer. The only network use is on the satellite map: imagery and road
-  names for the area in view, and any address you search for. A floor-plan project uses no network.
-  There are no accounts or telemetry.
+- Projects stay on your computer; they're never uploaded.
+- **Account and license:** the app signs in to Auvren's server with your email and password, and
+  sends a one-way hash of this computer's ID and the computer's name, to start the free week and to
+  check the license key now and then. The session is stored encrypted with Windows' data protection.
+- **Satellite map:** imagery and road names for the area in view, and any address you search for.
+- There is no telemetry.
 - The window is sandboxed, every request from it is checked, and it can't name file paths itself.
 - CSV exports prefix values that a spreadsheet would run as a formula with an apostrophe.
 
@@ -156,17 +165,20 @@ logins and no customer data.
 
 ## Checks run and results
 
-On macOS (Apple Silicon), 10 December 2026:
+On macOS (Apple Silicon), 15 December 2026:
 
 | Check | Result |
 |---|---|
 | `npm run typecheck` | Passed |
-| `npm test` | 97 of 97 passed |
-| `npm run e2e` | 14 of 14 passed |
-| Built app against the live USGS and Census services | Address search, sharp imagery, road names, 3D and PDF export worked at a public landmark in Washington, DC |
+| `npm test` | 122 of 122 passed |
+| `npm run e2e` | 15 of 15 passed |
 | `npm run compat:apple` | 25 of 25 passed |
-| `electron-builder --win --x64 --dir` | Produced `Site Planning.exe` with the app icon; not executed. Package: 219 files, no tests or fixtures |
-| `npm audit` | 12 advisories (1 high, 11 moderate). The high one is in `tar`, used by the installer builder, not shipped in the app |
+| `electron-builder --win --x64 --dir` | Produced `Auvren.exe`; not executed |
+| `npm audit --omit=dev` (what ships in the app) | 0 advisories |
+| `npm audit` (including build tools) | 12 advisories (1 high, 11 moderate), all in build tools, not shipped |
+
+The live USGS and Census services were last tried on 10 December 2026: address search, sharp imagery,
+road names, 3D and PDF export worked at a public landmark in Washington, DC.
 
 On GitHub's Windows machine (`windows-latest`),
 [run 48637778792](https://github.com/procamsolutions/Site-Planning/actions/runs/48637778792) passed

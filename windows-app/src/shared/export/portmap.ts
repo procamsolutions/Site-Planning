@@ -1,11 +1,11 @@
 // Port of the CSV side of Export/PortMapDocument.swift.
-import { RACK_KINDS, type CameraNode, type RackDevice, type RackDeviceKind } from '../model/types'
+import { RACK_KINDS, type CameraNode, type OfficeDevice, type RackDevice, type RackDeviceKind } from '../model/types'
 import { emptyPort, newRackDevice, PORT_COUNT_RANGE } from '../model/defaults'
 import { csvDocument, parseCSV, spreadsheetSafe } from './csv'
 import { patchLabel, switchPortPatchedTo } from '../model/rack'
 
 export const PORT_MAP_CSV_HEADER = ['Device Type', 'Device Name', 'Model', 'PoE', 'Port', 'Connected To', 'Camera',
-  'Patch Panel', 'Patch Port', 'IP Address', 'MAC Address', 'Location']
+  'Patch Panel', 'Patch Port', 'IP Address', 'MAC Address', 'Location', 'Office Device']
 /** Prefix of the PDF Subject that carries the port data, so either app can re-import it. */
 export const PDF_DATA_PREFIX = 'SitePlanningPortMap:v1:'
 
@@ -18,19 +18,22 @@ export const IMPORT_ERRORS = {
 
 /** `forSpreadsheet` guards typed text against being run as a formula; the copy embedded in
  *  a PDF is only read by the apps, so it stays exactly as typed. */
-export function portMapCSV(devices: RackDevice[], cameras: CameraNode[], forSpreadsheet = false): string {
+export function portMapCSV(
+  devices: RackDevice[], cameras: CameraNode[], forSpreadsheet = false, officeDevices: OfficeDevice[] = [],
+): string {
   const safe = forSpreadsheet ? spreadsheetSafe : (value: string) => value
   const lines = [PORT_MAP_CSV_HEADER]
   for (const device of devices) {
     device.ports.forEach((port, i) => {
       const camera = port.cameraID ? cameras.find((c) => c.id === port.cameraID) : undefined
+      const officeDevice = port.deviceID ? officeDevices.find((d) => d.id === port.deviceID) : undefined
       const panel = port.patchPanelID ? devices.find((d) => d.id === port.patchPanelID) : undefined
       lines.push([
         device.kind, safe(device.name), safe(device.model),
         device.kind === 'Network Switch' ? (device.isPoE ? 'Yes' : 'No') : '',
         String(i + 1), safe(port.connection), safe(camera?.name ?? ''),
         safe(panel?.name ?? ''), panel && port.patchPanelPort !== undefined ? String(port.patchPanelPort) : '',
-        safe(port.deviceAddress), safe(port.macAddress), safe(port.location),
+        safe(port.deviceAddress), safe(port.macAddress), safe(port.location), safe(officeDevice?.name ?? ''),
       ])
     })
   }
@@ -40,15 +43,17 @@ export function portMapCSV(devices: RackDevice[], cameras: CameraNode[], forSpre
 /** Swift's `Int(string)`: an optional sign then digits only. */
 const parseInteger = (s: string): number | undefined => (/^[+-]?\d+$/.test(s) ? Number(s) : undefined)
 
-export function devicesFromCSV(text: string, cameras: CameraNode[]): RackDevice[] {
+/** Cameras and office devices are linked by name; unknown names stay as text. */
+export function devicesFromCSV(text: string, cameras: CameraNode[], officeDevices: OfficeDevice[] = []): RackDevice[] {
   const rows = parseCSV(text).filter((r) => !r.every((f) => !f))
   const header = rows[0]?.map((h) => h.trim().toLowerCase())
   if (!header) throw new Error(IMPORT_ERRORS.noDevices)
   const column = (name: string) => header.indexOf(name.toLowerCase())
   const [type, name, port] = ['Device Type', 'Device Name', 'Port'].map(column)
   if (type < 0 || name < 0 || port < 0) throw new Error(IMPORT_ERRORS.missingColumns)
-  const [model, poe, connection, camera, patchPanel, patchPort, address, mac, location] = [
-    'Model', 'PoE', 'Connected To', 'Camera', 'Patch Panel', 'Patch Port', 'IP Address', 'MAC Address', 'Location'].map(column)
+  const [model, poe, connection, camera, patchPanel, patchPort, address, mac, location, officeDeviceColumn] = [
+    'Model', 'PoE', 'Connected To', 'Camera', 'Patch Panel', 'Patch Port', 'IP Address', 'MAC Address', 'Location',
+    'Office Device'].map(column)
 
   const devices: RackDevice[] = []
   const patches: { device: number; port: number; panel: string; panelPort: number }[] = []
@@ -71,8 +76,11 @@ export function devicesFromCSV(text: string, cameras: CameraNode[]): RackDevice[
     while (ports.length < number) ports.push(emptyPort())
     const cameraName = value(camera)
     const linked = cameraName ? cameras.find((c) => c.name === cameraName)?.id : undefined
+    // A port links to one device; a camera link wins.
+    const officeName = value(officeDeviceColumn)
+    const linkedDevice = !linked && officeName ? officeDevices.find((d) => d.name === officeName)?.id : undefined
     ports[number - 1] = {
-      connection: value(connection), ...(linked ? { cameraID: linked } : {}),
+      connection: value(connection), ...(linked ? { cameraID: linked } : {}), ...(linkedDevice ? { deviceID: linkedDevice } : {}),
       deviceAddress: value(address), macAddress: value(mac), location: value(location),
     }
     const panelPort = parseInteger(value(patchPort))
@@ -130,7 +138,9 @@ const COLUMNS: Record<RackDeviceKind, [string, number][]> = {
 }
 
 /** A printable US Letter port map, one table per device, laid out as the Mac draws it. */
-export function portMapHTML(devices: RackDevice[], recorderName: string, projectName: string, cameras: CameraNode[]): string {
+export function portMapHTML(
+  devices: RackDevice[], recorderName: string, projectName: string, cameras: CameraNode[], officeDevices: OfficeDevice[] = [],
+): string {
   const row = (kind: RackDeviceKind, cells: string[], style: string) =>
     `<div class="${style}">${COLUMNS[kind].map(([, width], i) => `<span style="width:${width}pt">${escapeHTML(cells[i] ?? '')}</span>`).join('')}</div>`
   const lines: string[] = []
@@ -144,9 +154,10 @@ export function portMapHTML(devices: RackDevice[], recorderName: string, project
         lines.push(row(device.kind, [String(i + 1), patchLabel(devices, port) ?? '—', port.connection], 'row'))
         return
       }
-      const camera = cameras.find((c) => c.id === port.cameraID)
+      const linkedName = cameras.find((c) => c.id === port.cameraID)?.name
+        ?? officeDevices.find((d) => d.id === port.deviceID)?.name
       const feed = switchPortPatchedTo(devices, device.id, i + 1)
-      lines.push(row(device.kind, [String(i + 1), port.connection || camera?.name || '—',
+      lines.push(row(device.kind, [String(i + 1), port.connection || linkedName || '—',
         feed ? `${feed.device.name} · ${feed.port}` : '', port.deviceAddress, port.macAddress, port.location], 'row'))
     })
     lines.push('<div class="gap"></div>')

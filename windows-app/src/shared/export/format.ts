@@ -31,7 +31,3 @@ export function formatNumber(value: number, min = 0, max = 6, locale?: string): 
     minimumFractionDigits: min, maximumFractionDigits: max, roundingMode: 'halfEven',
   } as Intl.NumberFormatOptions).format(value)
 }
-
-/** `LengthFormatting.metersAndFeet` */
-export const metersAndFeet = (meters: number, locale?: string): string =>
-  `${formatNumber(meters, 1, 1, locale)} m · ${formatNumber(meters * 3.28084, 0, 0, locale)} ft`

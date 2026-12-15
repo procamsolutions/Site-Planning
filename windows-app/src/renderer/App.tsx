@@ -156,6 +156,8 @@ function Workspace({ session }: { session: Session }) {
     else if (result.status === 'error') setError(result.message)
   }, [store, file])
 
+  const [dialog, setDialog] = useState<'account' | 'history' | null>(null)
+
   useEffect(() => window.api.onMenu((action: MenuAction) => {
     const active = window.document.activeElement as HTMLElement | null
     const typing = !!active?.closest('input, textarea')
@@ -174,6 +176,7 @@ function Workspace({ session }: { session: Session }) {
     else if (action === 'zoomIn') canvasCommands.current?.zoom(1.25)
     else if (action === 'zoomOut') canvasCommands.current?.zoom(1 / 1.25)
     else if (action === 'zoomFit') canvasCommands.current?.fit()
+    else if (action === 'account' || action === 'history') setDialog(action)
   }), [store, save, chooseFloorPlan])
 
   // Return finishes a drawing, Esc cancels it, Delete removes the selection.
@@ -182,7 +185,9 @@ function Workspace({ session }: { session: Session }) {
       const target = event.target as Element
       // An open dialog owns the keyboard, even when focus has fallen back to the page behind it.
       if (target.closest('input, textarea, select, dialog') || window.document.querySelector('dialog[open]')) return
-      if (event.key === 'Escape') store.cancelInProgressDrawing()
+      // Ctrl+Shift+Z redoes too (the menu shows Ctrl+Y); inside text fields the field's own redo runs.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'z') store.redo()
+      else if (event.key === 'Escape') store.cancelInProgressDrawing()
       else if (event.key === 'Enter' && !target.closest('button')) store.finishDrawing()
       else if (event.key === 'Delete' || event.key === 'Backspace') store.deleteSelection()
       else return
@@ -194,7 +199,6 @@ function Workspace({ session }: { session: Session }) {
 
   // Sign in and a free week or license key come first; history records the signed-in person.
   const license = useLicense()
-  const [dialog, setDialog] = useState<'account' | 'history' | null>(null)
   useEffect(() => {
     store.editor = license && license.phase !== 'signedOut' && license.account.verified
       ? { name: license.account.name, employeeID: license.account.employeeID } : null

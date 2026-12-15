@@ -650,6 +650,88 @@
           ]
         ],
         "rack" : 1.2
+      },
+      {
+        "cable" : "00000000-0000-4000-8000-000000000043",
+        "cameraHeight" : 3,
+        "ceiling" : 2.6000000000000001,
+        "elevated" : true,
+        "path" : [
+          [
+            3,
+            1.2000000476837158,
+            3
+          ],
+          [
+            3,
+            2.5999999046325684,
+            3
+          ],
+          [
+            6,
+            2.5999999046325684,
+            8
+          ],
+          [
+            6,
+            3,
+            8
+          ]
+        ],
+        "rack" : 1.2
+      },
+      {
+        "cable" : "00000000-0000-4000-8000-000000000043",
+        "cameraHeight" : 3,
+        "ceiling" : 2.6000000000000001,
+        "elevated" : false,
+        "path" : [
+          [
+            3,
+            1.2000000476837158,
+            3
+          ],
+          [
+            3,
+            0.05000000074505806,
+            3
+          ],
+          [
+            6,
+            0.05000000074505806,
+            8
+          ],
+          [
+            6,
+            3,
+            8
+          ]
+        ],
+        "rack" : 1.2
+      },
+      {
+        "cable" : "00000000-0000-4000-8000-000000000043",
+        "cameraHeight" : 2.6000000000000001,
+        "ceiling" : 2.6000000000000001,
+        "elevated" : true,
+        "path" : [
+          [
+            3,
+            1.2000000476837158,
+            3
+          ],
+          [
+            3,
+            2.5999999046325684,
+            3
+          ],
+          [
+            6,
+            2.5999999046325684,
+            8
+          ]
+        ],
+        "rack" : 1.2
       }
     ]
   },
@@ -9250,7 +9332,7 @@
       ]
     ]
   ],
-  "portMapCSV" : "﻿Device Type,Device Name,Model,PoE,Port,Connected To,Camera,Patch Panel,Patch Port,IP Address,MAC Address,Location\r\nNetwork Switch,Switch 1,,Yes,1,,,Patch Panel 1,3,,,\r\nNetwork Switch,Switch 1,,Yes,2,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,3,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,4,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,5,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,6,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,7,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,8,Uplink to NVR,,,,,,\r\nPatch Panel,Patch Panel 1,,,1,,,,,,,\r\nPatch Panel,Patch Panel 1,,,2,,,,,,,\r\nPatch Panel,Patch Panel 1,,,3,Camera 1,Camera 1,,,192.0.2.21,00:00:5E:00:53:01,\"Bay, north corner\"\r\nPatch Panel,Patch Panel 1,,,4,,,,,,,\r\nPatch Panel,Patch Panel 1,,,5,,,,,,,\r\nPatch Panel,Patch Panel 1,,,6,,,,,,,\r\nPatch Panel,Patch Panel 1,,,7,,,,,,,\r\nPatch Panel,Patch Panel 1,,,8,,,,,,,\r\n",
+  "portMapCSV" : "﻿Device Type,Device Name,Model,PoE,Port,Connected To,Camera,Patch Panel,Patch Port,IP Address,MAC Address,Location,Office Device\r\nNetwork Switch,Switch 1,,Yes,1,,,Patch Panel 1,3,,,,\r\nNetwork Switch,Switch 1,,Yes,2,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,3,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,4,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,5,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,6,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,7,,,,,,,,\r\nNetwork Switch,Switch 1,,Yes,8,Uplink to NVR,,,,,,,\r\nPatch Panel,Patch Panel 1,,,1,,,,,,,,\r\nPatch Panel,Patch Panel 1,,,2,,,,,,,,\r\nPatch Panel,Patch Panel 1,,,3,Camera 1,Camera 1,,,192.0.2.21,00:00:5E:00:53:01,\"Bay, north corner\",\r\nPatch Panel,Patch Panel 1,,,4,,,,,,,,\r\nPatch Panel,Patch Panel 1,,,5,Front Desk Printer,,,,192.0.2.40,,,Front Desk Printer\r\nPatch Panel,Patch Panel 1,,,6,,,,,,,,\r\nPatch Panel,Patch Panel 1,,,7,,,,,,,,\r\nPatch Panel,Patch Panel 1,,,8,,,,,,,,\r\n",
   "schedules" : {
     "basic" : {
       "cables" : [
@@ -9261,7 +9343,8 @@
           "total" : 11.825000000000001
         }
       ],
-      "cameraCSV" : "﻿Recorder,Channel,Camera Name,Coverage Area,IP Address,MAC Address,Serial Number,Model Number,Lens,Sensor,Resolution,Mount Height (m),Yaw (°),Tilt (°),HFOV (°),Max ID Distance (m),Cable Type,Cable Length (ft)\r\nNVR 1,1,Camera 1,\"Loading bay, \"\"north\"\"\",192.0.2.21,,,,2.8 mm,\"1\/2.8\"\"\",1080p (2MP),3.00,135,15,90.0,3.8,Cat6,39\r\n,,Camera 2,,,,,,2.8–12 mm @ 6.4 mm,\"1\/2.7\"\"\",4MP,2.50,-158,22,45.8,12.1,,\r\n",
+      "cameraCSV" : "﻿Recorder,Channel,Camera Name,Coverage Area,IP Address,MAC Address,Serial Number,Model Number,Lens,Sensor,Resolution,Mount Height (ft),Yaw (°),Tilt (°),HFOV (°),Max ID Distance (ft),Cable Type,Cable Length (ft)\r\nNVR 1,1,Camera 1,\"Loading bay, \"\"north\"\"\",192.0.2.21,,,,2.8 mm,\"1\/2.8\"\"\",1080p (2MP),9.8,135,15,90.0,12.6,Cat6,39\r\n,,Camera 2,,,,,,2.8–12 mm @ 6.4 mm,\"1\/2.7\"\"\",4MP,8.2,-158,22,45.8,39.7,,\r\n",
+      "deviceCSV" : "﻿Type,Device Name,Location,Floor,IP Address,MAC Address,Serial Number,Model Number,Wall Jack,Wired To,Cable Type,Cable Length (ft),Notes\r\n",
       "recorderCable" : [
         11.825000000000001
       ],
@@ -9292,16 +9375,23 @@
           "routed" : 9.3284271247461898,
           "to" : "Camera 10",
           "total" : 10.26126983722081
+        },
+        {
+          "from" : "NVR 1",
+          "routed" : 6.5809518948453007,
+          "to" : "Front Desk Printer",
+          "total" : 7.2390470843298313
         }
       ],
-      "cameraCSV" : "﻿Recorder,Channel,Camera Name,Coverage Area,IP Address,MAC Address,Serial Number,Model Number,Lens,Sensor,Resolution,Mount Height (m),Yaw (°),Tilt (°),HFOV (°),Max ID Distance (m),Cable Type,Cable Length (ft)\r\nNVR 1,1,Camera 1,\"Loading bay, \"\"north\"\"\",192.0.2.21,00:00:5E:00:53:01,FIXTURE-SN-1,,2.8 mm,\"1\/2.8\"\"\",1080p (2MP),3.00,135,15,90.0,3.8,Cat6,39\r\n,,Camera 2,,,,,,2.8–12 mm @ 6.4 mm,\"1\/2.7\"\"\",4MP,2.50,-158,22,45.8,12.1,,\r\n,,Camera 10,,,,,,2.8 mm,Custom,5MP,3.00,0,15,97.6,4.5,Fiber,34\r\n",
+      "cameraCSV" : "﻿Recorder,Channel,Camera Name,Coverage Area,IP Address,MAC Address,Serial Number,Model Number,Lens,Sensor,Resolution,Mount Height (ft),Yaw (°),Tilt (°),HFOV (°),Max ID Distance (ft),Cable Type,Cable Length (ft)\r\nNVR 1,1,Camera 1,\"Loading bay, \"\"north\"\"\",192.0.2.21,00:00:5E:00:53:01,FIXTURE-SN-1,,2.8 mm,\"1\/2.8\"\"\",1080p (2MP),9.8,135,15,90.0,12.6,Cat6,39\r\n,,Camera 2,,,,,,2.8–12 mm @ 6.4 mm,\"1\/2.7\"\"\",4MP,8.2,-158,22,45.8,39.7,,\r\n,,Camera 10,,,,,,2.8 mm,Custom,5MP,9.8,0,15,97.6,14.9,Fiber,34\r\n",
+      "deviceCSV" : "﻿Type,Device Name,Location,Floor,IP Address,MAC Address,Serial Number,Model Number,Wall Jack,Wired To,Cable Type,Cable Length (ft),Notes\r\nPrinter,Front Desk Printer,Reception,Ground Floor,192.0.2.40,00:00:5E:00:53:40,,,D-104,NVR 1,Cat6,24,\"Toner, \"\"high yield\"\"\"\r\nWireless Access Point,Access Point 1,,Floor 2,,,,,,,,,\r\nTime Clock,Time Clock,,Ground Floor,=1+1,,,,,,,,\r\n",
       "recorderCable" : [
-        22.086269837220811
+        29.325316921550645
       ],
       "totals" : [
         {
           "boxes" : 1,
-          "meters" : 11.825000000000001,
+          "meters" : 19.064047084329832,
           "type" : "Cat6"
         },
         {

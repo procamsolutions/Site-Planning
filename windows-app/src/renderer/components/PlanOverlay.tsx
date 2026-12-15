@@ -1,11 +1,14 @@
 // Walls, doors, coverage, cables and devices drawn over a background. Pure: it draws
 // what it's given, so the canvas and the PDF report share it (Canvas/PlanOverlayView.swift).
-import type { CameraNode, CanvasMode, Door, Point, Project, RecorderNode, WallSegment } from '../../shared/model/types'
+import type { CameraNode, CanvasMode, Door, OfficeDevice, Point, Project, RecorderNode, WallSegment } from '../../shared/model/types'
+import { deviceKindTitle } from '../../shared/model/devices'
+import { Icon } from './Icon'
 import { coverage, routeMidpoint, unoccludedOutline, pointFrom, type CoveragePolygon } from '../../shared/geometry/coverage'
 import { doorGeometry, doorLeaves, swingArc, wallPieces, wallsForCoverage } from '../../shared/geometry/door'
 import { activeCameraCount, totalLengthMeters } from '../../shared/model/project'
 import { isValidIPv4 } from '../../shared/model/defaults'
-import { metersAndFeet, formatNumber } from '../../shared/export/format'
+import { formatNumber } from '../../shared/export/format'
+import { formatLength } from '../../shared/model/units'
 import { CABLE_STYLE, DORI_COLORS, cableColor, css, halo, wallColor } from '../colors'
 import type { CanvasTool, Selection } from '../../shared/editor/store'
 
@@ -20,6 +23,8 @@ export interface OverlayProps {
   toView: (p: Point) => Point
   showCoverage: boolean
   showCallouts: boolean
+  /** Office device name tags; follows `showCallouts` when not given. */
+  showDeviceCallouts?: boolean
   showBadges: boolean
   selection?: Selection | null
   selectedWalls?: Set<string>
@@ -110,7 +115,7 @@ export function PlanOverlay(props: OverlayProps) {
               <polyline points={points} stroke="rgba(0,0,0,0.4)" strokeWidth={width + 2.5} />
               <polyline points={points} stroke={cableColor(run)} strokeWidth={width} strokeDasharray={CABLE_STYLE[run.cableType].dash} />
             </g>
-            {middle && <Tag at={toView(middle)} text={`${run.cableType} · ${metersAndFeet(totalLengthMeters(run))}`} dot={cableColor(run)} />}
+            {middle && <Tag at={toView(middle)} text={`${run.cableType} · ${formatLength(totalLengthMeters(run))}`} dot={cableColor(run)} />}
             {(junctions || (isSelected && tool === 'select')) && run.waypoints.slice(1, -1).map((waypoint, i) => {
               const [x, y] = toView(waypoint)
               return junctions ? (
@@ -131,6 +136,12 @@ export function PlanOverlay(props: OverlayProps) {
         const at = toView(recorder.position)
         return <Recorder key={recorder.id} recorder={recorder} at={at} toView={toView} selected={selected('recorder', recorder.id)}
           badge={props.showBadges ? { active: activeCameraCount(project, recorder), above: !!size && at[1] > size.height - 100 } : null} />
+      })}
+
+      {plan.devices.map((device) => {
+        const [x, y] = toView(device.position)
+        return <DeviceMarker key={device.id} device={device} x={x} y={y} selected={selected('device', device.id)}
+          callout={props.showDeviceCallouts ?? props.showCallouts} left={!!size && x > size.width - 170} />
       })}
 
       {plan.cameras.map((camera) => {
@@ -255,6 +266,32 @@ function Callout({ camera, x, y, selected, left }: { camera: CameraNode; x: numb
         </div>
       </div>
     </foreignObject>
+  )
+}
+
+/** A printer, phone or other office device: its type's icon in a rounded square, with a callout. */
+export function DeviceMarker({ device, x, y, selected, callout, left = false, faded = false }: {
+  device: OfficeDevice; x: number; y: number; selected: boolean; callout: boolean; left?: boolean; faded?: boolean
+}) {
+  return (
+    <g data-kind="device" data-id={device.id} opacity={faded ? 0.5 : undefined}>
+      <title>{`${deviceKindTitle(device)} ${device.name}`}</title>
+      <rect x={x - 13} y={y - 13} width={26} height={26} rx={7} fill={selected ? ACCENT : '#30b0a0'} stroke="white" strokeWidth={2} />
+      <g transform={`translate(${x - 7} ${y - 7})`} color="white" pointerEvents="none"><Icon name={device.kind} size={14} /></g>
+      {callout && (
+        <foreignObject x={left ? x - 217 : x + 17} y={y - 30} width={200} height={60} pointerEvents="none">
+          <div className={`callout-holder${left ? ' left' : ''}`}>
+            <div className={`callout${selected ? ' selected' : ''}`}>
+              <div className="callout-name">{device.name}</div>
+              <div className="secondary">{device.locationLabel || deviceKindTitle(device)}</div>
+              <div className={`mono ${device.ipAddress && !isValidIPv4(device.ipAddress) ? 'bad' : 'secondary'}`}>
+                {device.ipAddress || 'No IP'}
+              </div>
+            </div>
+          </div>
+        </foreignObject>
+      )}
+    </g>
   )
 }
 

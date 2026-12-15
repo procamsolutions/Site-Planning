@@ -382,10 +382,13 @@ function registerIPC(): void {
     return written
   }
 
-  ipcMain.handle('export:csv', (event, csv, title) => {
+  ipcMain.handle('export:csv', (event, csv, title, schedule) => {
     const editor = senderOf(event)
     const content = check.text(csv, check.MAX_REPORT_CHARS)
-    return exportFile(editor, check.fileName(check.text(title, 10_000), ' Camera Schedule.csv'), 'csv', async () => content)
+    // Only the two known schedules; anything else is refused rather than used in a file name.
+    if (schedule !== undefined && schedule !== 'camera' && schedule !== 'device') throw new Error('Invalid schedule')
+    const suffix = schedule === 'device' ? ' Office Device Schedule.csv' : ' Camera Schedule.csv'
+    return exportFile(editor, check.fileName(check.text(title, 10_000), suffix), 'csv', async () => content)
   })
 
   ipcMain.handle('export:pdf', (event, html, title) => {
@@ -461,6 +464,9 @@ function buildMenu(): void {
         { type: 'separator' },
         item('Import Floor Plan…', 'importFloorPlan'),
         item('Export Installation Package…', 'export', 'CmdOrCtrl+Shift+E'),
+        { type: 'separator' },
+        item('Project History…', 'history'),
+        item('Account & License…', 'account'),
         { type: 'separator' },
         { role: 'close' },
         { role: 'quit' },

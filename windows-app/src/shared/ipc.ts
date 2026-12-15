@@ -12,7 +12,7 @@ export type PlaceResult = { places: { label: string; latitude: number; longitude
 export type AutosaveResult = { status: 'saved' | 'recovery' } | { status: 'conflict' | 'error'; message: string }
 export type MenuAction =
   | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
-  | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
+  | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit' | 'account' | 'history'
 
 export interface LicenseAccount { name: string; email: string; employeeID: string; verified: boolean }
 /** The app's license state; tokens and keys stay in the main process. */
@@ -47,7 +47,8 @@ export interface DesktopAPI {
   searchAddress(query: string): Promise<PlaceResult>
   pickFloorPlan(): Promise<PickResult>
   pickPhotos(): Promise<PhotoPick>
-  exportCSV(csv: string, title: string): Promise<SaveResult>
+  /** `schedule` picks the file name: "<title> Camera Schedule.csv" or "<title> Office Device Schedule.csv". */
+  exportCSV(csv: string, title: string, schedule?: 'camera' | 'device'): Promise<SaveResult>
   exportPDF(html: string, title: string): Promise<SaveResult>
   exportPortMapCSV(csv: string, recorderName: string): Promise<SaveResult>
   /** `data` is the CSV embedded in the PDF so either app can import it again. */

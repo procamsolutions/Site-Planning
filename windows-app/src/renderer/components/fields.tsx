@@ -1,6 +1,7 @@
 // Form controls shared by the sidebar, toolbar and inspector.
 import { useState, type ReactNode } from 'react'
 import { formatNumber } from '../../shared/export/format'
+import { fromDisplay, lengthSymbol, toDisplay } from '../../shared/model/units'
 
 export const Section = ({ title, children, footer }: { title?: string; children: ReactNode; footer?: string }) => (
   <section className="group">
@@ -53,6 +54,29 @@ export const NumberField = ({ label, unit, ...props }: {
 }) => (
   <Row label={label}><NumberInput label={label} {...props} />{unit && <span className="unit">{unit}</span>}</Row>
 )
+
+/** A length stored in meters, typed and shown in the current display units. */
+export const LengthField = ({ label, meters, onCommit, digits = 2 }: {
+  label: string; meters: number; onCommit: (meters: number) => void; digits?: number
+}) => (
+  <NumberField label={label} value={toDisplay(meters)} unit={lengthSymbol()} digits={digits}
+    onCommit={(value) => onCommit(fromDisplay(value))} />
+)
+
+/** A dropdown with headed groups of options. */
+export function GroupedSelect<T extends string>({ label, value, groups, onChange }: {
+  label: string; value: T; groups: [string, (readonly [T, string])[]][]; onChange: (value: T) => void
+}) {
+  return (
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as T)}>
+      {groups.map(([title, options]) => (
+        <optgroup key={title} label={title}>
+          {options.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+        </optgroup>
+      ))}
+    </select>
+  )
+}
 
 export function Select<T extends string>({ label, value, options, onChange }: {
   label: string; value: T; options: (readonly [T, string])[]; onChange: (value: T) => void

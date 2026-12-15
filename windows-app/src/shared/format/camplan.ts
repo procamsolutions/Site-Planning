@@ -3,9 +3,10 @@
 // fields are validated and defaulted in place, unknown fields are left alone, so
 // they're written back unchanged.
 import {
-  BODY_STYLES, CABLE_TYPES, CAMERA_MOUNTS, CANVAS_MODES, DOOR_KINDS, RACK_KINDS, RECORDER_TYPES, WALL_KINDS,
-  type DoorKind, type Project, type RackDeviceKind,
+  BODY_STYLES, CABLE_TYPES, CAMERA_MOUNTS, CANVAS_MODES, DOOR_KINDS, OFFICE_DEVICE_KINDS, RACK_KINDS, RECORDER_TYPES, WALL_KINDS,
+  type DoorKind, type OfficeDeviceKind, type Project, type RackDeviceKind,
 } from '../model/types'
+import { DEVICE_KINDS } from '../model/devices'
 import {
   DEFAULT_FLOOR_HEIGHT, DEFAULT_WALL_THICKNESS, DOOR_WIDTHS, RESOLUTIONS, SENSORS, defaultFloorName, isoDate, newFloor, newID,
 } from '../model/defaults'
@@ -152,6 +153,17 @@ const door: Check = (v, p) => {
   return r.o
 }
 
+const wallWindow: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.required('wallID', uuid)
+  r.defaulted('widthMeters', number, () => 1.2)
+  r.defaulted('centerOffsetMeters', number, () => 0)
+  r.defaulted('sillHeightMeters', number, () => 0.9)
+  r.defaulted('heightMeters', number, () => 1.2)
+  return r.o
+}
+
 const camera: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('id', uuid, newID)
@@ -181,6 +193,7 @@ const rackPort: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('connection', string, () => '')
   r.optional('cameraID', uuid)
+  r.optional('deviceID', uuid)
   r.optional('patchPanelID', uuid)
   r.optional('patchPanelPort', integer)
   r.defaulted('deviceAddress', string, () => '')
@@ -223,6 +236,7 @@ const cableRun: Check = (v, p) => {
   r.defaulted('id', uuid, newID)
   r.optional('recorderID', uuid)
   r.optional('cameraID', uuid)
+  r.optional('deviceID', uuid)
   r.defaulted('waypoints', arrayOf(point), () => [])
   r.defaulted('cableType', oneOf(CABLE_TYPES), () => 'Cat6')
   r.defaulted('verticalRunMeters', number, () => 0)
@@ -232,11 +246,27 @@ const cableRun: Check = (v, p) => {
   return r.o
 }
 
+const officeDevice: Check = (v, p) => {
+  const r = object(v, p)
+  // An unknown kind is refused, as Swift's enum decoding does.
+  r.defaulted('kind', oneOf(OFFICE_DEVICE_KINDS), () => 'other')
+  const kind = r.o.kind as OfficeDeviceKind
+  r.defaulted('name', string, () => DEVICE_KINDS[kind].shortName)
+  r.defaulted('position', point, () => [0, 0])
+  r.defaulted('id', uuid, newID)
+  for (const key of ['customKindName', 'locationLabel']) r.defaulted(key, string, () => '')
+  r.defaulted('mountingHeightMeters', number, () => DEVICE_KINDS[kind].height)
+  for (const key of ['ipAddress', 'macAddress', 'serialNumber', 'modelNumber', 'jackLabel', 'notes']) r.defaulted(key, string, () => '')
+  r.optional('floorID', uuid)
+  r.defaulted('logins', arrayOf(login), () => [])
+  return r.o
+}
+
 /** Swift encodes `enum PhotoSubject { case camera(UUID) }` as `{"camera":{"_0":"…"}}`. */
 const photoSubject: Check = (v, p) => {
   const r = object(v, p)
-  const cases = ['camera', 'recorder'].filter((key) => key in r.o)
-  if (cases.length !== 1) return fail(p, 'should name one camera or recorder')
+  const cases = ['camera', 'recorder', 'device'].filter((key) => key in r.o)
+  if (cases.length !== 1) return fail(p, 'should name one camera, recorder or device')
   r.required(cases[0], strict({ _0: uuid }))
   return r.o
 }
@@ -272,6 +302,7 @@ const project: Check = (v, p) => {
   r.defaulted('floorPlanRotationDegrees', number, () => 0)
   r.defaulted('cameras', arrayOf(camera), () => [])
   r.defaulted('recorders', arrayOf(recorder), () => [])
+  r.defaulted('devices', arrayOf(officeDevice), () => [])
   r.defaulted('cableRuns', arrayOf(cableRun), () => [])
   r.defaulted('walls', arrayOf(wall), () => [])
   r.defaulted('floors', arrayOf(floor), () => [newFloor(0)])
@@ -279,6 +310,9 @@ const project: Check = (v, p) => {
   r.defaulted('doors', arrayOf(door), () => [])
   r.optional('activity', arrayOf(activityEntry))
   if (Array.isArray(r.o.activity) && r.o.activity.length === 0) delete r.o.activity
+  r.optional('windows', arrayOf(wallWindow))
+  // The Apple app writes no key when there are no windows.
+  if (Array.isArray(r.o.windows) && r.o.windows.length === 0) delete r.o.windows
   return r.o
 }
 
@@ -324,9 +358,13 @@ export function stableStringify(value: unknown): string {
 }
 
 export function encodeCamPlan(doc: CamPlanDocument, savedAt: Date = new Date()): string {
-  // Like the Apple app, no `activity` key when there's no history.
-  const { activity, ...rest } = doc.project
-  const project = activity && activity.length > 0 ? doc.project : rest
+  // Like the Apple app, no `activity` or `windows` key when there are none.
+  const { activity, windows, ...rest } = doc.project
+  const project = {
+    ...rest,
+    ...(activity && activity.length > 0 ? { activity } : {}),
+    ...(windows && windows.length > 0 ? { windows } : {}),
+  }
   return stableStringify({ ...doc.envelope, formatVersion: CURRENT_FORMAT_VERSION, savedAt: isoDate(savedAt), project })
 }
 

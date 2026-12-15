@@ -2,7 +2,7 @@
 import { createContext, useContext, useRef } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import type { PhotoSubject, SitePhoto } from '../../shared/model/types'
-import { sameSubject } from '../../shared/model/project'
+import { sameSubject, subjectID, subjectKind } from '../../shared/model/project'
 import { bytesFromBase64 } from '../floorplan'
 import { Row, Section, Select, TextField } from './fields'
 import { Icon } from './Icon'
@@ -24,7 +24,7 @@ export function PhotoImage({ data, className, alt = '' }: { data: string; classN
   return type ? <img className={className} src={`data:${type};base64,${data}`} alt={alt} /> : <span className={`${className} missing`} />
 }
 
-/** Photos linked to a camera or recorder, shown in its inspector. */
+/** Photos linked to a camera, recorder or office device, shown in its inspector. */
 export function DevicePhotos({ store, subject }: { store: ProjectStore; subject: PhotoSubject }) {
   const photos = store.project.photos.filter((p) => sameSubject(p.subject, subject))
   return (
@@ -43,9 +43,11 @@ export function DevicePhotos({ store, subject }: { store: ProjectStore; subject:
   )
 }
 
-const key = (s?: PhotoSubject) => (!s ? '' : 'camera' in s ? `c:${s.camera._0}` : `r:${s.recorder._0}`)
-const subjectFor = (value: string): PhotoSubject =>
-  value.startsWith('c:') ? { camera: { _0: value.slice(2) } } : { recorder: { _0: value.slice(2) } }
+const key = (s?: PhotoSubject) => (!s ? '' : `${subjectKind(s)}:${subjectID(s)}`)
+const subjectFor = (value: string): PhotoSubject => {
+  const [kind, id] = value.split(':')
+  return kind === 'camera' ? { camera: { _0: id } } : kind === 'device' ? { device: { _0: id } } : { recorder: { _0: id } }
+}
 
 export function PhotoEditor({ store, photo }: { store: ProjectStore; photo: SitePhoto }) {
   const full = useRef<HTMLDialogElement>(null)
@@ -71,12 +73,13 @@ export function PhotoEditor({ store, photo }: { store: ProjectStore; photo: Site
         <Row label="Added">{Number.isNaN(added.getTime()) ? photo.addedAt
           : added.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</Row>
       </Section>
-      <Section title="Linked Device" footer="Link a photo of an NVR, camera or its label to that device.">
+      <Section title="Linked Device" footer="Link a photo of an NVR, camera, office device or its label to that device.">
         <Row label="Device">
           <Select label="Device" value={key(photo.subject)}
             options={[['', 'None'],
-              ...project.recorders.map((r) => [`r:${r.id}`, label(r.name, r.floorID)] as const),
-              ...project.cameras.map((c) => [`c:${c.id}`, label(c.name, c.floorID)] as const)]}
+              ...project.recorders.map((r) => [`recorder:${r.id}`, label(r.name, r.floorID)] as const),
+              ...project.cameras.map((c) => [`camera:${c.id}`, label(c.name, c.floorID)] as const),
+              ...project.devices.map((d) => [`device:${d.id}`, label(d.name, d.floorID)] as const)]}
             onChange={(v) => edit((p) => { if (v) p.subject = subjectFor(v); else delete p.subject })} />
         </Row>
         {photo.subject && <button onClick={() => store.reveal(photo.subject!)}>Show Device</button>}

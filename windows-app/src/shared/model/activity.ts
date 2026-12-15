@@ -12,7 +12,7 @@ export interface ActivityEntry {
 }
 
 type Item = { id: string }
-const COLLECTIONS: [keyof Project | 'devices', string, string][] = [
+const COLLECTIONS: [keyof Project, string, string][] = [
   ['cameras', 'camera', 'cameras'], ['recorders', 'recorder', 'recorders'], ['devices', 'office device', 'office devices'],
   ['walls', 'wall', 'walls'], ['doors', 'door', 'doors'], ['cableRuns', 'cable', 'cables'], ['photos', 'photo', 'photos'],
   ['floors', 'floor', 'floors'],
