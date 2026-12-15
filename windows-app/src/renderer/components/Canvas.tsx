@@ -20,6 +20,7 @@ import { totalLengthMeters } from '../../shared/model/project'
 import { CABLE_STYLE, DORI_COLORS, automaticWallColor, cableColor, css } from '../colors'
 import type { FloorPlanImage } from '../floorplan'
 import { DeviceMarker, PlanOverlay, Tag } from './PlanOverlay'
+import { useCursor } from '../useStore'
 
 const WALL_JOIN = 12
 const CAMERA_SNAP = 20
@@ -218,7 +219,7 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     const meters = toMeters(at)
     const current = drag.current
     setShift(event.shiftKey)
-    if (placeable) store.set({ cursorMeters: meters })
+    if (placeable) store.setCursor(meters)
     if (!current) return
     if (current.type === 'press' && current.pansMap && distance(at, current.start) >= 3) {
       // A drag on the unlocked map: hand it over to panning.
@@ -286,7 +287,7 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
         </div>
       ) : (
         <svg data-testid="plan" width={size.width} height={size.height} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp} onPointerLeave={() => store.set({ cursorMeters: null })}>
+          onPointerUp={onPointerUp} onPointerLeave={() => store.setCursor(null)}>
           {!isMap && image && (
             <FloorImage store={store} image={image} />
           )}
@@ -395,8 +396,9 @@ function OtherFloorEndpoints({ store, toView }: { store: ProjectStore; toView: (
 }
 
 function HoverTag({ store, toView }: { store: ProjectStore; toView: (p: Point) => Point }) {
-  if (!store.cursorMeters || (store.tool !== 'select' && store.tool !== 'cable')) return null
-  const cursor = toView(store.cursorMeters)
+  const at = useCursor(store)
+  if (!at || (store.tool !== 'select' && store.tool !== 'cable')) return null
+  const cursor = toView(at)
   const run = store.floorProject.cableRuns.find((r) =>
     r.waypoints.slice(1).some((b, i) => segmentDistance(cursor, toView(r.waypoints[i]), toView(b)) <= 8))
   const middle = run && !store.isSelected('cable', run.id) && routeMidpoint(run.waypoints)
@@ -408,13 +410,14 @@ function HoverTag({ store, toView }: { store: ProjectStore; toView: (p: Point) =
 function Draft({ store, toView, shift, metersFor }: {
   store: ProjectStore; toView: (p: Point) => Point; shift: boolean; metersFor: (pixels: number) => number
 }) {
-  const cursor = store.cursorMeters && store.snappedDraftPoint(store.cursorMeters, shift, metersFor(WALL_JOIN))
+  const at = useCursor(store)
+  const cursor = at && store.snappedDraftPoint(at, shift, metersFor(WALL_JOIN))
   const points = (list: Point[]) => list.map(toView).map((p) => `${p[0]},${p[1]}`).join(' ')
   const tagAt = (p: Point): Point => { const v = toView(p); return [v[0] + 40, v[1] - 8] }
   const cableDraft = store.isRoutingCable ? [...store.pendingCablePoints, ...(cursor ? [cursor] : [])] : []
   const draftColor = store.newCableColor ? css(store.newCableColor) : CABLE_STYLE[store.newCableType].color
   const { referenceStart: start } = store
-  const end = store.referenceEnd ?? (store.tool === 'reference' ? store.cursorMeters : null) ?? start
+  const end = store.referenceEnd ?? (store.tool === 'reference' ? at : null) ?? start
   return (
     <g pointerEvents="none">
       {store.pendingWallStart && cursor && (

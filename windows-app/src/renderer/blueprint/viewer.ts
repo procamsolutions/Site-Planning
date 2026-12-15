@@ -13,6 +13,8 @@ import { cameraFOV } from '../../shared/geometry/optics'
 import type { CameraNode } from '../../shared/model/types'
 import { disposeScene, OVERLAY_LAYER, scaleLabels, TextureCache, WORLD_LAYER, buildScene, type BuiltScene, type Pick, type SceneInput } from './scene'
 
+const BUILD_GAP_MS = 150
+
 export class BlueprintViewer {
   /** The canvas to put on screen. */
   readonly canvas: HTMLCanvasElement
@@ -30,6 +32,11 @@ export class BlueprintViewer {
   /** The graphics context is gone until the driver gives it back (sleep, driver update, GPU reset). */
   private lost = false
   private disposed = false
+  /** Builds are expensive: while things change continuously (a drag), at most one per gap. */
+  private lastBuild = -Infinity
+  private buildTimer: ReturnType<typeof setTimeout> | 0 = 0
+  /** The orbit distance labels were last sized for, so a later build sizes its new labels the same. */
+  private labelDistance: number | null = null
 
   /** Throws if the computer can't create a 3D (WebGL) context. */
   constructor() {
@@ -42,6 +49,7 @@ export class BlueprintViewer {
     this.composer.addPass(this.renderPass)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
+    this.watchPixelRatio()
     this.canvas.addEventListener('webglcontextlost', (event) => {
       if (this.disposed) return
       event.preventDefault() // Asks for the context back.
@@ -59,15 +67,40 @@ export class BlueprintViewer {
     })
   }
 
+  /**
+   * Shows `input`: at once after a quiet moment, otherwise with the next build no more than
+   * BUILD_GAP_MS after the last, so dragging in 2D with 3D open stays smooth.
+   */
   build(input: SceneInput): void {
     this.input = input
-    if (this.lost) return
+    if (this.lost || this.buildTimer) return
+    const wait = this.lastBuild + BUILD_GAP_MS - performance.now()
+    if (wait <= 0) this.buildNow()
+    else this.buildTimer = setTimeout(() => { this.buildTimer = 0; this.buildNow() }, wait)
+  }
+
+  private buildNow(): void {
+    const input = this.input
+    if (!input || this.lost || this.disposed) return
+    this.lastBuild = performance.now()
     if (this.built) disposeScene(this.built.scene)
     this.built = buildScene(input, this.textures)
+    // A build can land after the view was last moved: size its labels for that view.
+    if (this.labelDistance !== null) scaleLabels(this.built.labels, this.labelDistance)
     this.draw()
   }
 
   get bounds() { return this.built?.bounds ?? null }
+
+  /** Moving the window to a screen with different scaling: redraw sharp at the new ratio. */
+  private watchPixelRatio(): void {
+    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    query.addEventListener('change', () => {
+      if (this.disposed) return
+      this.resize(this.size.width, this.size.height)
+      this.watchPixelRatio()
+    }, { once: true })
+  }
 
   resize(width: number, height: number): void {
     if (!(width > 0 && height > 0)) return
@@ -90,6 +123,7 @@ export class BlueprintViewer {
     this.camera.position.set(...orbitEye(orbit))
     this.camera.lookAt(...orbit.target)
     this.camera.layers.enable(OVERLAY_LAYER)
+    this.labelDistance = orbit.distance
     if (this.built) scaleLabels(this.built.labels, orbit.distance)
     this.draw()
   }
@@ -140,6 +174,7 @@ export class BlueprintViewer {
 
   dispose(): void {
     this.disposed = true
+    clearTimeout(this.buildTimer)
     cancelAnimationFrame(this.frame)
     if (this.built) disposeScene(this.built.scene)
     this.textures.dispose()

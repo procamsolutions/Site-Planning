@@ -122,6 +122,32 @@ locked-file cases are simulated; a file held open by another Windows program has
 - Windows reopen at their last size and place, fitted to the screen (so never taller than a small
   laptop's), and each new window opens a little down and right of the last.
 
+## Performance
+
+`tests/e2e/perf.spec.ts` opens a large synthetic project (`tests/perf/bigProject.ts`: 3 floors, 60
+cameras, 250 walls, 40 half-megabyte photos and a 3000 × 2400 floor plan, about 48 MB) and drives it
+with real mouse input. On an Apple Silicon Mac, 15 December 2026, best of repeated runs:
+
+| Action | Before | After | Budget (doubled on CI) |
+|---|---|---|---|
+| Dragging a camera, per pointer move | ≈33 ms (2 frames) | 16.7 ms (every frame) | 20 ms |
+| Dragging with the 3D view open (Split View) | not measured | 16.9 ms | 34 ms |
+| Hovering over the plan, per pointer move | 16.7 ms | 16.7 ms | 17.5 ms |
+| Opening the project | ≈2.7 s | ≈2.0–2.6 s | none |
+| Longest blocking task during autosave | 0–450 ms (noisy) | 0–190 ms (noisy) | 200 ms |
+| Empty window ready | ≈0.4–0.9 s | ≈0.4–0.5 s | 3 s |
+
+A simulated move can't take less than one screen frame, so hover can't show its improvement here.
+What changed: the pointer position has its own channel (moving the mouse no longer redraws the whole
+window); camera coverage is recomputed only for cameras whose walls or settings changed; the 3D view
+rebuilds at most every 150 ms during continuous changes; photos are shown from cached Blob URLs; the
+"unsaved" flag is sent only when it changes; PDF floor plans encode asynchronously; three.js and
+pdf.js load on first use, and the window script is minified (617 kB instead of 3.5 MB at startup).
+
+Checking a 48 MB project file takes about 110 ms, so it stays on the main process rather than a worker
+thread. Not done yet: updating only the changed 3D objects, a page choice for multi-page PDFs, and
+measurements on a real Windows PC.
+
 ## Security and privacy
 
 - **Device logins are stored as plain text** inside `.camplan` files and their `.bak` copies. They are

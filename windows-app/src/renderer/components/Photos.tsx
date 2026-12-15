@@ -14,14 +14,40 @@ export function AddPhotosButton({ subject }: { subject?: PhotoSubject }) {
   return <button onClick={() => add(subject)}><Icon name="import" size={14} /> Add Photos…</button>
 }
 
-/** Photo bytes are only checked as base64 on load, so show nothing if they aren't a JPEG or PNG. */
-export function PhotoImage({ data, className, alt = '' }: { data: string; className: string; alt?: string }) {
-  let type: string | null = null
+/**
+ * Each photo becomes a Blob URL once, and is then shown from it. Building a `data:` URL from the
+ * base64 text on every redraw copied megabytes per photo per mouse move. Photo bytes are only
+ * checked as base64 on load, so anything that isn't a JPEG or PNG shows nothing.
+ */
+const photoURLs = new Map<string, string | null>()
+const PHOTO_URL_LIMIT = 400
+
+function photoURL(data: string): string | null {
+  const cached = photoURLs.get(data)
+  if (cached !== undefined) {
+    // Most recently used goes last, so the oldest is dropped first.
+    photoURLs.delete(data)
+    photoURLs.set(data, cached)
+    return cached
+  }
+  let url: string | null = null
   try {
-    const head = bytesFromBase64(data.slice(0, 8))
-    type = head[0] === 0xff && head[1] === 0xd8 ? 'image/jpeg' : head[0] === 0x89 && head[1] === 0x50 ? 'image/png' : null
-  } catch { type = null }
-  return type ? <img className={className} src={`data:${type};base64,${data}`} alt={alt} /> : <span className={`${className} missing`} />
+    const bytes = bytesFromBase64(data)
+    const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : bytes[0] === 0x89 && bytes[1] === 0x50 ? 'image/png' : null
+    if (type) url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
+  } catch { url = null }
+  photoURLs.set(data, url)
+  if (photoURLs.size > PHOTO_URL_LIMIT) {
+    const [oldest, old] = photoURLs.entries().next().value as [string, string | null]
+    photoURLs.delete(oldest)
+    if (old) URL.revokeObjectURL(old)
+  }
+  return url
+}
+
+export function PhotoImage({ data, className, alt = '' }: { data: string; className: string; alt?: string }) {
+  const url = photoURL(data)
+  return url ? <img className={className} src={url} alt={alt} decoding="async" /> : <span className={`${className} missing`} />
 }
 
 /** Photos linked to a camera, recorder or office device, shown in its inspector. */

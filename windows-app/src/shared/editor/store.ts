@@ -182,6 +182,25 @@ export class ProjectStore {
 
   getVersion = (): number => this.version
 
+  // The pointer moves far more often than anything else changes, so it has its own channel:
+  // only what shows the cursor redraws, not the whole window.
+  private cursorListeners = new Set<() => void>()
+  private cursorVersion = 0
+  subscribeCursor = (listener: () => void): (() => void) => {
+    this.cursorListeners.add(listener)
+    return () => this.cursorListeners.delete(listener)
+  }
+  getCursorVersion = (): number => this.cursorVersion
+
+  /** Where the pointer is over the plan (meters), or null when it's elsewhere. */
+  setCursor(at: Point | null): void {
+    const was = this.cursorMeters
+    if (was === at || (was && at && was[0] === at[0] && was[1] === at[1])) return
+    this.cursorMeters = at
+    this.cursorVersion++
+    for (const listener of this.cursorListeners) listener()
+  }
+
   /** Call after changing anything that isn't the project. */
   changed(): void {
     this.version++
@@ -190,7 +209,7 @@ export class ProjectStore {
 
   set(values: Partial<Pick<ProjectStore,
     'showCameraCallouts' | 'showDeviceCallouts' | 'showRecorderBadges' | 'showCoverage' | 'newWallKind' | 'newWallColor' |
-    'newCableType' | 'newCableColor' | 'newDoorKind' | 'newCameraMount' | 'newDeviceKind' | 'referenceLength' | 'referenceUnit' | 'cursorMeters' |
+    'newCableType' | 'newCableColor' | 'newDoorKind' | 'newCameraMount' | 'newDeviceKind' | 'referenceLength' | 'referenceUnit' |
     'viewport' | 'floorPlanNeedsFit' | 'floorPlanSize' | 'mapCamera' | 'mapViewSize' | 'viewMode' | 'blueprintOptions' |
     'showCameraFeed' | 'mapLabels'>>): void {
     Object.assign(this, values)

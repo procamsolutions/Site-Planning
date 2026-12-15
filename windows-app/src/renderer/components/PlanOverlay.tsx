@@ -35,6 +35,7 @@ export interface OverlayProps {
   size?: { width: number; height: number }
 }
 
+const NO_DOORS: Project['doors'] = []
 const attr = (points: Point[]) => points.map((p) => `${p[0]},${p[1]}`).join(' ')
 
 const coverageCache = new WeakMap<CameraNode, { key: string; polygons: CoveragePolygon[]; outline: Point[] }>()
@@ -42,9 +43,13 @@ const wallKeys = new WeakMap<object, number>()
 let nextWallKey = 0
 const keyOf = (value: object) => wallKeys.get(value) ?? (wallKeys.set(value, ++nextWallKey), nextWallKey)
 
-/** Occlusion clipping is the expensive part, so it's cached until the camera or walls change. */
-function coverageOf(plan: Project, camera: CameraNode, walls: () => WallSegment[]) {
-  const key = `${keyOf(plan.walls)}/${keyOf(plan.doors)}`
+/**
+ * Occlusion clipping is the expensive part, so it's cached until the camera or walls change.
+ * Keyed on the whole project's wall and door lists: those keep their identity until a wall or
+ * door really changes, whereas the current floor's lists are rebuilt after every edit.
+ */
+function coverageOf(project: Project, floorID: string | undefined, camera: CameraNode, walls: () => WallSegment[]) {
+  const key = `${keyOf(project.walls)}/${keyOf(project.doors)}/${floorID ?? ''}`
   let cached = coverageCache.get(camera)
   if (!cached || cached.key !== key) {
     cached = { key, polygons: coverage(camera, walls()), outline: unoccludedOutline(camera) }
@@ -59,6 +64,11 @@ export function PlanOverlay(props: OverlayProps) {
   const selected = (kind: Selection['kind'], id: string) => selection?.kind === kind && selection.id === id
   let seeThrough: WallSegment[] | undefined
   const walls = () => (seeThrough ??= wallsForCoverage(plan))
+  const floorID = plan.walls[0]?.floorID ?? plan.cameras[0]?.floorID
+  // Looked up once per drawing rather than once per wall and door.
+  const doorsByWall = new Map<string, typeof plan.doors>()
+  for (const door of plan.doors) doorsByWall.set(door.wallID, [...(doorsByWall.get(door.wallID) ?? []), door])
+  const wallByID = new Map(plan.walls.map((w) => [w.id, w]))
 
   return (
     <g>
@@ -66,7 +76,7 @@ export function PlanOverlay(props: OverlayProps) {
         <g pointerEvents="none">
           {plan.cameras.map((camera) => {
             const isSelected = selected('camera', camera.id)
-            const { polygons, outline } = coverageOf(plan, camera, walls)
+            const { polygons, outline } = coverageOf(project, camera.floorID ?? floorID, camera, walls)
             return (
               <g key={camera.id}>
                 {polygons.map((polygon) => polygon.points.length >= 3 && (
@@ -91,12 +101,12 @@ export function PlanOverlay(props: OverlayProps) {
       })}
 
       {plan.walls.map((wall) => (
-        <Wall key={wall.id} wall={wall} doors={plan.doors.filter((d) => d.wallID === wall.id)} toView={toView} mode={mode}
+        <Wall key={wall.id} wall={wall} doors={doorsByWall.get(wall.id) ?? NO_DOORS} toView={toView} mode={mode}
           selected={!!props.selectedWalls?.has(wall.id)} hittable={tool !== 'wall' && tool !== 'door'} />
       ))}
 
       {plan.doors.map((door) => {
-        const wall = plan.walls.find((w) => w.id === door.wallID)
+        const wall = wallByID.get(door.wallID)
         return wall && <DoorSymbol key={door.id} door={door} wall={wall} toView={toView} mode={mode} selected={selected('door', door.id)} />
       })}
 

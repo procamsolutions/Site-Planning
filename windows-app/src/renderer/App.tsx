@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { AccountDialog, HistoryDialog, LicenseGate, useLicense } from './components/License'
 import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
@@ -11,13 +11,15 @@ import { ExportDialog } from './components/ExportDialog'
 import { Inspector } from './components/Inspector'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
-import { BlueprintPane } from './components/BlueprintPane'
 import { UnderlayContext, useUnderlay } from './blueprint/underlay'
 import { Toolbar } from './components/Toolbar'
 import { setProjectSnapshot } from './components/ErrorBoundary'
 import { AddPhotos } from './components/Photos'
 import { normalizedJPEG } from './photos'
 import type { PhotoSubject } from '../shared/model/types'
+
+/** The 3D view (three.js) loads the first time 3D or Split View is opened, not at startup. */
+const BlueprintPane = lazy(() => import('./components/BlueprintPane').then((m) => ({ default: m.BlueprintPane })))
 
 /** A project being edited: the file's envelope (kept for unknown fields) and the editor. */
 interface Session { document: CamPlanDocument; store: ProjectStore; key: number }
@@ -80,7 +82,9 @@ function Workspace({ session }: { session: Session }) {
     return () => { current = false }
   }, [imageData, store])
 
-  useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store, version])
+  // Only when it changes: telling the main process on every edit cost a message, a title change and
+  // a disk call per mouse move while dragging.
+  useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store])
   useEffect(() => { if (store.selection) setInspector(true) }, [store.selection])
   // So a failure while drawing can still hand the project back on reload. Not cleared when the
   // workspace goes away: the error screen replacing it is exactly when it's needed.
@@ -224,7 +228,11 @@ function Workspace({ session }: { session: Session }) {
           <div className="views">
             {store.viewMode !== 'blueprint' &&
               <Canvas store={store} image={image} loadFailed={loadFailed} onImport={chooseFloorPlan} onDropFile={dropFile} commands={canvasCommands} />}
-            {store.viewMode !== 'plan' && <BlueprintPane store={store} commands={canvasCommands} />}
+            {store.viewMode !== 'plan' && (
+              <Suspense fallback={<div className="blueprint loading" aria-busy="true" />}>
+                <BlueprintPane store={store} commands={canvasCommands} />
+              </Suspense>
+            )}
           </div>
           <StatusBar store={store} />
         </main>

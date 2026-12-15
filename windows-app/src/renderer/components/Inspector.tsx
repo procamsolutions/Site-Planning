@@ -1,5 +1,5 @@
 // The right column, switching on what's selected (Inspector/*.swift).
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import type { ProjectStore } from '../../shared/editor/store'
 import { WALL_THICKNESS_RANGE } from '../../shared/editor/store'
 import {
@@ -26,7 +26,9 @@ import { DevicePhotos, PhotoEditor } from './Photos'
 import { Icon } from './Icon'
 import { Logins } from './Logins'
 import { RackEquipment } from './RackEquipment'
-import { CameraFeed } from './CameraFeed'
+
+/** Loads three.js only when a camera's feed preview is first shown. */
+const CameraFeed = lazy(() => import('./CameraFeed').then((m) => ({ default: m.CameraFeed })))
 
 const same = <T extends string>(values: readonly T[]) => values.map((v) => [v, v] as const)
 const deg = (value: number) => `${formatNumber(value, 1, 1)}°`
@@ -104,7 +106,7 @@ function Camera({ store, camera }: { store: ProjectStore; camera: CameraNode }) 
         onClick={() => store.set({ showCameraFeed: !store.showCameraFeed })}>
         <Icon name="camera" size={14} /> Preview Camera Feed
       </button>
-      {store.showCameraFeed && <CameraFeed store={store} camera={camera} />}
+      {store.showCameraFeed && <Suspense fallback={null}><CameraFeed store={store} camera={camera} /></Suspense>}
       {tab === 'optics' ? (
         <>
           <Section title="Hardware Preset" footer="Presets fill in style, lens, sensor, resolution and IR range. All fields stay editable.">

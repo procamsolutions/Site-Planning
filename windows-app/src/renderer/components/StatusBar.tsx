@@ -4,13 +4,20 @@ import { sumLengths } from '../../shared/model/project'
 import { FEET_PER_METER } from '../../shared/geometry/optics'
 import { formatCoordinate, lengthSymbol } from '../../shared/model/units'
 import { Icon } from './Icon'
+import { useCursor } from '../useStore'
+
+/** Redraws on its own as the pointer moves, without the rest of the window. */
+function CursorReadout({ store }: { store: ProjectStore }) {
+  const cursor = useCursor(store)
+  return <span className="cursor">{cursor ? `X ${formatCoordinate(cursor[0])}   Y ${formatCoordinate(cursor[1])}` : `X — ${lengthSymbol()}   Y — ${lengthSymbol()}`}</span>
+}
 
 export function StatusBar({ store }: { store: ProjectStore }) {
-  const { project, cursorMeters: cursor } = store
+  const { project } = store
   const cable = sumLengths(project.cableRuns)
   return (
     <footer className="status">
-      <span className="cursor">{cursor ? `X ${formatCoordinate(cursor[0])}   Y ${formatCoordinate(cursor[1])}` : `X — ${lengthSymbol()}   Y — ${lengthSymbol()}`}</span>
+      <CursorReadout store={store} />
       <span><Icon name="camera" size={13} /> {project.cameras.length} cameras</span>
       <span><Icon name="device" size={13} /> {project.devices.length} devices</span>
       <span><Icon name="recorder" size={13} /> {project.recorders.length} recorders</span>

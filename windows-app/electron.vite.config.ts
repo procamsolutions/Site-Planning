@@ -8,5 +8,6 @@ export default defineConfig({
     // Sandboxed preload scripts must be CommonJS.
     build: { externalizeDeps: false, rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } } },
   },
-  renderer: { plugins: [react()] },
+  // Minified: the window's script is parsed at every launch.
+  renderer: { plugins: [react()], build: { minify: true } },
 })
