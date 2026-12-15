@@ -422,15 +422,18 @@ final class BlueprintSceneController {
                 }
             }
 
-            // Wall left standing around the doors, plus a header over each opening.
+            // Wall left standing around the doors and windows, plus a header over each opening
+            // and the wall under each window's sill.
             for piece in wall.pieces(cutBy: doors) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
             for door in doors {
                 guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
-                // The door's own height (its inspector slider), up to the wall's set height. A low
+                // The opening's own size (its inspector sliders), up to the wall's set height. A low
                 // fence is drawn shorter than that, so a gate in it can stand taller than the fence.
-                let doorHeight = min(door.effectiveHeightMeters, wall.heightMeters)
-                if height > doorHeight + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: doorHeight, top: height) }
-                node.addChildNode(doorNode(door, geometry: geometry, height: doorHeight))
+                let sill = min(door.effectiveSillHeightMeters, max(wall.heightMeters - 0.1, 0))
+                let head = min(sill + door.effectiveHeightMeters, wall.heightMeters)
+                if sill > 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: 0, top: min(sill, height)) }
+                if height > head + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: head, top: height) }
+                node.addChildNode(doorNode(door, geometry: geometry, bottom: sill, top: head))
             }
 
         case .doorway:
@@ -455,16 +458,19 @@ final class BlueprintSceneController {
             // Doors placed on a doorway still stand in it, at their own height.
             for door in doors {
                 guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
-                node.addChildNode(doorNode(door, geometry: geometry, height: min(door.effectiveHeightMeters, wall.heightMeters)))
+                let sill = min(door.effectiveSillHeightMeters, max(wall.heightMeters - 0.1, 0))
+                node.addChildNode(doorNode(door, geometry: geometry, bottom: sill, top: min(sill + door.effectiveHeightMeters, wall.heightMeters)))
             }
         }
         return node
     }
 
-    /// The door itself: hinged leaves standing open on their swing side, or a closed garage panel.
-    private func doorNode(_ door: Door, geometry: DoorGeometry, height: Double) -> SCNNode {
+    /// The door itself: hinged leaves standing open on their swing side, a closed garage panel, or
+    /// a window's glass and frame between `bottom` (its sill) and `top`.
+    private func doorNode(_ door: Door, geometry: DoorGeometry, bottom: Double, top: Double) -> SCNNode {
         let node = SCNNode()
         node.name = "door:\(door.id.uuidString)"
+        let height = top - bottom
         switch door.kind {
         case .single, .double:
             let leafMaterial = litMaterial(BlueprintPalette.doorLeaf)
@@ -488,6 +494,36 @@ final class BlueprintSceneController {
             }
         case .opening:
             break
+        case .window, .doubleWindow:
+            // Tinted glass with a light frame round it; a double window has a center mullion.
+            let glass = SCNMaterial()
+            glass.lightingModel = .constant
+            glass.diffuse.contents = BlueprintPalette.lensGlow.withAlphaComponent(0.28)
+            glass.isDoubleSided = true
+            glass.writesToDepthBuffer = false
+            if let pane = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: bottom, top: top, thickness: 0.02, materials: [glass]) {
+                node.addChildNode(pane)
+            }
+            let frame = litMaterial(BlueprintPalette.doorLeaf)
+            let bar = 0.05
+            for (low, high) in [(bottom, bottom + bar), (top - bar, top)] {
+                if let rail = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: low, top: high, thickness: 0.07, materials: [frame]) {
+                    node.addChildNode(rail)
+                }
+            }
+            var posts = [0.0, 1.0]
+            if door.kind == .doubleWindow { posts.append(0.5) }
+            for t in posts {
+                let center = CGPoint(x: geometry.jambStart.x + (geometry.jambEnd.x - geometry.jambStart.x) * t,
+                                     y: geometry.jambStart.y + (geometry.jambEnd.y - geometry.jambStart.y) * t)
+                let inward = t == 0 ? 1.0 : t == 1 ? -1.0 : 0.0
+                let shift = CGPoint(x: geometry.along.x * CGFloat(bar / 2 * inward), y: geometry.along.y * CGFloat(bar / 2 * inward))
+                let a = CGPoint(x: center.x + shift.x - geometry.along.x * CGFloat(bar / 2), y: center.y + shift.y - geometry.along.y * CGFloat(bar / 2))
+                let b = CGPoint(x: center.x + shift.x + geometry.along.x * CGFloat(bar / 2), y: center.y + shift.y + geometry.along.y * CGFloat(bar / 2))
+                if let post = box(from: a, to: b, bottom: bottom, top: top, thickness: 0.07, materials: [frame]) {
+                    node.addChildNode(post)
+                }
+            }
         }
         return node
     }

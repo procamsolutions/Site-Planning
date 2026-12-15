@@ -692,6 +692,40 @@ struct DoorTests {
         #expect(DoorGeometry(door: door, wall: wall)?.leaves(for: door).isEmpty == true)
     }
 
+    @Test("Windows sit on a sill: wall below and above in 3D, glass cameras see through, saved with the project")
+    func windows() throws {
+        let (store, wall) = try storeWithWall()
+        store.tool = .door
+        store.newDoorKind = .doubleWindow
+        store.handleCanvasClick(at: CGPoint(x: 5, y: 0), joinRadius: 0.4)
+        let window = try #require(store.project.doors.first)
+        #expect(window.kind == .doubleWindow && window.widthMeters == 1.8)
+        #expect(window.effectiveSillHeightMeters == 0.9 && window.effectiveHeightMeters == 1.2)
+        #expect(!window.kind.swings && !window.kind.occludesView)
+        // Cameras see through the glass: the wall has a gap there for coverage.
+        let hit = CoverageGeometry.rayHitDistance(origin: CGPoint(x: 5, y: 3), angle: -.pi / 2, walls: store.project.wallsForCoverage)
+        #expect(hit == nil)
+
+        // 3D: full-height pieces either side, 0.9 m under the sill, 0.7 m over the 2.1 m head.
+        let controller = BlueprintSceneController()
+        controller.update(project: store.project, currentFloorID: store.currentFloorID, options: BlueprintOptions(), underlay: nil, selection: nil)
+        var heights: [CGFloat] = []
+        controller.scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "wall:\(wall.id.uuidString)" {
+                for child in node.childNodes { if let box = child.geometry as? SCNBox, box.height > 0.1 { heights.append(box.height) } }
+            }
+        }
+        #expect(heights.contains { abs($0 - 0.9) < 0.001 })
+        #expect(heights.contains { abs($0 - 0.7) < 0.001 })
+        #expect(heights.filter { abs($0 - 2.8) < 0.001 }.count == 2)
+
+        store.project.doors[0].sillHeightMeters = 1.1
+        let reopened = try CamPlanFile.decode(try CamPlanFile.encode(store.project))
+        #expect(reopened.doors[0].kind == .doubleWindow && reopened.doors[0].effectiveSillHeightMeters == 1.1)
+        // Doors still start at the floor.
+        #expect(Door(wallID: wall.id, centerOffsetMeters: 2).effectiveSillHeightMeters == 0)
+    }
+
     @Test("3D cuts the opening with a header and draws the door")
     func doorIn3D() throws {
         let (store, wall) = try storeWithWall()

@@ -117,18 +117,21 @@ struct DoorInspector: View {
     var body: some View {
         let wall = store.project.walls.first { $0.id == door.wallID }
         Form {
-            Section("Door") {
+            Section(door.kind.isWindow ? "Window" : "Door") {
                 Picker("Type", selection: Binding(
                     get: { door.kind },
                     set: { kind in
-                        // Switching type adopts that type's standard width.
+                        // Switching type adopts that type's standard width, and its standard height
+                        // when changing between doors and windows.
                         if door.widthMeters == door.kind.defaultWidthMeters { door.widthMeters = kind.defaultWidthMeters }
+                        if kind.isWindow != door.kind.isWindow { door.heightMeters = nil }
                         door.kind = kind
                     }
                 )) {
                     ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                Text(door.kind.occludesView ? "Drawn closed: blocks camera coverage." : "Cameras see through the opening.")
+                Text(door.kind.occludesView ? "Drawn closed: blocks camera coverage."
+                     : door.kind.isWindow ? "Glass: cameras see through it." : "Cameras see through the opening.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -192,20 +195,30 @@ struct DoorInspector: View {
                 SliderRow(
                     title: "Height",
                     value: Binding(get: { door.effectiveHeightMeters }, set: { door.heightMeters = $0 }),
-                    range: 1.5...max(1.6, min(wall?.heightMeters ?? 4, 6)),
+                    range: door.kind.isWindow ? 0.3...max(0.4, min(wall?.heightMeters ?? 4, 4)) : 1.5...max(1.6, min(wall?.heightMeters ?? 4, 6)),
                     step: 0.05
                 )
+                if door.kind.isWindow {
+                    SliderRow(
+                        title: "Sill Height",
+                        value: Binding(get: { door.effectiveSillHeightMeters }, set: { door.sillHeightMeters = $0 }),
+                        range: 0...max(0.1, (wall?.heightMeters ?? 3) - 0.3),
+                        step: 0.05
+                    )
+                }
                 Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(door.wallID) }
             } header: {
                 Text("Position & Size")
             } footer: {
-                Text("Drag the sliders to see the door change on the plan and in 3D.")
+                Text(door.kind.isWindow
+                     ? "Sill Height is from the floor to the bottom of the window. Drag the sliders to see it change in 3D."
+                     : "Drag the sliders to see the door change on the plan and in 3D.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section {
-                DeleteSelectionButton(title: "Delete Door", store: store)
+                DeleteSelectionButton(title: door.kind.isWindow ? "Delete Window" : "Delete Door", store: store)
             }
         }
         .formStyle(.grouped)

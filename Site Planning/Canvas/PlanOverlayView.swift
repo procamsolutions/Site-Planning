@@ -454,6 +454,19 @@ private struct DoorView: View {
             line(b, geometry.jambEnd, into: &dashed)
         case .opening:
             break
+        case .window, .doubleWindow:
+            // Architectural glazing symbol: the glass line down the middle of the wall with the
+            // frame's two faces either side; a double window adds a center mullion.
+            let face = max(wall.thicknessMeters, 0.08) / 2 + 0.04
+            for offset in [-face, 0, face] {
+                let a = CGPoint(x: geometry.jambStart.x + n.x * offset, y: geometry.jambStart.y + n.y * offset)
+                let b = CGPoint(x: geometry.jambEnd.x + n.x * offset, y: geometry.jambEnd.y + n.y * offset)
+                line(a, b, into: &solid)
+            }
+            if door.kind == .doubleWindow {
+                let mid = CGPoint(x: (geometry.jambStart.x + geometry.jambEnd.x) / 2, y: (geometry.jambStart.y + geometry.jambEnd.y) / 2)
+                line(CGPoint(x: mid.x - n.x * face, y: mid.y - n.y * face), CGPoint(x: mid.x + n.x * face, y: mid.y + n.y * face), into: &solid)
+            }
         }
         var hitArea = solid.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round))
         hitArea.addPath(dashed.strokedPath(StrokeStyle(lineWidth: 10)))

@@ -77,10 +77,10 @@ struct ToolOptions: View {
                 .fixedSize()
                 .help("Kind of office device to place")
         case .door:
-            Picker("Door Type", selection: $store.newDoorKind) {
+            Picker("Door or Window Type", selection: $store.newDoorKind) {
                 ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .help("Kind of door to put on a wall")
+            .help("Kind of door or window to put on a wall")
         case .cable:
             HStack(spacing: 8) {
                 Picker("Cable Type", selection: $store.newCableType) {

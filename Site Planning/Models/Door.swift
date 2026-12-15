@@ -7,22 +7,38 @@ nonisolated enum DoorKind: String, Codable, CaseIterable, Sendable {
     case garage = "Garage Door"
     /// A doorless opening (cased opening, archway).
     case opening = "Opening"
+    /// A window: glass set into the wall above a sill.
+    case window = "Window"
+    /// Two window units side by side, split by a center mullion.
+    case doubleWindow = "Double Window"
 
     var defaultWidthMeters: Double {
         switch self {
-        case .single: 0.9
-        case .double: 1.8
+        case .single, .window: 0.9
+        case .double, .doubleWindow: 1.8
         case .garage: 2.7
         case .opening: 1.0
         }
     }
 
-    var heightMeters: Double { self == .garage ? 2.4 : 2.1 }
+    /// Standard opening height: floor to head for doors, sill to head for windows.
+    var heightMeters: Double {
+        switch self {
+        case .garage: 2.4
+        case .window, .doubleWindow: 1.2
+        default: 2.1
+        }
+    }
 
-    /// Hinged doors swing; garage doors roll up and openings have no leaf.
+    var isWindow: Bool { self == .window || self == .doubleWindow }
+
+    /// Standard height of a window's sill above the floor; doors start at the floor.
+    var defaultSillHeightMeters: Double { isWindow ? 0.9 : 0 }
+
+    /// Hinged doors swing; garage doors roll up, openings have no leaf, windows are fixed glass.
     var swings: Bool { self == .single || self == .double }
 
-    /// Cameras see through doorways and openings (drawn open); a garage door is drawn closed.
+    /// Cameras see through doorways, openings and window glass; a garage door is drawn closed.
     var occludesView: Bool { self == .garage }
 }
 
@@ -40,8 +56,13 @@ nonisolated struct Door: Identifiable, Codable, Hashable, Sendable {
     var opensLeft: Bool = true
     /// Opening height; `nil` uses the standard height for the kind.
     var heightMeters: Double?
+    /// Windows: height of the sill above the floor; `nil` uses the standard 0.9 m.
+    var sillHeightMeters: Double?
 
     var effectiveHeightMeters: Double { heightMeters ?? kind.heightMeters }
+
+    /// Where the opening starts above the floor: 0 for doors, the sill for windows.
+    var effectiveSillHeightMeters: Double { kind.isWindow ? (sillHeightMeters ?? kind.defaultSillHeightMeters) : 0 }
 }
 
 extension Door {
@@ -57,7 +78,8 @@ extension Door {
             centerOffsetMeters: try c.decode(.centerOffsetMeters, default: 0),
             hingeAtStart: try c.decode(.hingeAtStart, default: true),
             opensLeft: try c.decode(.opensLeft, default: true),
-            heightMeters: try c.decodeIfPresent(Double.self, forKey: .heightMeters)
+            heightMeters: try c.decodeIfPresent(Double.self, forKey: .heightMeters),
+            sillHeightMeters: try c.decodeIfPresent(Double.self, forKey: .sillHeightMeters)
         )
     }
 }
@@ -108,7 +130,7 @@ nonisolated struct DoorGeometry {
             let middle = CGPoint(x: (jambStart.x + jambEnd.x) / 2, y: (jambStart.y + jambEnd.y) / 2)
             return [leaf(hinge: jambStart, closedTip: middle, length: width / 2),
                     leaf(hinge: jambEnd, closedTip: middle, length: width / 2)]
-        case .garage, .opening:
+        case .garage, .opening, .window, .doubleWindow:
             return []
         }
     }

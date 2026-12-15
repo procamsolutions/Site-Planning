@@ -15,7 +15,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         case .recorder: "Add DVR/NVR"
         case .cable: "Route Cable"
         case .wall: "Draw Wall"
-        case .door: "Add Door"
+        case .door: "Add Door / Window"
         case .reference: "Reference Line"
         }
     }
@@ -385,7 +385,9 @@ final class ProjectStore {
                 return "Click to add bends (⇧ 45°) · click a camera, device or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
         case .door:
-            return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
+            return newDoorKind.swings
+                ? "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
+                : "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · size it in the inspector"
         case .reference:
             return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
         }
