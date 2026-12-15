@@ -233,11 +233,13 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
       pan(at[0] - current.last[0], at[1] - current.last[1])
       current.last = at
     } else if (current.type === 'handle') {
+      store.setDragging(true)
       if (current.handle === 'rotate') store.aimCamera(current.id, meters, event.shiftKey ? 15 : undefined)
       else store.moveCableWaypoint(current.id, current.index, meters)
     } else if (current.item && store.tool === 'select' && (isMovable(current.item) || current.item.kind === 'photo')) {
       if (!current.moving && distance(at, current.start) < 3) return
       current.moving = true
+      store.setDragging(true)
       if (!store.isSelected(current.item.kind, current.item.id)) store.select(current.item)
       store.move(current.item, meters, event.altKey ? 0 : metersFor(CAMERA_SNAP))
     }
@@ -247,6 +249,7 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
     const current = drag.current
     drag.current = null
     setPanning(false)
+    store.setDragging(false)
     if (current?.type !== 'press' || current.moving || distance(local(event), current.start) > 6) return
     const extending = event.shiftKey || event.ctrlKey || event.metaKey
     if (current.junction) return store.startCableFromJunction(current.junction.id, current.junction.index)
@@ -287,7 +290,8 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
         </div>
       ) : (
         <svg data-testid="plan" width={size.width} height={size.height} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp} onPointerLeave={() => store.setCursor(null)}>
+          onPointerUp={onPointerUp} onPointerLeave={() => store.setCursor(null)}
+          onLostPointerCapture={() => store.setDragging(false)}>
           {!isMap && image && (
             <FloorImage store={store} image={image} />
           )}

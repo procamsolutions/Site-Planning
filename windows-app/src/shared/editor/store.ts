@@ -192,6 +192,17 @@ export class ProjectStore {
   }
   getCursorVersion = (): number => this.cursorVersion
 
+  /**
+   * Something is being dragged on the plan. The 3D view waits until it's let go: rebuilding the
+   * scene on every step is too slow on computers that draw 3D without a graphics card.
+   */
+  dragging = false
+  setDragging(dragging: boolean): void {
+    if (dragging === this.dragging) return
+    this.dragging = dragging
+    this.changed()
+  }
+
   /** Where the pointer is over the plan (meters), or null when it's elsewhere. */
   setCursor(at: Point | null): void {
     const was = this.cursorMeters

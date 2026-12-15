@@ -15,6 +15,14 @@ import { disposeScene, OVERLAY_LAYER, scaleLabels, TextureCache, WORLD_LAYER, bu
 
 const BUILD_GAP_MS = 150
 
+/** Whether WebGL is drawn in software, from the renderer name the browser reports. */
+function isSoftwareRenderer(renderer: WebGLRenderer): boolean {
+  const gl = renderer.getContext()
+  const info = gl.getExtension('WEBGL_debug_renderer_info')
+  const name = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER))
+  return /swiftshader|llvmpipe|softpipe|basic render|software/i.test(name)
+}
+
 export class BlueprintViewer {
   /** The canvas to put on screen. */
   readonly canvas: HTMLCanvasElement
@@ -38,17 +46,26 @@ export class BlueprintViewer {
   /** The orbit distance labels were last sized for, so a later build sizes its new labels the same. */
   private labelDistance: number | null = null
 
+  /**
+   * 3D drawn by the processor rather than a graphics card (SwiftShader and the like: virtual
+   * machines, Remote Desktop, Use Software 3D). It gets a lighter look: no glow, no extra
+   * smoothing, one pixel per screen point.
+   */
+  readonly software: boolean
+
   /** Throws if the computer can't create a 3D (WebGL) context. */
   constructor() {
     this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'default' })
     this.canvas = this.renderer.domElement
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    this.composer = new EffectComposer(this.renderer, new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 }))
+    this.software = isSoftwareRenderer(this.renderer)
+    this.renderer.setPixelRatio(this.pixelRatio())
+    this.composer = new EffectComposer(this.renderer, new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: this.software ? 0 : 4 }))
     this.renderPass = new RenderPass(undefined as unknown as Scene, this.camera)
     this.bloom = new UnrealBloomPass(new Vector2(1, 1), 0.32, 0.35, 0.72)
     this.composer.addPass(this.renderPass)
-    this.composer.addPass(this.bloom)
+    if (!this.software) this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
+    this.canvas.dataset.renderer = this.software ? 'software' : 'hardware'
     this.watchPixelRatio()
     this.canvas.addEventListener('webglcontextlost', (event) => {
       if (this.disposed) return
@@ -92,6 +109,8 @@ export class BlueprintViewer {
 
   get bounds() { return this.built?.bounds ?? null }
 
+  private pixelRatio(): number { return this.software ? 1 : Math.min(window.devicePixelRatio, 2) }
+
   /** Moving the window to a screen with different scaling: redraw sharp at the new ratio. */
   private watchPixelRatio(): void {
     const query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
@@ -105,7 +124,7 @@ export class BlueprintViewer {
   resize(width: number, height: number): void {
     if (!(width > 0 && height > 0)) return
     this.size = { width, height }
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer.setPixelRatio(this.pixelRatio())
     this.renderer.setSize(width, height)
     this.composer.setPixelRatio(this.renderer.getPixelRatio())
     this.composer.setSize(width, height)

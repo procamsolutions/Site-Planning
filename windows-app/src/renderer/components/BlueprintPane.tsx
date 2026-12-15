@@ -18,9 +18,13 @@ export function useSceneInput(store: ProjectStore, underlay: Underlay | null): {
     project: store.project, currentFloorID: store.currentFloorID, options: store.blueprintOptions,
     selection: store.selection, underlay,
   }
-  const changes = [store.project, store.currentFloorID, store.blueprintOptions, store.selection?.kind, store.selection?.id,
+  const live = [store.project, store.currentFloorID, store.blueprintOptions, store.selection?.kind, store.selection?.id,
     underlay?.key, underlay?.rect.width, underlay?.rect.height]
-  return { input, changes }
+  // While something is dragged on the plan the scene holds still, and catches up when it's let go.
+  const held = useRef<unknown[] | null>(null)
+  if (store.dragging) held.current ??= live
+  else held.current = null
+  return { input, changes: held.current ?? live }
 }
 
 export function BlueprintPane({ store, commands }: {

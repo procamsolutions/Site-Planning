@@ -38,7 +38,8 @@ test('a large project stays smooth', async () => {
   const path = join(temporary(), 'Big Site.camplan')
   writeFileSync(path, bigProjectText())
   const opened = Date.now()
-  const { app, page } = await launch([path])
+  // PERF_SOFTWARE_3D=1 draws 3D in software, as on a computer without a usable graphics card.
+  const { app, page } = await launch([path], undefined, process.env.PERF_SOFTWARE_3D ? ['--disable-gpu', '--enable-unsafe-swiftshader'] : [])
   const plan = page.locator('[data-testid=plan]')
   await expect(page.locator('[data-kind=camera]').first()).toBeVisible({ timeout: 30_000 })
   const openMs = Date.now() - opened
