@@ -1,0 +1,17 @@
+# Real releases: everything in electron-builder.yml, plus code signing, the EULA and the update
+# feed. Used only by .github/workflows/windows-release.yml, with these settings from its secrets:
+#   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE  Azure Artifact Signing
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET                 its service principal
+#   UPDATE_URL   https:// folder the installer and latest.yml are uploaded to
+extends: ./electron-builder.yml
+win:
+  azureSignOptions:
+    publisherName: Pro Cam Solutions
+    endpoint: ${env.AZURE_SIGNING_ENDPOINT}
+    codeSigningAccountName: ${env.AZURE_SIGNING_ACCOUNT}
+    certificateProfileName: ${env.AZURE_SIGNING_PROFILE}
+nsis:
+  license: build/eula.txt
+publish:
+  - provider: generic
+    url: ${env.UPDATE_URL}

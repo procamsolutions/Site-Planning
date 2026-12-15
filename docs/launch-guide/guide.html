@@ -300,8 +300,8 @@
     <p class="why">Release builds trust only this key; until it's set, they refuse to unlock (they fail closed). The public key is safe to share.</p>
     <ul class="todo">
       <li>Mac: <code>Site Planning/Licensing/LicenseConfig.swift</code> → <code>publicKeyBase64</code> (release section).</li>
-      <li>Windows: <code>windows-app/src/main/license.ts</code> → <code>PRODUCTION_PUBLIC_KEY</code>.</li>
-      <li>If your domain isn't auvren.com, change the server address in the same two files.</li>
+      <li>Windows: the GitHub secret <code>LICENSE_PUBLIC_KEY</code> (environment <code>windows-release</code>); the release workflow builds it in.</li>
+      <li>If your domain isn't auvren.com: Mac <code>LicenseConfig.swift</code>; Windows <code>MAIN_VITE_LICENSE_SERVER</code> in the release workflow.</li>
     </ul>
   </div>
 
@@ -320,7 +320,7 @@
     <p class="why">Unsigned installers trigger "Windows protected your PC" warnings that scare buyers away.</p>
     <ul class="todo">
       <li>Create an Azure account → <b>Artifact Signing</b> (formerly Trusted Signing), Basic plan; complete identity validation.</li>
-      <li>Add the signing step to <code>npm run dist:win</code> (electron-builder supports it), build the installer.</li>
+      <li>Create a service principal for it and add the six <code>AZURE_*</code> secrets to the GitHub environment <code>windows-release</code>; push a tag like <code>windows-v1.0.0</code> to build a signed draft release (see <code>windows-app/README.md</code> › Releasing).</li>
       <li>Test the install on a real Windows 10 and 11 PC: install, launch, sign in, save and reopen, PDF export, double-click a .camplan file.</li>
     </ul>
   </div>
@@ -455,7 +455,7 @@ STRIPE_PRICE_TEAM_GRADUATED_YEARLY=price_…<br />
   <table>
     <tr><th>File</th><th>What to set</th></tr>
     <tr><td><code>Site Planning/Licensing/LicenseConfig.swift</code></td><td>Production public key; server address if not auvren.com</td></tr>
-    <tr><td><code>windows-app/src/main/license.ts</code></td><td><code>PRODUCTION_PUBLIC_KEY</code>; server address</td></tr>
+    <tr><td>GitHub environment <code>windows-release</code></td><td><code>LICENSE_PUBLIC_KEY</code>, <code>UPDATE_URL</code>, the <code>AZURE_*</code> signing secrets</td></tr>
     <tr><td><code>website/src/config.ts</code></td><td>Installer links, contact email, prices shown, pricing status</td></tr>
   </table>
   <h3>Rules the system already enforces</h3>

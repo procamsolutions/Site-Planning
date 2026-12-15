@@ -7,3 +7,4 @@ tools/apple-oracle/.build/
 *.log
 .DS_Store
 src/renderer/public/pdfjs
+build/notices/

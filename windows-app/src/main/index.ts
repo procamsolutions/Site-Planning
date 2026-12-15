@@ -12,6 +12,7 @@ import { changedOnDisk, listRecoveries, readAutosaveSetting, removeRecovery, sta
 import { describe, log, logFolder, recentLog, startLog } from './log'
 import { CASCADE, fitBounds, minimumFor, readWindowState, writeWindowState, type WindowState } from './windowState'
 import { readSoftware3D, writeSoftware3D } from './graphics'
+import { checkForUpdatesNow, startUpdates } from './updates'
 import { hasImageryKey, imageryStatus, KEYED_HOSTS, loadImageryKey, PUBLIC_HOSTS, setImageryKey } from './imagery'
 import { GEOCODER, searchAddress } from './search'
 import { registerScheme, serve } from './protocol'
@@ -678,12 +679,31 @@ function buildMenu(): void {
     {
       label: '&Help',
       submenu: [
+        { label: 'Check for Updates…', click: (_item, window) => { void checkForUpdatesNow(window as BrowserWindow | undefined) } },
+        { label: 'Auvren Website', click: () => { void shell.openExternal(SERVER) } },
+        { type: 'separator' },
         { label: 'Show Logs', click: () => { const folder = logFolder(); if (folder) void shell.openPath(folder) } },
         { label: 'Copy Diagnostics', click: () => clipboard.writeText(diagnostics()) },
+        { type: 'separator' },
+        { label: 'Third-Party Notices', click: () => { void shell.openPath(noticesFile()) } },
+        { label: 'About Auvren', click: (_item, window) => { void about(window as BrowserWindow | undefined) } },
       ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+/** The open-source notices: beside the app when installed, generated in build/ in development. */
+const noticesFile = () => app.isPackaged
+  ? join(process.resourcesPath, 'licenses', 'THIRD-PARTY-NOTICES.txt')
+  : join(app.getAppPath(), 'build', 'notices', 'THIRD-PARTY-NOTICES.txt')
+
+async function about(parent?: BrowserWindow): Promise<void> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'info', buttons: ['OK'], noLink: true, message: `Auvren ${app.getVersion()}`,
+    detail: `CCTV planning for installers.\n© 2026 Pro Cam Solutions.\n\nElectron ${process.versions.electron}\n\nOpen-source software: Help › Third-Party Notices.`,
+  }
+  await (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options))
 }
 
 /** Facts support needs, with no project content, logins or account details. */
@@ -805,6 +825,7 @@ else {
     registerIPC()
     await license.start()
     buildMenu()
+    startUpdates()
     const files = [...check.projectArguments(process.argv), ...filesToOpen.splice(0)]
     for (const file of files) await openProject(file)
     if (!editors.size) createEditor()

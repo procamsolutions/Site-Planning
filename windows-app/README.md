@@ -39,6 +39,35 @@ On a Mac, `npx electron-builder --win --x64 --dir` produces the unpacked app in
 If the project folder is synced by iCloud or OneDrive, the sync service can leave copies such as
 `index 2.js` in generated folders. The build clears `out/` first and the installer excludes them.
 
+## Releasing
+
+Releases are built by `.github/workflows/windows-release.yml` when a tag like `windows-v1.0.0` is
+pushed. It tests everything, builds the installer with `electron-builder.release.yml` (signing,
+EULA, update feed), checks the signatures, runs the install smoke test and attaches the installer
+to a **draft** GitHub release for a person to publish. It refuses to run while `build/eula.txt`
+still starts with `DRAFT` or the production license key is missing.
+
+Before the first release (secrets go in the repository's `windows-release` environment):
+
+- [ ] Azure Artifact Signing account and certificate profile (launch guide step 11), and a service
+      principal: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+      `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`
+- [ ] `LICENSE_PUBLIC_KEY`: the production licensing public key (launch guide step 9)
+- [ ] `UPDATE_URL`: an `https://` folder for the update feed, e.g. a Cloudflare R2 bucket on a
+      custom domain; optionally `UPDATE_BUCKET`, `UPDATE_S3_ENDPOINT`, `UPDATE_ACCESS_KEY_ID`,
+      `UPDATE_SECRET_ACCESS_KEY` so the workflow uploads it
+- [ ] Legal review of `build/eula.txt` (then remove its first line), and of the bundled
+      third-party licenses (Help › Third-Party Notices), especially libheif (LGPL-3.0, kept outside
+      the app archive so it can be replaced)
+- [ ] Set `downloads.windows` in `website/src/config.ts` to the published installer
+
+**Updates:** the app checks the feed at launch and every six hours, downloads in the background and
+installs when it quits, after every window has saved or asked as usual. Help › Check for Updates
+checks on request. Only installers signed by the same publisher are accepted.
+
+**Uninstall** keeps settings, the sign-in and recovery copies unless the person chooses to remove
+them; saved `.camplan` files are never touched. Updates never ask.
+
 ## Feature parity
 
 "Yes" means built, with automated tests on macOS. See [Checks run](#checks-run-and-results) for what
@@ -81,12 +110,12 @@ those tests also covered on Windows.
    and the sharp version can take several seconds to arrive. Elsewhere, each user needs an ArcGIS key.
 3. **The keyed (Esri) imagery has never been tried with a real key.** Only stand-in tiles.
 4. **Address search finds US street addresses only,** not business or place names.
-5. **Unsigned.** Windows SmartScreen will warn on install.
+5. **Not signed yet.** Signing is set up in the release workflow but needs the Azure account; until then SmartScreen warns on install.
 6. **No version history.** Autosave keeps one earlier version, in `.camplan.bak`.
 7. **The 3D view hasn't been compared side by side with the Mac app.** It needs working graphics
    acceleration; if Windows can't provide it, the 3D pane says so and 2D still works.
 8. **Build tools have known advisories** (see [Checks run](#checks-run-and-results)).
-9. **Licensing can't unlock a packaged build yet:** the production public key isn't set (`src/main/license.ts`).
+9. **Licensing can't unlock a packaged build yet:** the production public key is set at release time (`LICENSE_PUBLIC_KEY`), which hasn't happened.
 10. **Review before selling:** the HEIC decoder is [libheif](https://github.com/catdad-experiments/libheif-js)
     under the LGPL-3.0 (its license ships in the app), and HEIC's video coding is covered by patents.
 
