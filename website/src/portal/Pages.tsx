@@ -71,7 +71,7 @@ function AuthSplit({ children }: { children: ReactNode }) {
   return (
     <div className="auth-split">
       <aside className="auth-split__brand" aria-hidden="true">
-        <p className="eyebrow">Auvren Site Planning</p>
+        <p className="eyebrow">Auvren</p>
         <p className="auth-split__title">Your installation, before the first cable.</p>
         <ul>
           <li>Camera coverage and DORI ranges</li>
@@ -523,7 +523,7 @@ function KeyPickup({ sessionId }: { sessionId: string }) {
 export function DownloadPage() {
   const { account, signOut } = useAccount();
   return (
-    <Shell title="Download Site Planning" account={account} onSignOut={signOut}>
+    <Shell title="Download Auvren" account={account} onSignOut={signOut}>
       <p className="lede">Free for 7 days on macOS and Windows. No key and no card needed to start.</p>
       <DownloadCards />
       <section className="portal-card download-steps" aria-labelledby="steps-title">

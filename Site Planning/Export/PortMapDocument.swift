@@ -23,7 +23,7 @@ enum PortMapDocument {
             case .unreadable: "The file couldn’t be read."
             case .missingColumns: "The CSV needs at least Device Type, Device Name and Port columns."
             case .noDevices: "No switches or patch panels were found in the file."
-            case .foreignPDF: "This PDF wasn’t exported by Site Planning, so its port map can’t be read. Import the CSV instead."
+            case .foreignPDF: "This PDF wasn’t exported by Auvren, so its port map can’t be read. Import the CSV instead."
             }
         }
     }
@@ -216,7 +216,7 @@ enum PortMapDocument {
         let csvData = Data(csv(for: devices, cameras: cameras, officeDevices: officeDevices).utf8)
         let info: [CFString: Any] = [
             kCGPDFContextTitle: "\(recorderName) – Network Port Map",
-            kCGPDFContextCreator: "Site Planning",
+            kCGPDFContextCreator: "Auvren",
             kCGPDFContextSubject: pdfDataPrefix + csvData.base64EncodedString(),
         ]
         guard let consumer = CGDataConsumer(data: data as CFMutableData),

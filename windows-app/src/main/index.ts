@@ -54,7 +54,7 @@ app.enableSandbox()
 registerScheme()
 
 // Run on a Mac, this is a preview of the Windows app; say so, to tell it from the Mac app.
-const APP_TITLE = process.platform === 'darwin' ? 'Site Planning (Windows version preview)' : 'Site Planning'
+const APP_TITLE = process.platform === 'darwin' ? 'Auvren (Windows version preview)' : 'Auvren'
 const displayName = (path?: string) => (path ? basename(path, extname(path)) : 'Untitled')
 
 function updateTitle(editor: Editor): void {
@@ -406,7 +406,7 @@ function registerIPC(): void {
     const name = check.text(recorder, 10_000)
     const subject = PDF_DATA_PREFIX + Buffer.from(check.text(data, check.MAX_REPORT_CHARS), 'utf8').toString('base64')
     return exportFile(editor, check.fileName(name, ' Port Map.pdf'), 'pdf',
-      () => renderPDF(page, { creator: 'Site Planning', title: `${name} – Network Port Map`, subject }))
+      () => renderPDF(page, { creator: 'Auvren', title: `${name} – Network Port Map`, subject }))
   })
 
   ipcMain.on('clipboard:write', (event, value) => {
@@ -503,7 +503,7 @@ async function offerRecovery(): Promise<void> {
   const { response } = await dialog.showMessageBox(parent.window, {
     type: 'question', buttons: ['Restore', 'Not Now', 'Delete'], defaultId: 0, cancelId: 1, noLink: true,
     message: found.length === 1 ? 'Restore your unsaved project?' : `Restore your ${found.length} unsaved projects?`,
-    detail: `Site Planning didn’t close normally. The newest copy is from ${found[0].savedAt.toLocaleString()}. Restored projects open untitled, so nothing is overwritten until you save.`,
+    detail: `Auvren didn’t close normally. The newest copy is from ${found[0].savedAt.toLocaleString()}. Restored projects open untitled, so nothing is overwritten until you save.`,
   })
   // The first restored project fills the empty window the question was asked over.
   let blank = !parent.path && !parent.dirty && !parent.pending ? parent : undefined

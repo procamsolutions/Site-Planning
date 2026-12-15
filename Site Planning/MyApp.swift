@@ -54,7 +54,7 @@ import AppKit
 
 #if os(macOS)
 extension MyApp {
-    /// The Account & License window (Site Planning › Account & License…).
+    /// The Account & License window (Auvren › Account & License…).
     static let accountWindowID = "account"
 }
 
