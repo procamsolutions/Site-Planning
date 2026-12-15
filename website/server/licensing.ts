@@ -116,7 +116,7 @@ export class Licensing {
     if (!checkout.complete || !checkout.paid) return fail(409, 'not_paid', 'This checkout hasn’t been paid yet.');
     const team = !!checkout.priceId && Object.hasOwn(this.teamPrices, checkout.priceId);
     const plan = checkout.priceId ? (team ? this.teamPrices[checkout.priceId] : this.prices[checkout.priceId]) : undefined;
-    if (!plan || !checkout.subscriptionId) return fail(409, 'unknown_price', 'This checkout isn’t for a Site Planning plan.');
+    if (!plan || !checkout.subscriptionId) return fail(409, 'unknown_price', 'This checkout isn’t for an Auvren plan.');
     const existing = await this.store.licenseBySession(checkout.sessionId);
     if (existing) return { ok: true, value: { license: existing, key: decrypt(existing.keySealed, this.keys.encryptionKey) } };
     // The account was attached by the server when it created the checkout.

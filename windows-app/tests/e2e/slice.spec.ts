@@ -101,7 +101,7 @@ test('the first workflow, start to finish', async () => {
   await menu(app, 'save')
   await expect.poll(() => existsSync(project)).toBe(true)
   const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())
-  await expect.poll(title).toMatch(/^Warehouse - Site Planning/) // macOS adds "(Windows version preview)"
+  await expect.poll(title).toMatch(/^Warehouse - Auvren/) // macOS adds "(Windows version preview)"
   const saved = JSON.parse(readFileSync(project, 'utf8')).project
   expect(saved.pixelsPerMeter).toBeCloseTo(20, 1)
   expect(saved.floorPlanImageData).toBe(readFileSync(join(root, 'tests/compat/fixtures/images/plan.png')).toString('base64'))

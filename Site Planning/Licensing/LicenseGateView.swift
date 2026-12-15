@@ -81,7 +81,7 @@ private struct BrandPanel: View {
                     Text("Your installation, before the first cable.")
                         .font(.system(size: 30, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Site Planning for CCTV installers")
+                    Text("CCTV planning for installers")
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.65))
                 }

@@ -1,6 +1,6 @@
 # Windows installer. Nothing here publishes anything.
 appId: com.procamsolutions.siteplanning
-productName: Site Planning
+productName: Auvren
 copyright: Pro Cam Solutions
 directories:
   output: release
@@ -26,7 +26,7 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
-  artifactName: SitePlanning-Setup-${version}.${ext}
+  artifactName: Auvren-Setup-${version}.${ext}
 fileAssociations:
   - ext: camplan
     name: Camera Plan

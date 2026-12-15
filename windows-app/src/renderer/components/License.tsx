@@ -52,7 +52,7 @@ function Frame({ children, error, busy }: { children: ReactNode; error: string |
         <div className="license-logo"><Mark /><span>AUVREN</span></div>
         <div>
           <h1>Your installation, before the first cable.</h1>
-          <p className="license-sub">Site Planning for CCTV installers</p>
+          <p className="license-sub">CCTV planning for installers</p>
           <ul className="license-features">{FEATURES.map((f) => <li key={f}>{f}</li>)}</ul>
         </div>
         <p className="license-foot">7 days free · then monthly or yearly</p>
