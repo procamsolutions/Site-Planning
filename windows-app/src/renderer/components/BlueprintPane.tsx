@@ -144,7 +144,7 @@ export function BlueprintPane({ store, commands }: {
           store.select(viewer.pick(e.clientX - box.left, e.clientY - box.top))
         }}
         onPointerCancel={() => { drag.current = null }} />
-      {failed && <div className="empty"><p>This computer couldn’t start 3D graphics. The 2D plan and exports work as usual.</p></div>}
+      {failed && <div className="empty"><p>This computer couldn’t start 3D graphics. The 2D plan and exports work as usual. To draw 3D without the graphics card, choose View › Use Software 3D.</p></div>}
       <div className="bar" role="toolbar" aria-label="3D display">
         {toggle('showLabels', 'tag', 'Labels')}
         {toggle('showWiring', 'wiring', 'Wiring')}

@@ -21,6 +21,7 @@ asarUnpack:
 extraResources:
   - from: build/notices
     to: licenses
+    filter: ['THIRD-PARTY-NOTICES.txt']
 publish: null
 # Lock down the shipped Electron binary.
 electronFuses:

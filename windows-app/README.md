@@ -275,22 +275,15 @@ autosave, HEIC and the free imagery were added.
 
 ## Pending Windows checks
 
-All of these are **not yet run** on a real PC. The automated checks above cover parts of some of them.
-Don't call a release customer-ready until they pass.
+**Automated, on GitHub's Windows machines** (`.github/workflows/windows-app.yml`, Windows Server 2022
+and 2025): typecheck, unit tests, advisories in shipped code, all end-to-end tests including
+licensing against a local server, no-graphics and 150%-scaling runs, then the real installer:
+upgrade from an older version (settings and recovery copies kept), install and file association,
+the **installed** app signing up and unlocking with its built-in key, and a silent uninstall.
+These run when the changes are pushed; until then they haven't run on Windows.
 
-- [ ] Install from the setup file, noting the SmartScreen warning; uninstall
-- [ ] Launch, create a project, import a floor plan, place a camera, recorder and cable
-- [ ] Save, close, reopen; double-click a `.camplan` file with the app closed and with it open
-- [ ] Open a project made on the Mac, edit, save, and reopen it on the Mac
-- [ ] Export the PDF report and CSV; check the pages and open the CSV in Excel
-- [ ] Save over a read-only file, and over one that is open in another program or syncing
-- [ ] Alt-click and Alt-drag (the menu bar must not take focus), shortcuts, mouse wheel and touchpad
-- [ ] 3D and Split View on a PC with and without a graphics card, including over Remote Desktop
-- [ ] Satellite map without a key: search an address, zoom in, switch Hybrid and Satellite
-- [ ] Satellite map with a real key; confirm the key is still there after restarting
-- [ ] Autosave to a OneDrive folder; kill the app with unsaved work and restore it
-- [ ] Add an iPhone HEIC photo
-- [ ] Light and dark system themes, and 125% and 150% display scaling
+**By hand:** [docs/manual-checks.md](docs/manual-checks.md) lists 18 checks for a real or cloud
+Windows PC, and the beta. All are **pending**. Don't call a release customer-ready until they pass.
 
 ## Suspected issues in the Apple app
 
@@ -301,6 +294,5 @@ Found while porting. Nothing was changed in the Apple project.
    `=` runs as a formula in Excel. Windows differs here, for such values only.
 3. With Add Camera or Add DVR/NVR, clicking directly on a wall selects the wall instead of placing the
    device. Windows matches this.
-4. One of three test runs of the unchanged Apple app crashed with a Metal assertion
-   (`MTLTextureDescriptor has height of zero`) while tests were showing real views. The next two runs
-   passed. It looks like a view being drawn at zero height, which may be able to happen in normal use.
+4. ~~The Apple app's 3D view could crash with a Metal assertion (`MTLTextureDescriptor has height of zero`)
+   when drawn at zero height.~~ Fixed: 3D views now jitter only while they have a size.

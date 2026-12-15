@@ -63,4 +63,6 @@ const lines = [
 const out = join(root, 'build/notices')
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'THIRD-PARTY-NOTICES.txt'), lines.join('\n'))
+// The same list as data, for tools/audit-bundled.mjs.
+writeFileSync(join(out, 'packages.json'), JSON.stringify(unique.map(({ name, version }) => ({ name, version })), null, 2))
 console.log(`notices: ${unique.length} packages`)

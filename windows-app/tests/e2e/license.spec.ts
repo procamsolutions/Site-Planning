@@ -3,54 +3,17 @@
 // before it ends, and read-only mode after it (projects still open, but can't be changed).
 // Expiry is reached by moving the app's license clock forward (development builds only).
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { root, temporary } from './helpers'
+import { LicenseServer } from './licenseServer'
 
-const website = join(root, '../website')
 const DAY = 86400
-const port = 5400 + Math.floor(Math.random() * 400)
-const SITE = `http://localhost:${port}`
-const keys = generateKeyPairSync('ed25519')
-const publicKey = (keys.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).subarray(-32).toString('base64')
-let server: ChildProcess | null = null
-let output = ''
-
-async function startServer(): Promise<void> {
-  server = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['vite', '--port', String(port), '--strictPort', '--bypass-lock'], {
-    cwd: website, shell: process.platform === 'win32',
-    env: {
-      ...process.env, NODE_ENV: 'development', SITE_URL: SITE, IP_HASH_SALT: 'e2e-salt-0123456789',
-      LICENSE_SIGNING_KEY: (keys.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64'),
-      LICENSE_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
-      RESEND_API_KEY: '', MAIL_FROM: '', DATABASE_URL: '', AUVREN_DEV_SEED: '',
-    },
-  })
-  server.stdout!.on('data', (d) => { output += String(d) })
-  server.stderr!.on('data', (d) => { output += String(d) })
-  await expect.poll(async () => {
-    try {
-      return (await fetch(`${SITE}/api/auth/me`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status
-    } catch {
-      return 0
-    }
-  }, { timeout: 60_000 }).toBeGreaterThan(0) // Any answer (it refuses a request with no origin) means it's up.
-}
-
-function stopServer(): void {
-  if (!server) return
-  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(server.pid), '/t', '/f'])
-  else server.kill()
-  server = null
-}
-
-/** The newest 6-digit code the server "emailed" (printed) to `email`. */
-const codeFor = (email: string) => {
-  const sent = output.split('[dev mail] to ').filter((m) => m.startsWith(email)).at(-1) ?? ''
-  return /\b(\d{6})\b/.exec(sent)?.[1]
-}
+const server = new LicenseServer()
+const SITE = server.url
+const publicKey = server.publicKey
+const codeFor = (email: string) => server.codeFor(email)
+const stopServer = () => server.stop()
 
 async function open(userData: string, daysAhead = 0, files: string[] = []): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
@@ -66,7 +29,7 @@ async function open(userData: string, daysAhead = 0, files: string[] = []): Prom
 }
 
 test.describe.configure({ mode: 'serial' })
-test.beforeAll(async () => { test.setTimeout(120_000); await startServer() })
+test.beforeAll(async () => { test.setTimeout(120_000); await server.start() })
 test.afterAll(() => stopServer())
 
 const userData = temporary()
