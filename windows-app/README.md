@@ -107,6 +107,21 @@ rename, an interrupted process, a locked file (it retries, then reports) and a r
 each the original stays intact. This is tested behaviour, not a guarantee against disk failure. The
 locked-file cases are simulated; a file held open by another Windows program hasn't been tried.
 
+## When something goes wrong
+
+- If a window's page crashes or stops responding, Auvren asks to reload or close it. Unsaved work is
+  kept as a recovery copy either way, and offered back next time if the window was closed.
+- If drawing the window fails, it shows "Something went wrong" with **Reload Window**, which reopens
+  the project as it was a moment before.
+- If the graphics driver resets (sleep, driver update), the 3D view rebuilds itself. On computers
+  whose graphics can't run 3D, View › **Use Software 3D** draws it in software after a restart.
+- Windows logging off or shutting down is never held up; unsaved work becomes a recovery copy.
+- **Help › Show Logs** opens the log folder (`%APPDATA%\Auvren\logs`), and **Help › Copy Diagnostics**
+  copies version, Windows and graphics details and the recent log, with no project content. Crash
+  dumps stay on the computer; nothing is uploaded.
+- Windows reopen at their last size and place, fitted to the screen (so never taller than a small
+  laptop's), and each new window opens a little down and right of the last.
+
 ## Security and privacy
 
 - **Device logins are stored as plain text** inside `.camplan` files and their `.bak` copies. They are

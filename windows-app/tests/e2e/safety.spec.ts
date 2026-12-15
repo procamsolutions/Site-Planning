@@ -18,7 +18,8 @@ test('the window is sandboxed and offline', async () => {
   expect(reach).toMatchObject({ node: 'undefined', process: 'undefined', fetch: 'blocked', popup: true })
   expect(reach.api).toEqual([
     'autosave', 'copyText', 'exportCSV', 'exportPDF', 'exportPortMapCSV', 'exportPortMapPDF', 'initialDocument', 'license', 'mapStatus',
-    'onLoad', 'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'save', 'searchAddress', 'setDirty', 'setMapKey', 'showLastExport'])
+    'onLoad', 'onMenu', 'pickFloorPlan', 'pickPhotos', 'pickPortMap', 'reloadWindow', 'reportError', 'save', 'searchAddress', 'setDirty',
+    'setMapKey', 'showLastExport'])
   await app.close()
 })
 

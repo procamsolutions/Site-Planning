@@ -39,6 +39,8 @@ const api: DesktopAPI = {
   setMapKey: (key) => ipcRenderer.invoke('map:key', key),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   onMenu: (listener) => listen<MenuAction>('menu', listener),
+  reportError: (message) => ipcRenderer.send('app:error', message),
+  reloadWindow: (projectText) => ipcRenderer.send('app:reload', projectText),
   onLoad: (listener) => listen<DocumentContent>('doc:load', listener),
 }
 

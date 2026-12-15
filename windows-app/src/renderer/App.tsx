@@ -14,6 +14,7 @@ import { StatusBar } from './components/StatusBar'
 import { BlueprintPane } from './components/BlueprintPane'
 import { UnderlayContext, useUnderlay } from './blueprint/underlay'
 import { Toolbar } from './components/Toolbar'
+import { setProjectSnapshot } from './components/ErrorBoundary'
 import { AddPhotos } from './components/Photos'
 import { normalizedJPEG } from './photos'
 import type { PhotoSubject } from '../shared/model/types'
@@ -81,6 +82,11 @@ function Workspace({ session }: { session: Session }) {
 
   useEffect(() => window.api.setDirty(store.isDirty), [store.isDirty, store, version])
   useEffect(() => { if (store.selection) setInspector(true) }, [store.selection])
+  // So a failure while drawing can still hand the project back on reload. Not cleared when the
+  // workspace goes away: the error screen replacing it is exactly when it's needed.
+  useEffect(() => {
+    setProjectSnapshot(() => encodeCamPlan({ ...file, project: store.projectForSaving() }))
+  }, [store, file])
 
   // A few seconds after the last change: save to the project's file, or keep a recovery copy.
   const autosaveFailed = useRef(false)

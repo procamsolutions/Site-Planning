@@ -25,6 +25,11 @@ export class BlueprintViewer {
   private camera: Camera = new PerspectiveCamera()
   private size = { width: 0, height: 0 }
   private frame = 0
+  /** What was last built, to build again if the graphics driver resets. */
+  private input: SceneInput | null = null
+  /** The graphics context is gone until the driver gives it back (sleep, driver update, GPU reset). */
+  private lost = false
+  private disposed = false
 
   /** Throws if the computer can't create a 3D (WebGL) context. */
   constructor() {
@@ -37,9 +42,26 @@ export class BlueprintViewer {
     this.composer.addPass(this.renderPass)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
+    this.canvas.addEventListener('webglcontextlost', (event) => {
+      if (this.disposed) return
+      event.preventDefault() // Asks for the context back.
+      this.lost = true
+      cancelAnimationFrame(this.frame)
+      this.frame = 0
+      window.api.reportError('3D view lost its graphics context')
+    })
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      if (this.disposed) return
+      this.lost = false
+      // Textures and buffers were on the lost context: make them all again.
+      this.textures.dispose()
+      if (this.input) this.build(this.input)
+    })
   }
 
   build(input: SceneInput): void {
+    this.input = input
+    if (this.lost) return
     if (this.built) disposeScene(this.built.scene)
     this.built = buildScene(input, this.textures)
     this.draw()
@@ -105,7 +127,7 @@ export class BlueprintViewer {
   }
 
   private draw(): void {
-    if (this.frame) return
+    if (this.frame || this.lost) return
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
       if (!this.built || !this.size.width) return
@@ -117,6 +139,7 @@ export class BlueprintViewer {
   }
 
   dispose(): void {
+    this.disposed = true
     cancelAnimationFrame(this.frame)
     if (this.built) disposeScene(this.built.scene)
     this.textures.dispose()

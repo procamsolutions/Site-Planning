@@ -1,13 +1,17 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeTheme, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
+import { arch, release } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { decodeCamPlan, CamPlanError } from '../shared/format/camplan'
 import { PDF_DATA_PREFIX } from '../shared/export/portmap'
 import type { AutosaveResult, DocumentContent, MenuAction, PhotoPick, PickResult, SaveResult } from '../shared/ipc'
 import { safeWrite } from './safeWrite'
-import { changedOnDisk, listRecoveries, readAutosaveSetting, removeRecovery, stampOf, writeAutosaveSetting, writeRecovery, type Stamp } from './autosave'
+import { changedOnDisk, listRecoveries, readAutosaveSetting, removeRecovery, stampOf, writeAutosaveSetting, writeRecovery, writeRecoverySync, type Stamp } from './autosave'
+import { describe, log, logFolder, recentLog, startLog } from './log'
+import { CASCADE, fitBounds, minimumFor, readWindowState, writeWindowState, type WindowState } from './windowState'
+import { readSoftware3D, writeSoftware3D } from './graphics'
 import { hasImageryKey, imageryStatus, KEYED_HOSTS, loadImageryKey, PUBLIC_HOSTS, setImageryKey } from './imagery'
 import { GEOCODER, searchAddress } from './search'
 import { registerScheme, serve } from './protocol'
@@ -34,6 +38,13 @@ interface Editor {
   saveFailed?: boolean
   /** Writes happen one at a time. */
   writing: Promise<unknown>
+  /** The newest project text the window sent (save or autosave), to rescue after a crash. */
+  lastText?: string
+  /** The page crashed or stopped responding: closing mustn't wait for it. */
+  broken?: boolean
+  /** Closed without its changes saved, so its recovery copy must stay for next time. */
+  keepRecovery?: boolean
+  closeTimer?: NodeJS.Timeout
 }
 
 const editors = new Map<number, Editor>()
@@ -43,6 +54,23 @@ let autosave = true
 const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 const recoveryFolder = () => join(app.getPath('userData'), 'recovery')
 const forgetRecovery = (id: string) => removeRecovery(recoveryFolder(), id).catch(() => {})
+const windowStateFile = () => join(app.getPath('userData'), 'window.json')
+const graphicsFile = () => join(app.getPath('userData'), 'graphics.json')
+let windowState: WindowState = {}
+/** Windows is logging off or shutting down: nothing may hold it up. */
+let endingSession = false
+
+// Problems go to a log file for support instead of an error box full of code.
+process.on('uncaughtException', (error) => log.error('Unexpected error', error))
+process.on('unhandledRejection', (reason) => log.error('Unhandled rejection', reason))
+// Crash dumps stay on this computer (Help › Show Logs points at them); nothing is uploaded.
+crashReporter.start({ uploadToServer: false })
+// Chosen at launch: draw 3D in software on computers whose graphics driver can't.
+const software3D = readSoftware3D(graphicsFile())
+if (software3D) {
+  app.disableHardwareAcceleration()
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+}
 
 function inTurn<T>(editor: Editor, work: () => Promise<T>): Promise<T> {
   const next = editor.writing.then(work, work)
@@ -61,9 +89,69 @@ function updateTitle(editor: Editor): void {
   editor.window.setTitle(`${editor.dirty ? '*' : ''}${displayName(editor.path)} - ${APP_TITLE}`)
 }
 
+/** The remembered size and place, fitted to the screen it's on and stepped from open windows. */
+function placement() {
+  const saved = windowState.bounds
+  const area = (saved ? screen.getDisplayMatching(saved) : screen.getPrimaryDisplay()).workArea
+  const bounds = fitBounds(saved, area, editors.size * CASCADE)
+  return { ...bounds, ...(() => { const m = minimumFor(area); return { minWidth: m.width, minHeight: m.height } })() }
+}
+
+function rememberPlacement(window: BrowserWindow): void {
+  if (window.isDestroyed() || window.isMinimized()) return
+  windowState = { bounds: window.getNormalBounds(), maximized: window.isMaximized() }
+  void writeWindowState(windowStateFile(), windowState).catch(() => {})
+}
+
+/** Keeps the window's newest known text as a recovery copy, at once. */
+function keepForRecovery(editor: Editor): void {
+  if (!editor.dirty) return
+  editor.keepRecovery = true
+  if (!editor.lastText) return
+  try {
+    writeRecoverySync(recoveryFolder(), editor.recoveryID, editor.lastText)
+  } catch (error) {
+    log.error('Recovery copy not written', error)
+  }
+}
+
+/** Loads the page again with the newest text we have, so nothing typed before a crash is lost. */
+function reloadEditor(editor: Editor): void {
+  let text = editor.lastText
+  if (!text && editor.path) {
+    try { text = readFileSync(editor.path, 'utf8') } catch { /* starts empty */ }
+  }
+  editor.pending = text ? { text, name: displayName(editor.path), unsaved: editor.dirty } : undefined
+  editor.ready = false
+  editor.broken = false
+  void editor.window.loadURL(devServer ?? 'app://bundle/index.html')
+}
+
+/** Asks what to do with a window whose page crashed or stopped responding. */
+async function rescue(editor: Editor, hung: boolean): Promise<void> {
+  editor.broken = true
+  keepForRecovery(editor)
+  if (editor.window.isDestroyed()) return
+  const buttons = hung ? ['Wait', 'Reload Window', 'Close Window'] : ['Reload Window', 'Close Window']
+  const { response } = await dialog.showMessageBox(editor.window, {
+    type: 'warning', buttons, defaultId: hung ? 0 : 0, cancelId: hung ? 0 : 1, noLink: true,
+    message: hung ? 'This window isn’t responding.' : 'This window stopped working.',
+    detail: editor.dirty
+      ? 'Your recent changes are kept and come back when you reload the window or open Auvren again.'
+      : 'Nothing unsaved was lost.',
+  })
+  if (editor.window.isDestroyed()) return
+  const choice = buttons[response]
+  if (choice === 'Wait') { editor.broken = false; return }
+  if (choice === 'Reload Window') {
+    if (hung) editor.window.webContents.forcefullyCrashRenderer()
+    reloadEditor(editor)
+  } else editor.window.destroy()
+}
+
 function createEditor(path?: string, pending?: DocumentContent, recoveryID: string = randomUUID()): Editor {
   const window = new BrowserWindow({
-    width: 1400, height: 900, minWidth: 1000, minHeight: 640, show: false,
+    ...placement(), show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#f5f5f7', // no white flash in dark mode
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.cjs'),
@@ -75,22 +163,44 @@ function createEditor(path?: string, pending?: DocumentContent, recoveryID: stri
   editors.set(id, editor)
   updateTitle(editor)
   window.on('page-title-updated', (event) => event.preventDefault())
-  window.once('ready-to-show', () => window.show())
+  window.once('ready-to-show', () => {
+    if (windowState.maximized && editors.size === 1) window.maximize()
+    window.show()
+  })
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return
+    log.error(`Window page ended: ${details.reason} (exit code ${details.exitCode})`)
+    void rescue(editor, false)
+  })
+  window.on('unresponsive', () => {
+    log.warn('Window stopped responding')
+    if (!editor.broken) void rescue(editor, true)
+  })
+  window.on('responsive', () => { editor.broken = false })
   window.on('close', (event) => {
+    rememberPlacement(window)
     if (!editor.dirty) return
+    // A crashed or frozen page can't save, and Windows shutting down can't wait: keep a copy instead.
+    if (editor.broken || endingSession) return keepForRecovery(editor)
     event.preventDefault()
     // As on the Mac, a project with a file is saved on closing rather than asked about.
     if (autosave && editor.path && !editor.saveFailed) {
-      editor.closeAfterSave = true
-      send(editor, 'save')
+      closeAfterSaving(editor)
     } else void confirmClose(editor)
   })
   // A window closed normally leaves nothing to recover.
   window.on('closed', () => {
     editors.delete(id)
+    clearTimeout(editor.closeTimer)
+    if (editor.keepRecovery) return
     // At once, because the app may be about to quit; and again after any write still under way.
     try { rmSync(join(recoveryFolder(), `${editor.recoveryID}.camplan`), { force: true }) } catch { /* tried again below */ }
     void inTurn(editor, () => forgetRecovery(editor.recoveryID))
+  })
+  // Windows logging off or shutting down: keep unsaved work as recovery copies and let it go.
+  window.on('query-session-end', () => {
+    endingSession = true
+    for (const each of editors.values()) keepForRecovery(each)
   })
   void window.loadURL(devServer ?? 'app://bundle/index.html')
   return editor
@@ -103,10 +213,19 @@ async function confirmClose(editor: Editor): Promise<void> {
     detail: 'Your changes will be lost if you don’t save them.',
   })
   if (response === 1) editor.window.destroy()
-  else if (response === 0) {
-    editor.closeAfterSave = true
-    send(editor, 'save')
-  }
+  else if (response === 0) closeAfterSaving(editor)
+}
+
+/** Asks the window to save, then close. If the save never arrives, closing stops waiting. */
+function closeAfterSaving(editor: Editor): void {
+  editor.closeAfterSave = true
+  clearTimeout(editor.closeTimer)
+  editor.closeTimer = setTimeout(() => {
+    if (!editor.closeAfterSave) return
+    editor.closeAfterSave = false
+    log.warn('Save before closing never arrived')
+  }, 20_000)
+  send(editor, 'save')
 }
 
 function send(editor: Editor | undefined, action: MenuAction): void {
@@ -116,7 +235,7 @@ function send(editor: Editor | undefined, action: MenuAction): void {
 async function openProject(path: string): Promise<void> {
   const full = resolve(path)
   const open = [...editors.values()].find((e) => e.path === full)
-  if (open) return open.window.focus()
+  if (open) return show(open.window)
   let content: DocumentContent
   let stamp: Stamp | undefined
   try {
@@ -139,8 +258,14 @@ async function openProject(path: string): Promise<void> {
     if (blank.ready) blank.window.webContents.send('doc:load', content)
     else blank.pending = content
     updateTitle(blank)
-    blank.window.focus()
+    show(blank.window)
   }
+}
+
+/** Brings a window to the front, restoring it first if it was minimized. */
+function show(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore()
+  window.focus()
 }
 
 async function chooseAndOpen(): Promise<void> {
@@ -191,25 +316,50 @@ const field = (value: unknown, max: number): string => {
   return value
 }
 
+/** A request from the window; a refusal is logged and returned as a rejection, never a crash. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return await listener(event, ...args)
+    } catch (error) {
+      log.warn(`Refused ${channel}`, error)
+      throw error
+    }
+  })
+}
+
+/** A message from the window that needs no answer; a bad one is logged and ignored. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function on(channel: string, listener: (event: IpcMainEvent, ...args: any[]) => void): void {
+  ipcMain.on(channel, (event, ...args) => {
+    try {
+      listener(event, ...args)
+    } catch (error) {
+      log.warn(`Ignored ${channel}`, error)
+    }
+  })
+}
+
 function registerLicenseIPC(): void {
-  ipcMain.handle('license:state', (event) => { senderOf(event); return license.state() })
-  ipcMain.handle('license:signUp', (event, name, email, password) => {
+  handle('license:state', (event) => { senderOf(event); return license.state() })
+  handle('license:signUp', (event, name, email, password) => {
     senderOf(event)
     return licenseCall(() => license.signUp(field(name, 80), field(email, 254), field(password, 200)))
   })
-  ipcMain.handle('license:signIn', (event, email, password) => {
+  handle('license:signIn', (event, email, password) => {
     senderOf(event)
     return licenseCall(() => license.signIn(field(email, 254), field(password, 200)))
   })
-  ipcMain.handle('license:verify', (event, code) => { senderOf(event); return licenseCall(() => license.verify(field(code, 12))) })
-  ipcMain.handle('license:resend', (event) => { senderOf(event); return licenseCall(() => license.resend()) })
-  ipcMain.handle('license:signOut', (event) => { senderOf(event); return licenseCall(() => license.signOut()) })
-  ipcMain.handle('license:trial', (event) => { senderOf(event); return licenseCall(() => license.startTrial()) })
-  ipcMain.handle('license:activate', (event, key) => { senderOf(event); return licenseCall(() => license.activate(field(key, 80))) })
-  ipcMain.handle('license:deactivate', (event) => { senderOf(event); return licenseCall(() => license.deactivate()) })
-  ipcMain.handle('license:editor', (event) => { senderOf(event); return license.editor })
+  handle('license:verify', (event, code) => { senderOf(event); return licenseCall(() => license.verify(field(code, 12))) })
+  handle('license:resend', (event) => { senderOf(event); return licenseCall(() => license.resend()) })
+  handle('license:signOut', (event) => { senderOf(event); return licenseCall(() => license.signOut()) })
+  handle('license:trial', (event) => { senderOf(event); return licenseCall(() => license.startTrial()) })
+  handle('license:activate', (event, key) => { senderOf(event); return licenseCall(() => license.activate(field(key, 80))) })
+  handle('license:deactivate', (event) => { senderOf(event); return licenseCall(() => license.deactivate()) })
+  handle('license:editor', (event) => { senderOf(event); return license.editor })
   // Only these two pages of our own website, in the default browser.
-  ipcMain.on('license:open', (event, page) => {
+  on('license:open', (event, page) => {
     senderOf(event)
     if (page === 'account' || page === 'purchase') void shell.openExternal(`${SERVER}/${page}.html`)
   })
@@ -220,7 +370,7 @@ function registerLicenseIPC(): void {
 
 function registerIPC(): void {
   registerLicenseIPC()
-  ipcMain.handle('doc:initial', (event): DocumentContent | null => {
+  handle('doc:initial', (event): DocumentContent | null => {
     const editor = senderOf(event)
     const content = editor.pending ?? null
     editor.pending = undefined
@@ -228,14 +378,14 @@ function registerIPC(): void {
     return content
   })
 
-  ipcMain.on('doc:dirty', (event, dirty) => {
+  on('doc:dirty', (event, dirty) => {
     const editor = senderOf(event)
     editor.dirty = check.flag(dirty)
     if (!editor.dirty) void inTurn(editor, () => forgetRecovery(editor.recoveryID))
     updateTitle(editor)
   })
 
-  ipcMain.handle('doc:save', async (event, text, saveAs, suggestedName): Promise<SaveResult> => {
+  handle('doc:save', async (event, text, saveAs, suggestedName): Promise<SaveResult> => {
     const editor = senderOf(event)
     const closing = editor.closeAfterSave
     editor.closeAfterSave = false
@@ -243,8 +393,10 @@ function registerIPC(): void {
     try {
       decodeCamPlan(content) // Never write something that couldn't be opened again.
     } catch (error) {
+      log.warn('Save refused: the project didn’t check out', error)
       return { status: 'error', message: `The project couldn’t be saved: ${(error as Error).message}` }
     }
+    editor.lastText = content
     let path = check.flag(saveAs) ? undefined : editor.path
     if (path && await changedOnDisk(path, editor.stamp)) {
       const { response } = await dialog.showMessageBox(editor.window, {
@@ -270,6 +422,7 @@ function registerIPC(): void {
     const target = path
     const result = await inTurn(editor, () => writeFile(target, content, true))
     editor.saveFailed = result.status !== 'saved'
+    if (result.status === 'error') log.warn(`Save failed: ${result.message}`)
     if (result.status === 'saved') {
       editor.path = path
       editor.stamp = await stampOf(path)
@@ -284,14 +437,16 @@ function registerIPC(): void {
     return result
   })
 
-  ipcMain.handle('doc:autosave', async (event, text): Promise<AutosaveResult> => {
+  handle('doc:autosave', async (event, text): Promise<AutosaveResult> => {
     const editor = senderOf(event)
     const content = check.text(text, check.MAX_DOCUMENT_CHARS)
     try {
       decodeCamPlan(content)
     } catch (error) {
+      log.warn('Autosave refused: the project didn’t check out', error)
       return { status: 'error', message: `The project couldn’t be saved: ${(error as Error).message}` }
     }
+    editor.lastText = content
     return inTurn(editor, async () => {
       // Untitled work, or autosave switched off: keep a copy to restore after a crash.
       const recover = () => writeRecovery(recoveryFolder(), editor.recoveryID, content)
@@ -317,13 +472,14 @@ function registerIPC(): void {
         editor.stamp = await stampOf(path)
         await forgetRecovery(editor.recoveryID)
         return { status: 'saved' }
-      } catch {
+      } catch (error) {
+        log.error('Recovery copy not written', error)
         return { status: 'error', message: 'The recovery copy couldn’t be written. Save the project now.' }
       }
     })
   })
 
-  ipcMain.handle('map:search', (event, query) => {
+  handle('map:search', (event, query) => {
     senderOf(event)
     return searchAddress(check.text(query, 200).trim())
   })
@@ -343,11 +499,11 @@ function registerIPC(): void {
     }
   }
 
-  ipcMain.handle('floorplan:pick', (event) =>
+  handle('floorplan:pick', (event) =>
     pickFile(senderOf(event), 'Floor plan (PNG, JPEG, HEIC, PDF)', ['png', 'jpg', 'jpeg', 'heic', 'heif', 'pdf']))
-  ipcMain.handle('portmap:pick', (event) => pickFile(senderOf(event), 'Port map (CSV or PDF)', ['csv', 'pdf', 'txt']))
+  handle('portmap:pick', (event) => pickFile(senderOf(event), 'Port map (CSV or PDF)', ['csv', 'pdf', 'txt']))
 
-  ipcMain.handle('photos:pick', async (event): Promise<PhotoPick> => {
+  handle('photos:pick', async (event): Promise<PhotoPick> => {
     const editor = senderOf(event)
     const result = await dialog.showOpenDialog(editor.window, {
       properties: ['openFile', 'multiSelections'],
@@ -382,7 +538,7 @@ function registerIPC(): void {
     return written
   }
 
-  ipcMain.handle('export:csv', (event, csv, title, schedule) => {
+  handle('export:csv', (event, csv, title, schedule) => {
     const editor = senderOf(event)
     const content = check.text(csv, check.MAX_REPORT_CHARS)
     // Only the two known schedules; anything else is refused rather than used in a file name.
@@ -391,19 +547,19 @@ function registerIPC(): void {
     return exportFile(editor, check.fileName(check.text(title, 10_000), suffix), 'csv', async () => content)
   })
 
-  ipcMain.handle('export:pdf', (event, html, title) => {
+  handle('export:pdf', (event, html, title) => {
     const editor = senderOf(event)
     const content = check.text(html, check.MAX_REPORT_CHARS)
     return exportFile(editor, check.fileName(check.text(title, 10_000), ' Site Report.pdf'), 'pdf', () => renderPDF(content))
   })
 
-  ipcMain.handle('portmap:csv', (event, csv, recorder) => {
+  handle('portmap:csv', (event, csv, recorder) => {
     const editor = senderOf(event)
     const content = check.text(csv, check.MAX_REPORT_CHARS)
     return exportFile(editor, check.fileName(check.text(recorder, 10_000), ' Port Map.csv'), 'csv', async () => content)
   })
 
-  ipcMain.handle('portmap:pdf', (event, html, recorder, data) => {
+  handle('portmap:pdf', (event, html, recorder, data) => {
     const editor = senderOf(event)
     const page = check.text(html, check.MAX_REPORT_CHARS)
     const name = check.text(recorder, 10_000)
@@ -412,24 +568,43 @@ function registerIPC(): void {
       () => renderPDF(page, { creator: 'Auvren', title: `${name} – Network Port Map`, subject }))
   })
 
-  ipcMain.on('clipboard:write', (event, value) => {
+  on('clipboard:write', (event, value) => {
     senderOf(event)
     clipboard.writeText(check.text(value, 10_000))
   })
 
-  ipcMain.handle('map:status', (event) => {
+  handle('map:status', (event) => {
     senderOf(event)
     return imageryStatus()
   })
 
-  ipcMain.handle('map:key', (event, value) => {
+  handle('map:key', (event, value) => {
     senderOf(event)
     const entered = check.text(value, 4000).trim()
     if (!/^[\x21-\x7e]*$/.test(entered)) throw new Error('Invalid request')
     return setImageryKey(entered)
   })
 
-  ipcMain.on('export:show', (event) => {
+  // The window's own errors, for the log. Text only, and short.
+  on('app:error', (event, message) => {
+    senderOf(event)
+    log.error(`Window: ${check.text(message, 4000)}`)
+  })
+
+  // "Reload" after the window hit an error: start its page again with its newest project text.
+  on('app:reload', (event, text) => {
+    const editor = senderOf(event)
+    if (typeof text === 'string' && text.length <= check.MAX_DOCUMENT_CHARS) {
+      try {
+        decodeCamPlan(text)
+        editor.lastText = text
+      } catch { /* keeps the last good copy */ }
+    }
+    keepForRecovery(editor)
+    reloadEditor(editor)
+  })
+
+  on('export:show', (event) => {
     const { lastExport } = senderOf(event)
     if (lastExport) shell.showItemInFolder(lastExport)
   })
@@ -492,11 +667,48 @@ function buildMenu(): void {
         item('Zoom to Fit', 'zoomFit', 'CmdOrCtrl+0'),
         { type: 'separator' },
         item('Toggle Inspector', 'toggleInspector'),
+        {
+          id: 'software3D', label: 'Use Software 3D', type: 'checkbox', checked: software3D,
+          click: (entry) => { void switchSoftware3D(entry.checked) },
+        },
         ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' as const }]),
+      ],
+    },
+    {
+      label: '&Help',
+      submenu: [
+        { label: 'Show Logs', click: () => { const folder = logFolder(); if (folder) void shell.openPath(folder) } },
+        { label: 'Copy Diagnostics', click: () => clipboard.writeText(diagnostics()) },
       ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+/** Facts support needs, with no project content, logins or account details. */
+function diagnostics(): string {
+  const gpu = Object.entries(app.getGPUFeatureStatus()).map(([k, v]) => `${k}=${v}`).join(', ')
+  return [
+    `Auvren ${app.getVersion()}`,
+    `Windows ${release()} ${arch()} · Electron ${process.versions.electron} · Chrome ${process.versions.chrome}`,
+    `Software 3D: ${software3D ? 'on' : 'off'} · Autosave: ${autosave ? 'on' : 'off'} · Windows open: ${editors.size}`,
+    `Graphics: ${gpu}`,
+    `Crash dumps: ${app.getPath('crashDumps')}`,
+    '', 'Recent log:', recentLog(),
+  ].join('\n')
+}
+
+async function switchSoftware3D(on: boolean): Promise<void> {
+  await writeSoftware3D(graphicsFile(), on).catch((error) => log.error('Graphics setting not saved', error))
+  const { response } = await dialog.showMessageBox({
+    type: 'info', buttons: ['Restart Now', 'Later'], defaultId: 0, cancelId: 1, noLink: true,
+    message: on ? 'Auvren will draw 3D in software after it restarts.' : 'Auvren will use the graphics card for 3D after it restarts.',
+    detail: 'Restarting closes every window; projects with a file are saved first.',
+  })
+  if (response === 0) {
+    app.relaunch()
+    app.quit()
+  }
 }
 
 // MARK: - Lifecycle
@@ -570,6 +782,9 @@ else {
 
   void app.whenReady().then(async () => {
     app.setAppUserModelId('com.procamsolutions.siteplanning')
+    startLog(join(app.getPath('userData'), 'logs'))
+    log.info(`Started ${app.getVersion()} (Electron ${process.versions.electron}, software 3D ${software3D ? 'on' : 'off'})`)
+    windowState = readWindowState(windowStateFile())
     serve(join(import.meta.dirname, '../renderer'), devServer ? new URL(devServer).origin : 'app://bundle')
     await loadImageryKey()
     autosave = await readAutosaveSetting(settingsFile())

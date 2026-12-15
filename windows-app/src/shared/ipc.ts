@@ -61,5 +61,9 @@ export interface DesktopAPI {
   /** Used for "Copy Password"; the window itself has no clipboard permission. */
   copyText(text: string): void
   onMenu(listener: (action: MenuAction) => void): () => void
+  /** Sends a window error to the log file (text only). */
+  reportError(message: string): void
+  /** Starts the page again, keeping the given project text (or the newest one saved). */
+  reloadWindow(projectText?: string): void
   onLoad(listener: (document: DocumentContent) => void): () => void
 }

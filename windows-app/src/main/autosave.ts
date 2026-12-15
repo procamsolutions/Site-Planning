@@ -1,5 +1,6 @@
 // Autosave support: the on/off setting, noticing that a file changed underneath us, and the
 // recovery copies kept for work that has nowhere else to go yet. Free of Electron, so tested.
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { safeWrite } from './safeWrite'
@@ -39,6 +40,18 @@ const recoveryFile = (folder: string, id: string) => join(folder, `${id}.camplan
 export async function writeRecovery(folder: string, id: string, text: string): Promise<void> {
   await mkdir(folder, { recursive: true })
   await safeWrite(recoveryFile(folder, id), text)
+}
+
+/**
+ * The same, at once: for moments that can't wait for a write (a window being closed after its
+ * page crashed, or Windows shutting down). Written beside the target, then renamed into place.
+ */
+export function writeRecoverySync(folder: string, id: string, text: string): void {
+  if (!ID.test(id)) return
+  mkdirSync(folder, { recursive: true })
+  const target = recoveryFile(folder, id)
+  writeFileSync(`${target}.tmp`, text)
+  renameSync(`${target}.tmp`, target)
 }
 
 export const removeRecovery = (folder: string, id: string): Promise<void> => rm(recoveryFile(folder, id), { force: true })
