@@ -13,7 +13,7 @@ export const IMPORT_ERRORS = {
   unreadable: 'The file couldn’t be read.',
   missingColumns: 'The CSV needs at least Device Type, Device Name and Port columns.',
   noDevices: 'No switches or patch panels were found in the file.',
-  foreignPDF: 'This PDF wasn’t exported by Site Planning, so its port map can’t be read. Import the CSV instead.',
+  foreignPDF: 'This PDF wasn’t exported by Auvren, so its port map can’t be read. Import the CSV instead.',
 }
 
 /** `forSpreadsheet` guards typed text against being run as a formula; the copy embedded in

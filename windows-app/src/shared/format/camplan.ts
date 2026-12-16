@@ -401,9 +401,9 @@ export function decodeCamPlan(text: string): CamPlanDocument {
   try {
     json = parseKeepingBigIntegers(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
   } catch {
-    throw new CamPlanError('This file isn’t a Site Planning project, or it’s damaged.')
+    throw new CamPlanError('This file isn’t an Auvren project, or it’s damaged.')
   }
-  if (!isObject(json)) throw new CamPlanError('This file isn’t a Site Planning project.')
+  if (!isObject(json)) throw new CamPlanError('This file isn’t an Auvren project.')
   const r = object(json, '')
   r.required('formatVersion', integer)
   if ((r.o.formatVersion as number) > CURRENT_FORMAT_VERSION) {

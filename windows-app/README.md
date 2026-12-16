@@ -1,6 +1,6 @@
-# Site Planning for Windows
+# Auvren for Windows
 
-A Windows version of the Site Planning Mac/iPad app, with the same layout, tools and `.camplan`
+A Windows version of the Auvren Mac/iPad app, with the same layout, tools and `.camplan`
 project files. The Apple app in `../Site Planning` is not modified by anything here.
 
 **Status: preview, not ready for customers.** Automated checks pass on macOS and on GitHub's Windows
@@ -25,7 +25,7 @@ On a Windows 10/11 PC (x64):
 
 ```sh
 npm ci
-npm run dist:win     # writes release/SitePlanning-Setup-0.1.0.exe
+npm run dist:win     # writes release/Auvren-Setup-0.1.0.exe
 ```
 
 Without a Windows PC, `.github/workflows/windows-app.yml` builds and tests on GitHub's Windows

@@ -1,9 +1,9 @@
 {
   "name": "site-planning-windows",
-  "productName": "Site Planning",
+  "productName": "Auvren",
   "version": "0.1.0",
   "private": true,
-  "description": "Windows version of Site Planning (CCTV layout planner), compatible with the Apple app's .camplan files.",
+  "description": "Windows version of Auvren (CCTV layout planner), compatible with the Apple app's .camplan files.",
   "author": "Pro Cam Solutions",
   "type": "module",
   "main": "out/main/index.js",
