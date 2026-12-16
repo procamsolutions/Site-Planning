@@ -1,5 +1,5 @@
 // Port of the geometry in Models/Door.swift.
-import type { Door, DoorKind, Point, Project, WallSegment } from '../model/types'
+import type { Door, DoorKind, Point, Project, WallSegment, WallWindow } from '../model/types'
 import { doorKindHeight } from '../model/defaults'
 
 export const doorSwings = (kind: DoorKind): boolean => kind === 'Door' || kind === 'Double Door'
@@ -67,11 +67,20 @@ export function swingArc({ hinge, tip, closedTip }: DoorLeaf, steps = 16): Point
   })
 }
 
-/** The parts of a wall left standing around the doors' openings, start → end. */
-export function wallPieces(wall: WallSegment, doors: Door[]): WallSegment[] {
+/** Plan geometry of a window on its wall (Models/WallWindow.swift `WindowGeometry`). */
+export interface WindowGeometry { jambStart: Point; jambEnd: Point; along: Point; range: [number, number]; width: number }
+
+export function windowGeometry(window: Pick<WallWindow, 'widthMeters' | 'centerOffsetMeters'>, wall: WallSegment): WindowGeometry | null {
+  const g = doorGeometry({ widthMeters: window.widthMeters, centerOffsetMeters: window.centerOffsetMeters } as Door, wall)
+  return g && { jambStart: g.jambStart, jambEnd: g.jambEnd, along: g.along, range: g.range, width: g.width }
+}
+
+export const windowHead = (w: WallWindow): number => w.sillHeightMeters + w.heightMeters
+
+/** The parts of a wall left standing around the doors' and windows' openings, start → end. */
+export function wallPieces(wall: WallSegment, doors: Door[], windows: WallWindow[] = []): WallSegment[] {
   const length = wallLength(wall)
-  const openings = doors
-    .map((d) => doorGeometry(d, wall)?.range)
+  const openings = [...doors.map((d) => doorGeometry(d, wall)?.range), ...windows.map((w) => windowGeometry(w, wall)?.range)]
     .filter((r): r is [number, number] => !!r)
     .sort((a, b) => a[0] - b[0])
   if (!openings.length || !(length > 0)) return [wall]

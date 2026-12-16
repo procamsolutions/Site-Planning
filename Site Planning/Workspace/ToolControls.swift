@@ -77,10 +77,22 @@ struct ToolOptions: View {
                 .fixedSize()
                 .help("Kind of office device to place")
         case .door:
-            Picker("Door Type", selection: $store.newDoorKind) {
-                ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            // Door kinds, then Window (`nil` stands for the window).
+            Picker("Door Type", selection: Binding<DoorKind?>(
+                get: { store.placesWindow ? nil : store.newDoorKind },
+                set: { kind in
+                    if let kind {
+                        store.newDoorKind = kind
+                        store.placesWindow = false
+                    } else {
+                        store.placesWindow = true
+                    }
+                }
+            )) {
+                ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag(DoorKind?.some($0)) }
+                Text("Window").tag(DoorKind?.none)
             }
-            .help("Kind of door to put on a wall")
+            .help("Kind of door, or a window, to put on a wall")
         case .cable:
             HStack(spacing: 8) {
                 Picker("Cable Type", selection: $store.newCableType) {

@@ -34,6 +34,7 @@ enum BlueprintPalette {
     static let selection = PlatformColor(hex: 0xFFC94A)
     static let doorLeaf = PlatformColor(hex: 0x9CB9DA)
     static let garageDoor = PlatformColor(hex: 0x7F95B0)
+    static let glass = PlatformColor(hex: 0x8FD3FF)
 }
 
 /// Render categories. The camera-feed preview only renders `world`, so labels, rings and
@@ -228,7 +229,9 @@ final class BlueprintSceneController {
     }
 
     private func buildFloor(_ floor: ProjectModel, in project: ProjectModel, into parent: SCNNode, isCurrent: Bool, options: BlueprintOptions, selection: CanvasSelection?) {
-        for wall in floor.walls { parent.addChildNode(wallNode(wall, doors: floor.doors(onWall: wall.id))) }
+        for wall in floor.walls {
+            parent.addChildNode(wallNode(wall, doors: floor.doors(onWall: wall.id), windows: floor.windows(onWall: wall.id)))
+        }
         if isCurrent {
             // Cameras see through doorways and openings.
             let coverageWalls = floor.wallsForCoverage
@@ -273,6 +276,7 @@ final class BlueprintSceneController {
                 case "wall": return .wall(id)
                 case "cable": return .cable(id)
                 case "door": return .door(id)
+                case "window": return .window(id)
                 default: break
                 }
             }
@@ -394,7 +398,7 @@ final class BlueprintSceneController {
 
     // MARK: Walls
 
-    private func wallNode(_ wall: WallSegment, doors: [Door] = []) -> SCNNode {
+    private func wallNode(_ wall: WallSegment, doors: [Door] = [], windows: [WallWindow] = []) -> SCNNode {
         let node = SCNNode()
         node.name = "wall:\(wall.id.uuidString)"
         let length = wall.lengthMeters
@@ -422,8 +426,17 @@ final class BlueprintSceneController {
                 }
             }
 
-            // Wall left standing around the doors, plus a header over each opening.
-            for piece in wall.pieces(cutBy: doors) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
+            // Wall left standing around the doors and windows, plus a header over each opening.
+            for piece in wall.pieces(cutBy: doors, windows: windows) { addBlock(piece.start, piece.end, bottom: 0, top: height) }
+            for window in windows {
+                guard let geometry = WindowGeometry(window: window, wall: wall) else { continue }
+                // Wall under the sill and over the head, with the glass between.
+                let sill = min(max(window.sillHeightMeters, 0), height)
+                let head = min(max(window.headHeightMeters, sill), height)
+                if sill > 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: 0, top: sill) }
+                if height > head + 0.02 { addBlock(geometry.jambStart, geometry.jambEnd, bottom: head, top: height) }
+                if head > sill + 0.02 { node.addChildNode(windowNode(window, geometry: geometry, sill: sill, head: head)) }
+            }
             for door in doors {
                 guard let geometry = DoorGeometry(door: door, wall: wall) else { continue }
                 // The door's own height (its inspector slider), up to the wall's set height. A low
@@ -488,6 +501,26 @@ final class BlueprintSceneController {
             }
         case .opening:
             break
+        }
+        return node
+    }
+
+    /// A window's glass pane, between its sill and head.
+    private func windowNode(_ window: WallWindow, geometry: WindowGeometry, sill: Double, head: Double) -> SCNNode {
+        let node = SCNNode()
+        node.name = "window:\(window.id.uuidString)"
+        let glass = litMaterial(BlueprintPalette.glass)
+        glass.transparency = 0.35
+        glass.isDoubleSided = true
+        if let pane = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: sill, top: head, thickness: 0.02, materials: [glass]) {
+            pane.renderingOrder = 10  // After the opaque walls, so the walls show through it.
+            node.addChildNode(pane)
+        }
+        let frame = constantMaterial(BlueprintPalette.cyanTrim.withAlphaComponent(0.9))
+        for height in [sill, head] {
+            if let bar = box(from: geometry.jambStart, to: geometry.jambEnd, bottom: height - 0.0125, top: height + 0.0125, thickness: 0.05, materials: [frame]) {
+                node.addChildNode(bar)
+            }
         }
         return node
     }

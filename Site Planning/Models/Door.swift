@@ -75,15 +75,15 @@ nonisolated struct DoorGeometry {
 
     init?(door: Door, wall: WallSegment) {
         let length = wall.lengthMeters
-        guard length > 0.05 else { return nil }
-        let width = min(max(door.widthMeters, 0.1), length)
-        let center = min(max(door.centerOffsetMeters, width / 2), length - width / 2)
+        guard let range = openingRange(width: door.widthMeters, centerOffset: door.centerOffsetMeters, wallLength: length) else {
+            return nil
+        }
         let ux = (wall.end.x - wall.start.x) / CGFloat(length), uy = (wall.end.y - wall.start.y) / CGFloat(length)
         along = CGPoint(x: ux, y: uy)
         // Left of start → end in plan coordinates (+y is south, so this is the screen-left side too).
         let left = CGPoint(x: uy, y: -ux)
         swingNormal = door.opensLeft ? left : CGPoint(x: -left.x, y: -left.y)
-        range = (center - width / 2)...(center + width / 2)
+        self.range = range
         func point(at distance: Double) -> CGPoint {
             CGPoint(x: wall.start.x + ux * CGFloat(distance), y: wall.start.y + uy * CGFloat(distance))
         }
@@ -133,8 +133,19 @@ nonisolated struct DoorGeometry {
 extension WallSegment {
     /// The parts of this wall left standing around `doors`' openings (in start → end order).
     func pieces(cutBy doors: [Door]) -> [WallSegment] {
+        pieces(cutBy: doors.compactMap { DoorGeometry(door: $0, wall: self)?.range })
+    }
+
+    /// The parts of this wall left standing around its doors' and windows' openings.
+    func pieces(cutBy doors: [Door], windows: [WallWindow]) -> [WallSegment] {
+        pieces(cutBy: doors.compactMap { DoorGeometry(door: $0, wall: self)?.range }
+            + windows.compactMap { WindowGeometry(window: $0, wall: self)?.range })
+    }
+
+    /// The parts of this wall left standing outside `ranges` (distances along it from the start).
+    func pieces(cutBy ranges: [ClosedRange<Double>]) -> [WallSegment] {
         let length = lengthMeters
-        let openings = doors.compactMap { DoorGeometry(door: $0, wall: self)?.range }.sorted { $0.lowerBound < $1.lowerBound }
+        let openings = ranges.sorted { $0.lowerBound < $1.lowerBound }
         guard !openings.isEmpty, length > 0 else { return [self] }
         var pieces: [WallSegment] = []
         var cursor = 0.0

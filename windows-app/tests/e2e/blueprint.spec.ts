@@ -81,10 +81,13 @@ test('3D and split views show the plan, orbit, select, and edit wall thickness',
 
   // Wall thickness from the 3D toolbar reaches every wall on the floor and is saved.
   const thickness = view.getByRole('textbox', { name: 'Wall Thickness' })
-  await thickness.fill('0.25')
+  // Typed in inches (the default units are feet): 10 in is 0.254 m.
+  await expect(view.getByText('in', { exact: true })).toBeVisible()
+  await thickness.fill('10')
   await thickness.press('Enter')
   await menu(app, 'save')
-  await expect.poll(() => decodeCamPlan(readFileSync(file, 'utf8')).project.walls.map((w) => w.thicknessMeters)).toEqual([0.25, 0.25])
+  await expect.poll(() => decodeCamPlan(readFileSync(file, 'utf8')).project.walls.map((w) => Math.round(w.thicknessMeters * 1e6) / 1e6))
+    .toEqual([0.254, 0.254])
 
   // Back and forth many times: 3D contexts are released, so none are lost.
   for (let i = 0; i < 20; i++) {

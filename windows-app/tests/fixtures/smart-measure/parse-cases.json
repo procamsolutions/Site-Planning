@@ -1,0 +1,151 @@
+{
+  "cases": [
+    {
+      "input": "12' 4 1/2\"",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12'-4½\"",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12 ft 4.5 in",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "148.5\"",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "148 1/2 in",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12.375'",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12.375 ft",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "3.7719 m",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "377.19 cm",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "3771.9 mm",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12ft 4.5in",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "12′ 4½″",
+      "unit": "feet",
+      "micrometers": 3771900
+    },
+    {
+      "input": "14",
+      "unit": "feet",
+      "micrometers": 4267200
+    },
+    {
+      "input": "4",
+      "unit": "meters",
+      "micrometers": 4000000
+    },
+    {
+      "input": "3,77 m",
+      "unit": "feet",
+      "micrometers": 3770000
+    },
+    {
+      "input": "12'",
+      "unit": "feet",
+      "micrometers": 3657600
+    },
+    {
+      "input": "1/2\"",
+      "unit": "feet",
+      "micrometers": 12700
+    },
+    {
+      "input": "12ft",
+      "unit": "feet",
+      "micrometers": 3657600
+    },
+    {
+      "input": "",
+      "unit": "feet",
+      "failure": "empty"
+    },
+    {
+      "input": "0",
+      "unit": "feet",
+      "failure": "notPositive"
+    },
+    {
+      "input": "-3",
+      "unit": "feet",
+      "failure": "unreadable"
+    },
+    {
+      "input": "abc",
+      "unit": "feet",
+      "failure": "unreadable"
+    },
+    {
+      "input": "1e3",
+      "unit": "feet",
+      "failure": "unreadable"
+    },
+    {
+      "input": "nan",
+      "unit": "feet",
+      "failure": "unreadable"
+    },
+    {
+      "input": "999 m",
+      "unit": "feet",
+      "failure": "tooLarge"
+    },
+    {
+      "input": "1.2.3",
+      "unit": "feet",
+      "failure": "unreadable"
+    }
+  ],
+  "formats": [
+    {
+      "micrometers": 3771900,
+      "unit": "feet",
+      "text": "12' 4 1/2\""
+    },
+    {
+      "micrometers": 3048000,
+      "unit": "feet",
+      "text": "10' 0\""
+    },
+    {
+      "micrometers": 3771900,
+      "unit": "meters",
+      "text": "3.772 m"
+    }
+  ]
+}

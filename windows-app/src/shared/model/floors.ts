@@ -10,7 +10,7 @@ export const floorsTopDown = (p: Project): Floor[] => [...p.floors].sort((a, b) 
 export function assignMissingFloors(p: Project): void {
   if (!p.floors.length) p.floors = [newFloor(0)]
   const fallback = defaultFloorID(p)!
-  for (const item of [...p.walls, ...p.cameras, ...p.recorders, ...p.cableRuns]) item.floorID ??= fallback
+  for (const item of [...p.walls, ...p.cameras, ...p.recorders, ...p.devices, ...p.cableRuns]) item.floorID ??= fallback
   for (const photo of p.photos) if (photo.position && !photo.floorID) photo.floorID = fallback
 }
 
@@ -25,9 +25,11 @@ export function scopedToFloor(p: Project, floorID: UUID | undefined): Project {
     walls,
     cameras: p.cameras.filter(on),
     recorders: p.recorders.filter(on),
+    devices: p.devices.filter(on),
     cableRuns: p.cableRuns.filter(on),
     photos: p.photos.filter((ph) => ph.position && on(ph)),
     doors: p.doors.filter((d) => wallIDs.has(d.wallID)),
+    ...(p.windows ? { windows: p.windows.filter((w) => wallIDs.has(w.wallID)) } : {}),
   }
 }
 

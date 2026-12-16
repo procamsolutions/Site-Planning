@@ -91,6 +91,7 @@ private struct ProjectSetupControls: View {
                 Button("Import Floor Plan…", systemImage: "square.and.arrow.down") {
                     store.isImporterPresented = true
                 }
+                BuildFromPlanButton(store: store)
             case .map:
                 Toggle("Lock Map & Calibrate", isOn: Binding(
                     get: { store.isMapLocked },
@@ -253,9 +254,19 @@ private struct CalibrationControls: View {
                 }
                 HStack {
                     Button("Apply Scale", systemImage: "checkmark.circle") {
-                        store.applyCalibration()
+                        store.requestCalibration()
                     }
                     .disabled(!store.canApplyCalibration)
+                    .confirmationDialog(
+                        "Calibration rescales \(store.calibrationWarningCount ?? 0) verified \((store.calibrationWarningCount ?? 0) == 1 ? "dimension" : "dimensions")",
+                        isPresented: Binding(get: { store.calibrationWarningCount != nil }, set: { if !$0 { store.calibrationWarningCount = nil } }),
+                        titleVisibility: .visible
+                    ) {
+                        Button("Rescale and Continue", role: .destructive) { store.applyCalibration() }
+                        Button("Cancel", role: .cancel) { store.calibrationWarningCount = nil }
+                    } message: {
+                        Text("Locked lengths are rescaled with the plan, and verified readings become ordinary measurements. You can undo this.")
+                    }
                     Spacer()
                     Text(LengthFormatting.system == .feet
                          ? "\((store.project.pixelsPerMeter / LengthFormatting.feetPerMeter).formatted(.number.precision(.fractionLength(1)))) px/ft"

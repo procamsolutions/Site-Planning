@@ -76,6 +76,13 @@ struct ExportPackageSheet: View {
                     Button("Camera Schedule…") { exportCSV(schedule) }
                     Button("Office Device Schedule…") { exportDeviceCSV(schedule) }
                         .disabled(schedule.devices.isEmpty)
+                    Divider()
+                    Button("Room Schedule…") { exportArchitecture("Room Schedule", ArchitectureExports.roomScheduleCSV(store.project, unit: displayUnit)) }
+                        .disabled(store.project.walls.isEmpty)
+                    Button("Door and Window Schedule…") { exportArchitecture("Door and Window Schedule", ArchitectureExports.openingScheduleCSV(store.project, unit: displayUnit)) }
+                        .disabled(store.project.doors.isEmpty && store.project.windows.isEmpty)
+                    Button("Measurement Report…") { exportArchitecture("Measurement Report", ArchitectureExports.measurementReportCSV(store.project, unit: displayUnit)) }
+                        .disabled(store.project.measurements.isEmpty)
                 }
                 .fixedSize()
                 .help("Camera or office device IP / serial schedule for Numbers or Excel")
@@ -103,6 +110,12 @@ struct ExportPackageSheet: View {
     private func exportCSV(_ schedule: InstallationSchedule) {
         pendingFile = ExportedFile(data: Data(schedule.cameraCSV().utf8), contentType: .commaSeparatedText,
                                    filename: "\(options.title) Camera Schedule.csv")
+    }
+
+    private var displayUnit: MeasurementParser.Unit { LengthFormatting.system == .feet ? .feet : .meters }
+
+    private func exportArchitecture(_ name: String, _ csv: String) {
+        pendingFile = ExportedFile(data: Data(csv.utf8), contentType: .commaSeparatedText, filename: "\(options.title) \(name).csv")
     }
 
     private func exportDeviceCSV(_ schedule: InstallationSchedule) {

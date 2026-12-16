@@ -29,6 +29,7 @@ import AppKit
         #endif
         .commands {
             ExportCommands()
+            BuildFromPlanCommands()
             #if os(macOS)
             // File › Import from iPhone or iPad: take a photo or scan with Continuity Camera.
             ImportFromDevicesCommands()

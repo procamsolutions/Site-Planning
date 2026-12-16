@@ -51,7 +51,7 @@ struct PlanOverlayView: View {
                 .allowsHitTesting(false)
 
             ForEach(plan.walls) { wall in
-                WallView(store: store, wall: wall, doors: plan.doors(onWall: wall.id), projection: projection)
+                WallView(store: store, wall: wall, doors: plan.doors(onWall: wall.id), windows: plan.windows(onWall: wall.id), projection: projection)
                     // While drawing walls or placing doors, clicks on a wall must reach the canvas
                     // (to join it, or to put a door on it) instead of selecting the wall.
                     .allowsHitTesting(store.tool != .wall && store.tool != .door)
@@ -60,6 +60,12 @@ struct PlanOverlayView: View {
             ForEach(plan.doors) { door in
                 if let wall = plan.walls.first(where: { $0.id == door.wallID }) {
                     DoorView(store: store, door: door, wall: wall, projection: projection)
+                }
+            }
+
+            ForEach(plan.windows) { window in
+                if let wall = plan.walls.first(where: { $0.id == window.wallID }) {
+                    WindowView(store: store, window: window, wall: wall, projection: projection)
                 }
             }
 
@@ -72,6 +78,8 @@ struct PlanOverlayView: View {
 
             DraftLayer(store: store, projection: projection)
                 .allowsHitTesting(false)
+
+            SmartMeasureLayer(store: store, projection: projection)
 
             ForEach(plan.recorders) { recorder in
                 if let point = projection.toView(recorder.position) {
@@ -348,12 +356,14 @@ private struct WallView: View {
     let wall: WallSegment
     /// Doors on this wall; the wall is drawn with gaps where they are.
     var doors: [Door] = []
+    /// Windows on this wall; drawn in the gaps by `WindowView`.
+    var windows: [WallWindow] = []
     let projection: CanvasProjection
 
-    /// The wall's line, with gaps at its doors.
+    /// The wall's line, with gaps at its doors and windows.
     private var path: Path {
         var path = Path()
-        for piece in wall.pieces(cutBy: doors) {
+        for piece in wall.pieces(cutBy: doors, windows: windows) {
             if let segment = polyline([piece.start, piece.end], projection) { path.addPath(segment) }
         }
         return path
@@ -387,6 +397,56 @@ extension WallKind {
         case .doorway: return StrokeStyle(lineWidth: width - 1, lineCap: .butt, dash: [10, 6])
         case .lowFence: return StrokeStyle(lineWidth: width - 1, lineCap: .round, dash: [0.5, 7])
         }
+    }
+}
+
+// MARK: - Windows
+
+/// Plan symbol for a window: jamb ticks across the wall and two thin glass lines along it.
+private struct WindowView: View {
+    var store: ProjectStore
+    let window: WallWindow
+    let wall: WallSegment
+    let projection: CanvasProjection
+
+    var body: some View {
+        if let geometry = WindowGeometry(window: window, wall: wall) {
+            let isSelected = store.selection == .window(window.id)
+            let color = isSelected ? Color.accentColor : wall.displayPlanColor(in: store.project.canvasMode).color
+            let symbol = symbolPath(geometry)
+            symbol.lines.stroke(color, style: StrokeStyle(lineWidth: isSelected ? 2.5 : 1.5, lineCap: .butt))
+                .contentShape(symbol.hitArea)
+                .onTapGesture { store.handleItemClick(.window(window.id)) }
+                .gesture(
+                    DragGesture(minimumDistance: 3, coordinateSpace: CanvasProjection.coordinateSpace).onChanged { value in
+                        store.selection = .window(window.id)
+                        if let meters = projection.toMeters(value.location) { store.move(.window(window.id), to: meters) }
+                    },
+                    isEnabled: store.tool == .select
+                )
+                .help("Window")
+                .accessibilityLabel("Window")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+    }
+
+    private func symbolPath(_ geometry: WindowGeometry) -> (lines: Path, hitArea: Path) {
+        var lines = Path()
+        func line(_ a: CGPoint, _ b: CGPoint) {
+            if let p = projection.toView([a, b]) { lines.move(to: p[0]); lines.addLine(to: p[1]) }
+        }
+        let length = max(wall.lengthMeters, 0.001)
+        let along = CGPoint(x: (wall.end.x - wall.start.x) / length, y: (wall.end.y - wall.start.y) / length)
+        let normal = CGPoint(x: along.y, y: -along.x)
+        let half = max(wall.thicknessMeters, 0.08) / 2
+        func offset(_ p: CGPoint, _ d: Double) -> CGPoint { CGPoint(x: p.x + normal.x * d, y: p.y + normal.y * d) }
+        for jamb in [geometry.jambStart, geometry.jambEnd] { line(offset(jamb, -half), offset(jamb, half)) }
+        for side in [-half / 2, half / 2] { line(offset(geometry.jambStart, side), offset(geometry.jambEnd, side)) }
+        var hitArea = lines.strokedPath(StrokeStyle(lineWidth: 10))
+        if let opening = projection.toView([geometry.jambStart, geometry.jambEnd]) {
+            hitArea.addPath(Path { $0.addLines(opening) }.strokedPath(StrokeStyle(lineWidth: 14)))
+        }
+        return (lines, hitArea)
     }
 }
 

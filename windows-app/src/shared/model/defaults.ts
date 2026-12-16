@@ -50,6 +50,8 @@ export function defaultFloorName(level: number): string {
 export const newFloor = (level: number): Floor =>
   ({ id: newID(), name: defaultFloorName(level), level, heightMeters: DEFAULT_FLOOR_HEIGHT })
 
+/** What the Add Door tool's Window choice starts a window with (WallWindow.default* on the Mac). */
+export const DEFAULT_WINDOW = { widthMeters: 1.2, sillHeightMeters: 0.9, heightMeters: 1.2 } as const
 export const DOOR_WIDTHS: Record<DoorKind, number> = { Door: 0.9, 'Double Door': 1.8, 'Garage Door': 2.7, Opening: 1.0 }
 export const doorKindHeight = (kind: DoorKind): number => (kind === 'Garage Door' ? 2.4 : 2.1)
 
@@ -105,7 +107,7 @@ export function setLoginCount(logins: DeviceLogin[], value: number, firstRole = 
 export function emptyProject(): Project {
   return {
     name: 'Untitled Layout', canvasMode: 'floorPlan', pixelsPerMeter: 50, floorPlanRotationDegrees: 0,
-    cameras: [], recorders: [], cableRuns: [], walls: [], floors: [newFloor(0)], photos: [], doors: [],
+    cameras: [], recorders: [], devices: [], cableRuns: [], walls: [], floors: [newFloor(0)], photos: [], doors: [],
   }
 }
 

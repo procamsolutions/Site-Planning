@@ -23,8 +23,10 @@ nonisolated struct GeoCoordinate: Codable, Hashable, Sendable {
 nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var name: String = "Untitled Layout"
     var canvasMode: CanvasMode = .floorPlan
+    /// The scale a plan has until someone calibrates it.
+    static let defaultPixelsPerMeter: Double = 50
     /// Real-world scale: how many canvas/image pixels correspond to one meter.
-    var pixelsPerMeter: Double = 50
+    var pixelsPerMeter: Double = ProjectModel.defaultPixelsPerMeter
     var mapRegion: MapRegion?
     /// Geographic anchor for the meter grid in map mode: (0, 0) m sits here, +x east, +y south.
     var mapOrigin: GeoCoordinate?
@@ -44,6 +46,18 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
     var photos: [SitePhoto] = []
     /// Doors and openings, each on a wall.
     var doors: [Door] = []
+    /// Windows, each on a wall. Saved only when there are some, so files without windows are
+    /// unchanged (older apps ignore the key).
+    var windows: [WallWindow] = []
+    /// Smart Measure readings. Saved only when there are some (and then as format version 2).
+    var measurements: [Reading] = []
+    /// Smart Measure geometry constraints. Saved only when there are some.
+    var constraints: [GeometryConstraint] = []
+    /// Guided room surveys in progress. Saved only when there are some.
+    var surveys: [Survey] = []
+
+    /// True when the file carries data that a version-1 reader would silently lose.
+    var hasMeasurementData: Bool { !measurements.isEmpty || !constraints.isEmpty || !surveys.isEmpty }
 
     // MARK: Scale calibration
 
@@ -71,6 +85,16 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         }
         for index in cableRuns.indices { cableRuns[index].waypoints = cableRuns[index].waypoints.map(scaled) }
         for index in photos.indices { photos[index].position = photos[index].position.map(scaled) }
+        // Doors and windows are measured along their walls, so they shrink or grow with them.
+        for index in doors.indices {
+            doors[index].centerOffsetMeters *= factor
+            doors[index].widthMeters *= factor
+        }
+        for index in windows.indices {
+            windows[index].centerOffsetMeters *= factor
+            windows[index].widthMeters *= factor
+        }
+        rescaleMeasuredDimensions(by: factor)
     }
 
     func pixelsToMeters(_ point: CGPoint) -> CGPoint {
@@ -140,6 +164,7 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
         copy.photos = photos.filter { $0.position != nil && isOnFloor($0.floorID) }
         let wallIDs = Set(copy.walls.map(\.id))
         copy.doors = doors.filter { wallIDs.contains($0.wallID) }
+        copy.windows = windows.filter { wallIDs.contains($0.wallID) }
         return copy
     }
 
@@ -218,13 +243,21 @@ nonisolated struct ProjectModel: Codable, Hashable, Sendable {
 }
 
 extension ProjectModel {
+    /// Written out because both coding directions are custom (Swift only synthesizes the keys
+    /// when one of them is).
+    enum CodingKeys: String, CodingKey {
+        case name, canvasMode, pixelsPerMeter, mapRegion, mapOrigin, floorPlanImageData
+        case floorPlanRotationDegrees, cameras, recorders, devices, cableRuns, walls, floors, photos, doors, windows
+        case measurements, constraints, surveys
+    }
+
     /// Tolerant decoding: keys added in later versions fall back to their defaults.
     nonisolated init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             name: try c.decode(.name, default: "Untitled Layout"),
             canvasMode: try c.decode(.canvasMode, default: .floorPlan),
-            pixelsPerMeter: try c.decode(.pixelsPerMeter, default: 50),
+            pixelsPerMeter: try c.decode(.pixelsPerMeter, default: ProjectModel.defaultPixelsPerMeter),
             mapRegion: try c.decodeIfPresent(MapRegion.self, forKey: .mapRegion),
             mapOrigin: try c.decodeIfPresent(GeoCoordinate.self, forKey: .mapOrigin),
             floorPlanImageData: try c.decodeIfPresent(Data.self, forKey: .floorPlanImageData),
@@ -236,15 +269,48 @@ extension ProjectModel {
             walls: try c.decode(.walls, default: []),
             floors: try c.decode(.floors, default: [.ground()]),
             photos: try c.decode(.photos, default: []),
-            doors: try c.decode(.doors, default: [])
+            doors: try c.decode(.doors, default: []),
+            windows: try c.decode(.windows, default: []),
+            measurements: try c.decode(.measurements, default: []),
+            constraints: try c.decode(.constraints, default: []),
+            surveys: try c.decode(.surveys, default: [])
         )
+    }
+
+    /// Same keys as the synthesized encoding, except `windows` is left out when empty so files
+    /// without windows stay exactly as before.
+    nonisolated func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(canvasMode, forKey: .canvasMode)
+        try c.encode(pixelsPerMeter, forKey: .pixelsPerMeter)
+        try c.encodeIfPresent(mapRegion, forKey: .mapRegion)
+        try c.encodeIfPresent(mapOrigin, forKey: .mapOrigin)
+        try c.encodeIfPresent(floorPlanImageData, forKey: .floorPlanImageData)
+        try c.encode(floorPlanRotationDegrees, forKey: .floorPlanRotationDegrees)
+        try c.encode(cameras, forKey: .cameras)
+        try c.encode(recorders, forKey: .recorders)
+        try c.encode(devices, forKey: .devices)
+        try c.encode(cableRuns, forKey: .cableRuns)
+        try c.encode(walls, forKey: .walls)
+        try c.encode(floors, forKey: .floors)
+        try c.encode(photos, forKey: .photos)
+        try c.encode(doors, forKey: .doors)
+        if !windows.isEmpty { try c.encode(windows, forKey: .windows) }
+        if !measurements.isEmpty { try c.encode(measurements, forKey: .measurements) }
+        if !constraints.isEmpty { try c.encode(constraints, forKey: .constraints) }
+        if !surveys.isEmpty { try c.encode(surveys, forKey: .surveys) }
     }
 }
 
 /// On-disk `.camplan` format: a versioned JSON envelope around `ProjectModel`.
 /// The floor-plan image is embedded (base64), so a single file is fully portable.
 nonisolated enum CamPlanFile {
-    static let currentFormatVersion = 1
+    /// Highest version this build reads. Version 2 adds `measurements` / `constraints`.
+    static let currentFormatVersion = 2
+    /// Files without Smart Measure data are still written as version 1, byte-for-byte as before,
+    /// and a version-1 app refuses a version-2 file rather than dropping its measurements.
+    static func formatVersion(for project: ProjectModel) -> Int { project.hasMeasurementData ? 2 : 1 }
 
     private struct Envelope: Codable {
         var formatVersion: Int
@@ -256,7 +322,7 @@ nonisolated enum CamPlanFile {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(Envelope(formatVersion: currentFormatVersion, savedAt: .now, project: project))
+        return try encoder.encode(Envelope(formatVersion: formatVersion(for: project), savedAt: .now, project: project))
     }
 
     static func decode(_ data: Data) throws -> ProjectModel {

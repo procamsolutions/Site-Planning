@@ -55,7 +55,7 @@ test('with autosave off, closing with unsaved changes asks first', async () => {
 test('a damaged or newer file is refused and left alone', async () => {
   const out = temporary()
   const damaged = join(out, 'damaged.camplan')
-  writeFileSync(damaged, '{"formatVersion":2,"savedAt":"2026-01-01T00:00:00Z","project":{}}')
+  writeFileSync(damaged, '{"formatVersion":3,"savedAt":"2026-01-01T00:00:00Z","project":{}}')
   const { app, page } = await launch()
   await app.evaluate(({ dialog }) => {
     ;(globalThis as any).errorsShown = []
@@ -68,7 +68,7 @@ test('a damaged or newer file is refused and left alone', async () => {
   await answerSave(app, another)
   await menu(app, 'save')
   await expect.poll(() => existsSync(another)).toBe(true)
-  expect(readFileSync(damaged, 'utf8')).toContain('"formatVersion":2')
+  expect(readFileSync(damaged, 'utf8')).toContain('"formatVersion":3')
   await expect(page.locator('.status')).toContainText('0 cameras')
   await app.close()
 })

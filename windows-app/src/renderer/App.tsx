@@ -7,6 +7,7 @@ import { heicToJPEG, isHEIC } from './heic'
 import { useStore } from './useStore'
 import { Canvas } from './components/Canvas'
 import { ExportDialog } from './components/ExportDialog'
+import { SmartMeasurePanel } from './components/SmartMeasure'
 import { Inspector } from './components/Inspector'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
@@ -204,7 +205,12 @@ function Workspace({ session }: { session: Session }) {
           </div>
           <StatusBar store={store} />
         </main>
-        {inspector && <Inspector store={store} />}
+        {inspector && (
+          <div className="inspector-column">
+            {store.smart.isActive && <SmartMeasurePanel store={store} />}
+            <Inspector store={store} />
+          </div>
+        )}
       </div>
       {exporting && <ExportDialog store={store} image={image} onClose={() => setExporting(false)} />}
       {error && (

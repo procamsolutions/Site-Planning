@@ -44,6 +44,30 @@ describe('Apple compatibility', () => {
     expect(canon(saved)).toEqual(JSON.parse(JSON.stringify(project)))
   })
 
+  it('Apple reads measurements, constraints and surveys that Windows writes (format version 2)', () => {
+    const project = emptyProject()
+    const floorID = project.floors[0].id
+    const wall = newWall([0, 0], [4.2672, 0], { floorID })
+    project.walls = [wall]
+    project.measurements = [{
+      id: '00000000-0000-4000-8000-0000000000A1', floorID, rawText: "14'", valueMicrometers: 4267200, source: 'keyboard', method: 'laser',
+      capturedAt: 1_700_000_000, reference: 'centerline', status: 'verified',
+      target: { kind: 'wallLength', ids: [wall.id], points: [] }, notes: '',
+    }]
+    project.constraints = [{
+      id: '00000000-0000-4000-8000-0000000000B1', floorID, kind: 'wallLength', refs: [], wallIDs: [wall.id], value: 4.2672, locked: true, reference: 'centerline',
+      measurementID: '00000000-0000-4000-8000-0000000000A1',
+    }]
+    project.surveys = [{
+      id: '00000000-0000-4000-8000-0000000000C1', floorID, wallIDs: [wall.id], skippedKeys: ['diagonal:0-2'],
+      order: ['ceilingHeight', `wallLength:${wall.id}`, 'custom:A'],
+      customItems: [{ key: 'custom:A', label: 'Thickness of north wall', target: { kind: 'wallThickness', ids: [wall.id], points: [] } }],
+    }]
+    const text = encodeCamPlan(newDocument(project))
+    expect(JSON.parse(text).formatVersion).toBe(2)
+    expect(canon(write('measured.camplan', text))).toEqual(JSON.parse(JSON.stringify(project)))
+  })
+
   it('Apple reads a Windows-edited file with the edits', () => {
     const doc = decodeCamPlan(fixtureText('apple-full.camplan'))
     const edited = produce(doc.project, (p) => {
@@ -69,7 +93,7 @@ describe('Apple compatibility', () => {
   })
 
   it.each([
-    ['a newer version', '{"formatVersion":2,"savedAt":"2026-01-01T00:00:00Z","project":{}}'],
+    ['a newer version', '{"formatVersion":3,"savedAt":"2026-01-01T00:00:00Z","project":{}}'],
     ['a date without a time zone', '{"formatVersion":1,"savedAt":"2026-01-01T00:00:00","project":{}}'],
     ['an unknown wall kind', '{"formatVersion":1,"savedAt":"2026-01-01T00:00:00Z","project":{"walls":[{"start":[0,0],"end":[1,0],"kind":"Glass"}]}}'],
     ['a color without opacity', '{"formatVersion":1,"savedAt":"2026-01-01T00:00:00Z","project":{"walls":[{"start":[0,0],"end":[1,0],"color":{"red":1,"green":1,"blue":1}}]}}'],

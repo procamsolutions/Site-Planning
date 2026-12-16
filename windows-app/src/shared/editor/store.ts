@@ -1,30 +1,36 @@
 // Editor state for one open project. A port of Workspace/ProjectStore.swift (and the
 // undo behaviour in ProjectDocument.swift). No DOM, so it's tested directly.
+import { SmartMeasure } from './smartMeasure'
 import { produce, type Draft } from 'immer'
 import type {
-  CameraMount, CableType, CanvasMode, DoorKind, PhotoSubject, PlanColor, Point, Project, RecorderNode, SitePhoto, UUID, WallKind, WallSegment,
+  CameraMount, CableType, CanvasMode, DoorKind, OfficeDeviceKind, PhotoSubject, PlanColor, Point, Project, RecorderNode, SitePhoto, UUID, WallKind, WallSegment, WallWindow,
 } from '../model/types'
 import {
-  DEFAULT_WALL_THICKNESS, DOOR_WIDTHS, defaultFloorName, emptyProject, isoDate, newCableRun, newCamera, newID, newRecorder, newWall,
+  DEFAULT_WALL_THICKNESS, DEFAULT_WINDOW, DOOR_WIDTHS, defaultFloorName, emptyProject, isoDate, newCableRun, newCamera, newID, newRecorder, newWall,
 } from '../model/defaults'
 import { assignMissingFloors, defaultFloorID, floorByID, scopedToFloor } from '../model/floors'
-import { cameraByID, recorderByID, recalibrateKeepingPixelPositions, sameSubject, snapCableEndpoints } from '../model/project'
+import {
+  cameraByID, deviceByID, recorderByID, recalibrateKeepingPixelPositions, verifiedDimensionCount, sameSubject, snapCableEndpoints, subjectID, subjectKind,
+} from '../model/project'
+import { DEVICE_KINDS, newDevice } from '../model/devices'
+import { unitSystem } from '../model/units'
 import { distance, segmentDistance, snapToAngle, closestT, lerp } from '../geometry/coverage'
-import { doorGeometry, wallLength } from '../geometry/door'
+import { doorGeometry, windowGeometry, wallLength } from '../geometry/door'
 import { newViewport, setRotation, type Viewport } from '../geometry/viewport'
 import { regionFor, type MapCamera } from '../geometry/mapview'
 import { DEFAULT_BLUEPRINT_OPTIONS, type BlueprintOptions, type OrbitCamera } from '../geometry/blueprint'
 import { FEET_PER_METER } from '../geometry/optics'
 import { swiftRound } from '../geometry/swift'
 
-export type CanvasTool = 'select' | 'camera' | 'recorder' | 'cable' | 'wall' | 'door' | 'reference'
+export type CanvasTool = 'select' | 'camera' | 'device' | 'recorder' | 'cable' | 'wall' | 'door' | 'reference'
 export const TOOL_TITLES: Record<CanvasTool, string> = {
-  select: 'Select', camera: 'Add Camera', recorder: 'Add DVR/NVR', cable: 'Route Cable', wall: 'Draw Wall',
+  select: 'Select', camera: 'Add Camera', device: 'Add Office Device', recorder: 'Add DVR/NVR', cable: 'Route Cable', wall: 'Draw Wall',
   door: 'Add Door', reference: 'Reference Line',
 }
 export type NewCameraMount = 'Auto' | 'Ceiling' | 'Pole'
-export type CableEndpoint = { kind: 'recorder' | 'camera'; id: UUID } | { kind: 'point' }
-export type SelectionKind = 'camera' | 'recorder' | 'cable' | 'wall' | 'photo' | 'door'
+/** A camera or office device is the far end from the recorder. */
+export type CableEndpoint = { kind: 'recorder' | 'camera' | 'device'; id: UUID } | { kind: 'point' }
+export type SelectionKind = 'camera' | 'recorder' | 'device' | 'cable' | 'wall' | 'photo' | 'door' | 'window'
 export interface Selection { kind: SelectionKind; id: UUID }
 export type LengthUnit = 'm' | 'ft'
 export type ViewMode = 'plan' | 'blueprint' | 'split'
@@ -36,10 +42,12 @@ const UNDO_COALESCING_MS = 350
 const UNDO_LIMIT = 200
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
-const COLLECTIONS = { camera: 'cameras', recorder: 'recorders', cable: 'cableRuns', wall: 'walls', photo: 'photos', door: 'doors' } as const
-export const isMovable = (s: Selection) => s.kind === 'camera' || s.kind === 'recorder' || s.kind === 'door'
+const COLLECTIONS = {
+  camera: 'cameras', recorder: 'recorders', device: 'devices', cable: 'cableRuns', wall: 'walls', photo: 'photos', door: 'doors', window: 'windows',
+} as const
+export const isMovable = (s: Selection) => s.kind === 'camera' || s.kind === 'recorder' || s.kind === 'device' || s.kind === 'door' || s.kind === 'window'
 export const contains = (p: Project, s: Selection): boolean =>
-  (p[COLLECTIONS[s.kind]] as { id: UUID }[]).some((item) => item.id === s.id)
+  ((p[COLLECTIONS[s.kind]] ?? []) as { id: UUID }[]).some((item) => item.id === s.id)
 
 export class ProjectStore {
   project: Project
@@ -62,6 +70,7 @@ export class ProjectStore {
   cursorMeters: Point | null = null
 
   showCameraCallouts = true
+  showDeviceCallouts = true
   showRecorderBadges = true
   showCoverage = true
 
@@ -71,7 +80,11 @@ export class ProjectStore {
   newCableType: CableType = 'Cat6'
   newCableColor: PlanColor | undefined
   newDoorKind: DoorKind = 'Door'
+  /** The Add Door tool places a window instead of a door. */
+  placesWindow = false
   newCameraMount: NewCameraMount = 'Auto'
+  /** Kind of device the Add Office Device tool places. */
+  newDeviceKind: OfficeDeviceKind = 'printer'
 
   pendingWallStart: Point | null = null
   private wallChainStart: Point | null = null
@@ -80,7 +93,8 @@ export class ProjectStore {
   referenceStart: Point | null = null
   referenceEnd: Point | null = null
   referenceLength = 10
-  referenceUnit: LengthUnit = 'm'
+  /** Starts in the app's display units (feet by default). */
+  referenceUnit: LengthUnit = unitSystem() === 'feet' ? 'ft' : 'm'
 
   /** Pixel size of the loaded floor plan (PDF pages use their point size); null = none loaded. */
   floorPlanSize: { width: number; height: number } | null = null
@@ -93,11 +107,15 @@ export class ProjectStore {
   private listeners = new Set<() => void>()
   version = 0
 
+  /** Smart Measure: exact dimensions, captured readings and guided surveys. */
+  readonly smart: SmartMeasure
+
   constructor(project: Project = emptyProject(), private clock: () => number = () => Date.now()) {
     this.project = produce(project, (p) => assignMissingFloors(p as Project))
     this.savedProject = this.project
     this.currentFloorID = defaultFloorID(this.project)
     this.viewport = newViewport((this.project.floorPlanRotationDegrees * Math.PI) / 180)
+    this.smart = new SmartMeasure(this, () => this.clock() / 1000)
   }
 
   // MARK: Observation
@@ -116,8 +134,8 @@ export class ProjectStore {
   }
 
   set(values: Partial<Pick<ProjectStore,
-    'showCameraCallouts' | 'showRecorderBadges' | 'showCoverage' | 'newWallKind' | 'newWallColor' | 'newCableType' |
-    'newCableColor' | 'newDoorKind' | 'newCameraMount' | 'referenceLength' | 'referenceUnit' | 'cursorMeters' |
+    'showCameraCallouts' | 'showDeviceCallouts' | 'showRecorderBadges' | 'showCoverage' | 'newWallKind' | 'newWallColor' |
+    'newCableType' | 'newCableColor' | 'newDoorKind' | 'placesWindow' | 'newCameraMount' | 'newDeviceKind' | 'referenceLength' | 'referenceUnit' | 'cursorMeters' |
     'viewport' | 'floorPlanNeedsFit' | 'floorPlanSize' | 'mapCamera' | 'mapViewSize' | 'viewMode' | 'blueprintOptions' |
     'showCameraFeed' | 'mapLabels'>>): void {
     Object.assign(this, values)
@@ -145,14 +163,21 @@ export class ProjectStore {
 
   /** Every change to the model goes through here. Rapid changes share one undo step. */
   update(recipe: (p: Draft<Project>) => void): void {
-    const next = produce(this.project, recipe)
+    this.commit(produce(this.project, recipe))
+  }
+
+  /** Replaces the whole project in one undo step. Precision edits use this: the engine builds the
+   *  complete new project, so applying it can never leave half a change behind. */
+  commit(next: Project, ownStep = false): void {
     if (next === this.project) return
     const now = this.clock()
-    if (now - this.lastChange > UNDO_COALESCING_MS || !this.undoStack.length) {
+    // A deliberate typed or captured value is always its own undo step, never merged into the
+    // drawing that came just before it; ordinary edits coalesce as before.
+    if (ownStep || now - this.lastChange > UNDO_COALESCING_MS || !this.undoStack.length) {
       this.undoStack.push(this.project)
       if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift()
     }
-    this.lastChange = now
+    this.lastChange = ownStep ? Number.NEGATIVE_INFINITY : now
     this.redoStack = []
     this.project = next
     this.changed()
@@ -231,7 +256,11 @@ export class ProjectStore {
   get otherFloorsDevices() {
     const fallback = defaultFloorID(this.project)
     const elsewhere = (item: { floorID?: UUID }) => (item.floorID ?? fallback) !== this.currentFloorID
-    return { cameras: this.project.cameras.filter(elsewhere), recorders: this.project.recorders.filter(elsewhere) }
+    return {
+      cameras: this.project.cameras.filter(elsewhere),
+      recorders: this.project.recorders.filter(elsewhere),
+      devices: this.project.devices.filter(elsewhere),
+    }
   }
 
   /**
@@ -310,17 +339,20 @@ export class ProjectStore {
         return this.newCameraMount === 'Ceiling'
           ? 'Click to place a ceiling camera'
           : 'Click to place a camera · near a wall it mounts on the wall (Alt to place freely)'
+      case 'device': return `Click to place a ${DEVICE_KINDS[this.newDeviceKind].title.toLowerCase()} · choose the device type in the tool options`
       case 'recorder': return 'Click to place a DVR/NVR'
       case 'wall':
         return this.pendingWallStart
           ? 'Click to continue · hold Shift to snap to 45° · Enter or Esc to finish'
           : `Click to start a ${this.newWallKind.toLowerCase()}`
       case 'cable':
-        if (!this.pendingCableStart) return 'Click a camera, a recorder, or anywhere on the plan to start a cable'
-        if (this.pendingCableStart.kind === 'recorder') return 'Click to add bends (Shift 45°) · click a camera to finish · Enter or click the last point to end here · Esc cancels'
-        if (this.pendingCableStart.kind === 'camera') return 'Click to add bends (Shift 45°) · click a recorder to finish · Enter or click the last point to end here · Esc cancels'
-        return 'Click to add bends (Shift 45°) · click a camera or recorder to attach · Enter or click the last point to end here · Esc cancels'
-      case 'door': return `Click on a wall to add a ${this.newDoorKind.toLowerCase()} · drag it along the wall · flip its swing in the inspector`
+        if (!this.pendingCableStart) return 'Click a camera, device, recorder, or anywhere on the plan to start a cable'
+        if (this.pendingCableStart.kind === 'recorder') return 'Click to add bends (Shift 45°) · click a camera or device to finish · Enter or click the last point to end here · Esc cancels'
+        if (this.pendingCableStart.kind !== 'point') return 'Click to add bends (Shift 45°) · click a recorder to finish · Enter or click the last point to end here · Esc cancels'
+        return 'Click to add bends (Shift 45°) · click a camera, device or recorder to attach · Enter or click the last point to end here · Esc cancels'
+      case 'door':
+        if (this.placesWindow) return 'Click on a wall to add a window · drag it along the wall · set its sill and height in the inspector'
+        return `Click on a wall to add a ${this.newDoorKind.toLowerCase()} · drag it along the wall · flip its swing in the inspector`
       case 'reference':
         return !this.referenceStart || this.referenceEnd ? 'Click the first reference point' : 'Click the second reference point'
     }
@@ -375,6 +407,7 @@ export class ProjectStore {
     switch (this.tool) {
       case 'select': this.select(null); break
       case 'camera': this.addCamera(point, joinRadius); break
+      case 'device': this.addDevice(point); break
       case 'recorder': this.addRecorder(point); break
       case 'wall': this.addWallPoint(point); break
       case 'cable': {
@@ -389,7 +422,7 @@ export class ProjectStore {
         this.changed()
         break
       }
-      case 'door': this.addDoor(rawPoint, joinRadius); break
+      case 'door': if (this.placesWindow) this.addWindow(rawPoint, joinRadius); else this.addDoor(rawPoint, joinRadius); break
       case 'reference':
         if (!this.referenceStart || this.referenceEnd) {
           this.referenceStart = point
@@ -447,7 +480,8 @@ export class ProjectStore {
     }
     const device = nearest<Selection & { position: Point }>(
       [...plan.cameras.map((c) => ({ kind: 'camera' as const, id: c.id, position: c.position })),
-        ...plan.recorders.map((r) => ({ kind: 'recorder' as const, id: r.id, position: r.position }))],
+        ...plan.recorders.map((r) => ({ kind: 'recorder' as const, id: r.id, position: r.position })),
+        ...plan.devices.map((d) => ({ kind: 'device' as const, id: d.id, position: d.position }))],
       (item) => distance(item.position, point), () => deviceRadius)
     if (device) return { kind: device.kind, id: device.id }
 
@@ -458,6 +492,13 @@ export class ProjectStore {
     }
     const door = nearest(plan.doors, doorCenter, (d) => Math.max(deviceRadius, d.widthMeters / 2))
     if (door) return { kind: 'door', id: door.id }
+    const windowCenter = (w: WallWindow) => {
+      const wall = plan.walls.find((x) => x.id === w.wallID)
+      const g = wall && windowGeometry(w, wall)
+      return g ? distance(lerp(g.jambStart, g.jambEnd, 0.5), point) : Infinity
+    }
+    const window = nearest(plan.windows ?? [], windowCenter, (w) => Math.max(deviceRadius, w.widthMeters / 2))
+    if (window) return { kind: 'window', id: window.id }
 
     const cable = nearest(plan.cableRuns,
       (run) => Math.min(Infinity, ...run.waypoints.slice(1).map((b, i) => segmentDistance(point, run.waypoints[i], b))),
@@ -478,6 +519,23 @@ export class ProjectStore {
     }
     this.update((p) => { p.doors.push(door) })
     this.select({ kind: 'door', id: door.id })
+    return true
+  }
+
+  /** Puts a new window on the nearest wall, centered where the wall was clicked, below the wall's top. */
+  addWindow(point: Point, radius: number): boolean {
+    const hit = this.nearestWall(point, Math.max(radius, 0.05))
+    if (!hit) return false
+    const length = wallLength(hit.wall)
+    const width = Math.min(DEFAULT_WINDOW.widthMeters, length)
+    const sill = Math.min(DEFAULT_WINDOW.sillHeightMeters, Math.max(hit.wall.heightMeters - DEFAULT_WINDOW.heightMeters - 0.1, 0))
+    const height = Math.min(DEFAULT_WINDOW.heightMeters, Math.max(hit.wall.heightMeters - sill - 0.1, 0.2))
+    const window: WallWindow = {
+      id: newID(), wallID: hit.wall.id, widthMeters: width, centerOffsetMeters: clamp(hit.offset, width / 2, length - width / 2),
+      sillHeightMeters: sill, heightMeters: height,
+    }
+    this.update((p) => { p.windows = [...(p.windows ?? []), window] })
+    this.select({ kind: 'window', id: window.id })
     return true
   }
 
@@ -528,12 +586,21 @@ export class ProjectStore {
     this.update((p) => { for (const wall of p.walls) if (ids.has(wall.id)) wall[key] = value })
   }
 
+  /**
+   * Route Cable works in either direction: a camera, office device or recorder starts it, and the
+   * other end (a recorder, or a camera or device) finishes it. Clicking the same end restarts.
+   */
   private handleCableEndpointClick(item: Selection): void {
     const start = this.pendingCableStart?.kind
-    if (item.kind === 'recorder' && (start === 'camera' || start === 'point')) return this.finishCable(item.id, undefined)
-    if (item.kind === 'camera' && (start === 'recorder' || start === 'point')) return this.finishCable(undefined, item.id)
-    if (item.kind !== 'recorder' && item.kind !== 'camera') return
-    const device = item.kind === 'recorder' ? recorderByID(this.project, item.id) : cameraByID(this.project, item.id)
+    if (item.kind === 'recorder' && (start === 'camera' || start === 'device' || start === 'point')) {
+      return this.finishCable({ kind: 'recorder', id: item.id })
+    }
+    if ((item.kind === 'camera' || item.kind === 'device') && (start === 'recorder' || start === 'point')) {
+      return this.finishCable({ kind: item.kind, id: item.id })
+    }
+    if (item.kind !== 'recorder' && item.kind !== 'camera' && item.kind !== 'device') return
+    const device = item.kind === 'recorder' ? recorderByID(this.project, item.id)
+      : item.kind === 'camera' ? cameraByID(this.project, item.id) : deviceByID(this.project, item.id)
     if (!device) return
     this.pendingCableStart = { kind: item.kind, id: item.id }
     this.pendingCablePoints = [device.position]
@@ -592,35 +659,47 @@ export class ProjectStore {
   }
 
   finishOpenCable(): void {
-    if (this.pendingCableStart && this.pendingCablePoints.length >= 2) this.finishCable(undefined, undefined)
+    if (this.pendingCableStart && this.pendingCablePoints.length >= 2) this.finishCable(null)
   }
 
-  /** Waypoints are stored recorder → camera, whichever end was clicked first. */
-  private finishCable(finishRecorder: UUID | undefined, finishCamera: UUID | undefined): void {
-    let recorderID = finishRecorder, cameraID = finishCamera
-    let startedAtCamera = false
-    if (this.pendingCableStart?.kind === 'recorder') recorderID = this.pendingCableStart.id
-    else if (this.pendingCableStart?.kind === 'camera') { cameraID = this.pendingCableStart.id; startedAtCamera = true }
+  /**
+   * Waypoints are stored recorder → camera (or office device), whichever end was clicked first:
+   * an attached recorder is always the first point and an attached camera or device the last.
+   */
+  private finishCable(end: CableEndpoint | null): void {
+    let recorderID: UUID | undefined, cameraID: UUID | undefined, deviceID: UUID | undefined
+    for (const endpoint of [this.pendingCableStart, end]) {
+      if (endpoint?.kind === 'recorder') recorderID = endpoint.id
+      else if (endpoint?.kind === 'camera') cameraID = endpoint.id
+      else if (endpoint?.kind === 'device') deviceID = endpoint.id
+    }
+    const startedAtFarEnd = this.pendingCableStart?.kind === 'camera' || this.pendingCableStart?.kind === 'device'
+    const finishedAtRecorder = end?.kind === 'recorder'
     const recorder = recorderByID(this.project, recorderID)
     const camera = cameraByID(this.project, cameraID)
+    // A cable ends at one device: a camera, or else an office device.
+    const device = camera ? undefined : deviceByID(this.project, deviceID)
+    const farEnd = camera?.position ?? device?.position
 
     const waypoints = [...this.pendingCablePoints]
-    if (startedAtCamera || finishRecorder) waypoints.reverse()
-    if (finishRecorder && recorder) waypoints.unshift(recorder.position)
-    if (finishCamera && camera) waypoints.push(camera.position)
+    if (startedAtFarEnd || finishedAtRecorder) waypoints.reverse()
+    if (finishedAtRecorder && recorder) waypoints.unshift(recorder.position)
+    if (end && !finishedAtRecorder && farEnd) waypoints.push(farEnd)
     if (waypoints.length < 2) return
 
-    const floorID = camera?.floorID ?? this.currentFloorID
+    const floorID = camera?.floorID ?? device?.floorID ?? this.currentFloorID
     const run = newCableRun({
       ...(recorder ? { recorderID: recorder.id } : {}), ...(camera ? { cameraID: camera.id } : {}),
+      ...(device ? { deviceID: device.id } : {}),
       waypoints: waypoints.map((w) => [w[0], w[1]] as Point), cableType: this.newCableType,
-      verticalRunMeters: camera?.mountingHeightMeters ?? 0,
+      verticalRunMeters: camera?.mountingHeightMeters ?? device?.mountingHeightMeters ?? 0,
       ...(this.newCableColor ? { color: this.newCableColor } : {}), ...(floorID ? { floorID } : {}),
     })
     const channel = recorder && camera && camera.assignedRecorderID !== recorder.id ? this.nextFreeChannel(recorder) : null
     this.update((p) => {
-      // A camera has one home-run cable; routing it again replaces the old route.
+      // A camera or device has one home-run cable; routing it again replaces the old route.
       if (camera) p.cableRuns = p.cableRuns.filter((r) => r.cameraID !== camera.id)
+      if (device) p.cableRuns = p.cableRuns.filter((r) => r.deviceID !== device.id)
       p.cableRuns.push(run)
       if (recorder && camera && camera.assignedRecorderID !== recorder.id) {
         const target = p.cameras.find((c) => c.id === camera.id)!
@@ -688,6 +767,16 @@ export class ProjectStore {
     return Math.max((heights.length ? Math.max(...heights) : 2.8) - CEILING_DROP_ROD_METERS, 0.5)
   }
 
+  /** Adds an office device of `newDeviceKind`, numbered among devices of that kind. */
+  addDevice(point: Point): void {
+    const kind = this.newDeviceKind
+    const number = this.project.devices.filter((d) => d.kind === kind).length + 1
+    const device = newDevice(`${DEVICE_KINDS[kind].shortName} ${number}`, kind, point)
+    if (this.currentFloorID) device.floorID = this.currentFloorID
+    this.update((p) => { p.devices.push(device) })
+    this.select({ kind: 'device', id: device.id })
+  }
+
   addRecorder(point: Point): void {
     const recorder = newRecorder(`NVR ${this.project.recorders.length + 1}`, point)
     if (this.currentFloorID) recorder.floorID = this.currentFloorID
@@ -717,6 +806,10 @@ export class ProjectStore {
         const recorder = p.recorders.find((r) => r.id === item.id)
         if (!recorder) return
         recorder.position = point
+      } else if (item.kind === 'device') {
+        const device = p.devices.find((d) => d.id === item.id)
+        if (!device) return
+        device.position = point
       } else if (item.kind === 'photo') {
         const photo = p.photos.find((ph) => ph.id === item.id)
         if (photo) photo.position = point
@@ -729,6 +822,15 @@ export class ProjectStore {
         const dx = wall.end[0] - wall.start[0], dy = wall.end[1] - wall.start[1]
         const t = ((point[0] - wall.start[0]) * dx + (point[1] - wall.start[1]) * dy) / (dx * dx + dy * dy)
         door.centerOffsetMeters = clamp(t * length, door.widthMeters / 2, length - door.widthMeters / 2)
+        return
+      } else if (item.kind === 'window') {
+        const win = p.windows?.find((w) => w.id === item.id)
+        const wall = win && p.walls.find((w) => w.id === win.wallID)
+        if (!win || !wall || wallLength(wall as WallSegment) <= 0) return
+        const length = wallLength(wall as WallSegment)
+        const dx = wall.end[0] - wall.start[0], dy = wall.end[1] - wall.start[1]
+        const t = ((point[0] - wall.start[0]) * dx + (point[1] - wall.start[1]) * dy) / (dx * dx + dy * dy)
+        win.centerOffsetMeters = clamp(t * length, win.widthMeters / 2, length - win.widthMeters / 2)
         return
       } else return
       snapCableEndpoints(p as Project)
@@ -743,11 +845,11 @@ export class ProjectStore {
   }
 
   /** Inspector edits: change one item, then keep cable ends on their devices. */
-  edit<K extends 'cameras' | 'recorders' | 'cableRuns' | 'walls' | 'doors' | 'photos'>(
-    collection: K, id: UUID, recipe: (item: Draft<Project[K][number]>) => void,
+  edit<K extends 'cameras' | 'recorders' | 'devices' | 'cableRuns' | 'walls' | 'doors' | 'photos' | 'windows'>(
+    collection: K, id: UUID, recipe: (item: Draft<NonNullable<Project[K]>[number]>) => void,
   ): void {
     this.update((p) => {
-      const item = (p[collection] as Draft<Project[K][number]>[]).find((i) => (i as { id: UUID }).id === id)
+      const item = ((p[collection] ?? []) as Draft<NonNullable<Project[K]>[number]>[]).find((i) => (i as { id: UUID }).id === id)
       if (!item) return
       recipe(item)
       snapCableEndpoints(p as Project)
@@ -776,13 +878,24 @@ export class ProjectStore {
             delete camera.channelNumber
           }
           break
+        case 'device':
+          p.devices = p.devices.filter((d) => d.id !== id)
+          p.cableRuns = p.cableRuns.filter((c) => c.deviceID !== id)
+          unlinkPhotos(p as Project, { device: { _0: id } })
+          // Rack patch-panel links go; their typed details stay.
+          for (const recorder of p.recorders) {
+            for (const rack of recorder.rackDevices) for (const port of rack.ports) if (port.deviceID === id) delete port.deviceID
+          }
+          break
         case 'cable': p.cableRuns = p.cableRuns.filter((c) => c.id !== id); break
         case 'wall':
           p.walls = p.walls.filter((w) => !wallIDs.has(w.id))
           p.doors = p.doors.filter((d) => !wallIDs.has(d.wallID))
+          if (p.windows) p.windows = p.windows.filter((w) => !wallIDs.has(w.wallID))
           break
         case 'photo': p.photos = p.photos.filter((ph) => ph.id !== id); break
         case 'door': p.doors = p.doors.filter((d) => d.id !== id); break
+        case 'window': if (p.windows) p.windows = p.windows.filter((w) => w.id !== id); break
       }
     })
     this.select(null)
@@ -790,7 +903,20 @@ export class ProjectStore {
 
   // MARK: Calibration and floor plan
 
+  /** Set when applying the scale would change dimensions the user locked or verified; the sidebar asks first. */
+  calibrationWarningCount: number | null = null
+
+  /** The "Apply Scale" button: applies at once, or asks first when verified or locked dimensions would be rescaled. */
+  requestCalibration(): void {
+    if (!this.canApplyCalibration) return
+    const count = verifiedDimensionCount(this.project)
+    if (count > 0) { this.calibrationWarningCount = count; this.changed() } else this.applyCalibration()
+  }
+
+  cancelCalibration(): void { this.calibrationWarningCount = null; this.changed() }
+
   applyCalibration(): void {
+    this.calibrationWarningCount = null
     const measured = this.referenceLengthMeters
     if (!this.canApplyCalibration || measured === null) return
     const pixelDistance = measured * this.project.pixelsPerMeter
@@ -830,14 +956,19 @@ export class ProjectStore {
     const scoped = scopedToFloor(this.project, floorID)
     const ids = (list: { id: UUID }[]) => new Set(list.map((i) => i.id))
     const cameras = ids(scoped.cameras), recorders = ids(scoped.recorders), walls = ids(scoped.walls), cables = ids(scoped.cableRuns)
+    const devices = ids(scoped.devices)
     this.update((p) => {
       p.floors = p.floors.filter((f) => f.id !== floorID)
       p.walls = p.walls.filter((w) => !walls.has(w.id))
       p.doors = p.doors.filter((d) => !walls.has(d.wallID))
+      if (p.windows) p.windows = p.windows.filter((w) => !walls.has(w.wallID))
       p.cameras = p.cameras.filter((c) => !cameras.has(c.id))
       p.recorders = p.recorders.filter((r) => !recorders.has(r.id))
+      p.devices = p.devices.filter((d) => !devices.has(d.id))
+      // Cables to or from a removed device go too, wherever they were drawn.
       p.cableRuns = p.cableRuns.filter((c) =>
-        !cables.has(c.id) && !(c.cameraID && cameras.has(c.cameraID)) && !(c.recorderID && recorders.has(c.recorderID)))
+        !cables.has(c.id) && !(c.cameraID && cameras.has(c.cameraID)) && !(c.recorderID && recorders.has(c.recorderID))
+        && !(c.deviceID && devices.has(c.deviceID)))
       for (const camera of p.cameras) {
         if (!camera.assignedRecorderID || !recorders.has(camera.assignedRecorderID)) continue
         delete camera.assignedRecorderID
@@ -850,7 +981,7 @@ export class ProjectStore {
           delete photo.floorID
         }
         const s = photo.subject
-        if (s && (('camera' in s && cameras.has(s.camera._0)) || ('recorder' in s && recorders.has(s.recorder._0)))) delete photo.subject
+        if (s && { camera: cameras, recorder: recorders, device: devices }[subjectKind(s)].has(subjectID(s))) delete photo.subject
       }
     })
     if (this.currentFloorID === floorID) this.setCurrentFloor(defaultFloorID(this.project))
@@ -887,10 +1018,11 @@ export class ProjectStore {
     this.select({ kind: 'photo', id: added[added.length - 1].id })
   }
 
-  /** The device new photos are linked to: the selected camera or recorder, if any. */
+  /** The device new photos are linked to: the selected camera, recorder or office device, if any. */
   get selectedPhotoSubject(): PhotoSubject | undefined {
     if (this.selection?.kind === 'camera') return { camera: { _0: this.selection.id } }
     if (this.selection?.kind === 'recorder') return { recorder: { _0: this.selection.id } }
+    if (this.selection?.kind === 'device') return { device: { _0: this.selection.id } }
     return undefined
   }
 
@@ -912,10 +1044,8 @@ export class ProjectStore {
 
   /** Switches to the device's floor and selects it. */
   reveal(subject: PhotoSubject): void {
-    const kind = 'camera' in subject ? 'camera' : 'recorder'
-    const device = 'camera' in subject
-      ? cameraByID(this.project, subject.camera._0)
-      : recorderByID(this.project, subject.recorder._0)
+    const kind = subjectKind(subject)
+    const device = this.subjectItem(subject)
     if (!device) return
     this.setCurrentFloor(device.floorID ?? defaultFloorID(this.project))
     this.select({ kind, id: device.id })
@@ -926,12 +1056,16 @@ export class ProjectStore {
     const parts: string[] = []
     const s = photo.subject
     if (s) {
-      parts.push('camera' in s
-        ? cameraByID(this.project, s.camera._0)?.name ?? 'Camera'
-        : recorderByID(this.project, s.recorder._0)?.name ?? 'Recorder')
+      const fallback = { camera: 'Camera', recorder: 'Recorder', device: 'Device' }[subjectKind(s)]
+      parts.push(this.subjectItem(s)?.name ?? fallback)
     }
     if (photo.position) parts.push(floorByID(this.project, photo.floorID)?.name ?? 'Pinned')
     return parts.join(' · ') || 'Not linked or pinned'
+  }
+
+  private subjectItem(s: PhotoSubject) {
+    const id = subjectID(s)
+    return { camera: cameraByID, recorder: recorderByID, device: deviceByID }[subjectKind(s)](this.project, id)
   }
 
   pin(photoID: UUID, point: Point): void {

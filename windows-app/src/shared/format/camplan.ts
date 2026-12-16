@@ -3,15 +3,23 @@
 // fields are validated and defaulted in place, unknown fields are left alone, so
 // they're written back unchanged.
 import {
-  BODY_STYLES, CABLE_TYPES, CAMERA_MOUNTS, CANVAS_MODES, DOOR_KINDS, RACK_KINDS, RECORDER_TYPES, WALL_KINDS,
-  type DoorKind, type Project, type RackDeviceKind,
+  BODY_STYLES, CABLE_TYPES, CAMERA_MOUNTS, CANVAS_MODES, DOOR_KINDS, OFFICE_DEVICE_KINDS, RACK_KINDS, RECORDER_TYPES, WALL_KINDS,
+  type DoorKind, type OfficeDeviceKind, type Project, type RackDeviceKind,
 } from '../model/types'
+import { DEVICE_KINDS } from '../model/devices'
 import {
   DEFAULT_FLOOR_HEIGHT, DEFAULT_WALL_THICKNESS, DOOR_WIDTHS, RESOLUTIONS, SENSORS, defaultFloorName, isoDate, newFloor, newID,
 } from '../model/defaults'
 import { assignMissingFloors } from '../model/floors'
 
-export const CURRENT_FORMAT_VERSION = 1
+/** Highest version this build reads. Version 2 adds `measurements`, `constraints` and `surveys`. */
+export const CURRENT_FORMAT_VERSION = 2
+
+/** Files without Smart Measure data are still written as version 1, byte for byte as before, and a
+ *  version-1 app refuses a version-2 file rather than silently dropping its measurements. */
+export const hasMeasurementData = (p: Project) =>
+  (p.measurements?.length ?? 0) > 0 || (p.constraints?.length ?? 0) > 0 || (p.surveys?.length ?? 0) > 0
+export const formatVersionFor = (p: Project) => (hasMeasurementData(p) ? 2 : 1)
 
 export class CamPlanError extends Error {
   constructor(message: string, readonly code: 'invalid' | 'newerVersion' = 'invalid') {
@@ -152,6 +160,17 @@ const door: Check = (v, p) => {
   return r.o
 }
 
+const wallWindow: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.required('wallID', uuid)
+  r.defaulted('widthMeters', number, () => 1.2)
+  r.defaulted('centerOffsetMeters', number, () => 0)
+  r.defaulted('sillHeightMeters', number, () => 0.9)
+  r.defaulted('heightMeters', number, () => 1.2)
+  return r.o
+}
+
 const camera: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('id', uuid, newID)
@@ -181,6 +200,7 @@ const rackPort: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('connection', string, () => '')
   r.optional('cameraID', uuid)
+  r.optional('deviceID', uuid)
   r.optional('patchPanelID', uuid)
   r.optional('patchPanelPort', integer)
   r.defaulted('deviceAddress', string, () => '')
@@ -223,6 +243,7 @@ const cableRun: Check = (v, p) => {
   r.defaulted('id', uuid, newID)
   r.optional('recorderID', uuid)
   r.optional('cameraID', uuid)
+  r.optional('deviceID', uuid)
   r.defaulted('waypoints', arrayOf(point), () => [])
   r.defaulted('cableType', oneOf(CABLE_TYPES), () => 'Cat6')
   r.defaulted('verticalRunMeters', number, () => 0)
@@ -232,11 +253,27 @@ const cableRun: Check = (v, p) => {
   return r.o
 }
 
+const officeDevice: Check = (v, p) => {
+  const r = object(v, p)
+  // An unknown kind is refused, as Swift's enum decoding does.
+  r.defaulted('kind', oneOf(OFFICE_DEVICE_KINDS), () => 'other')
+  const kind = r.o.kind as OfficeDeviceKind
+  r.defaulted('name', string, () => DEVICE_KINDS[kind].shortName)
+  r.defaulted('position', point, () => [0, 0])
+  r.defaulted('id', uuid, newID)
+  for (const key of ['customKindName', 'locationLabel']) r.defaulted(key, string, () => '')
+  r.defaulted('mountingHeightMeters', number, () => DEVICE_KINDS[kind].height)
+  for (const key of ['ipAddress', 'macAddress', 'serialNumber', 'modelNumber', 'jackLabel', 'notes']) r.defaulted(key, string, () => '')
+  r.optional('floorID', uuid)
+  r.defaulted('logins', arrayOf(login), () => [])
+  return r.o
+}
+
 /** Swift encodes `enum PhotoSubject { case camera(UUID) }` as `{"camera":{"_0":"…"}}`. */
 const photoSubject: Check = (v, p) => {
   const r = object(v, p)
-  const cases = ['camera', 'recorder'].filter((key) => key in r.o)
-  if (cases.length !== 1) return fail(p, 'should name one camera or recorder')
+  const cases = ['camera', 'recorder', 'device'].filter((key) => key in r.o)
+  if (cases.length !== 1) return fail(p, 'should name one camera, recorder or device')
   r.required(cases[0], strict({ _0: uuid }))
   return r.o
 }
@@ -253,6 +290,72 @@ const photo: Check = (v, p) => {
   return r.o
 }
 
+const vertexRef = strict({ wallID: uuid, end: integer })
+
+const measurementTarget: Check = (v, p) => {
+  const r = object(v, p)
+  r.required('kind', string)
+  r.defaulted('ids', arrayOf(uuid), () => [])
+  r.defaulted('points', arrayOf(vertexRef), () => [])
+  return r.o
+}
+
+const reading: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.optional('floorID', uuid)
+  r.defaulted('rawText', string, () => '')
+  r.defaulted('valueMicrometers', integer, () => 0)
+  r.defaulted('source', string, () => 'manual')
+  r.defaulted('method', string, () => 'manual')
+  r.optional('deviceName', string)
+  r.defaulted('capturedAt', number, () => 0)
+  r.optional('uncertaintyMicrometers', integer)
+  r.defaulted('reference', string, () => 'centerline')
+  r.defaulted('status', string, () => 'manual')
+  r.optional('target', measurementTarget)
+  r.optional('supersedesID', uuid)
+  r.defaulted('notes', string, () => '')
+  return r.o
+}
+
+const geometryConstraint: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.optional('floorID', uuid)
+  r.required('kind', string)
+  r.defaulted('refs', arrayOf(vertexRef), () => [])
+  r.defaulted('wallIDs', arrayOf(uuid), () => [])
+  r.optional('openingID', uuid)
+  r.optional('value', number)
+  r.optional('value2', number)
+  r.defaulted('locked', bool, () => false)
+  r.optional('measurementID', uuid)
+  r.defaulted('reference', string, () => 'centerline')
+  return r.o
+}
+
+const surveyCustomItem: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('key', string, () => `custom:${newID()}`)
+  r.defaulted('label', string, () => 'Measurement')
+  r.required('target', measurementTarget)
+  return r.o
+}
+
+const survey: Check = (v, p) => {
+  const r = object(v, p)
+  r.defaulted('id', uuid, newID)
+  r.optional('floorID', uuid)
+  r.defaulted('wallIDs', arrayOf(uuid), () => [])
+  r.defaulted('skippedKeys', arrayOf(string), () => [])
+  r.optional('order', arrayOf(string))
+  r.optional('customItems', arrayOf(surveyCustomItem))
+  // Like the Apple app, no key when there is nothing in it.
+  for (const key of ['order', 'customItems']) if (Array.isArray(r.o[key]) && (r.o[key] as unknown[]).length === 0) delete r.o[key]
+  return r.o
+}
+
 const project: Check = (v, p) => {
   const r = object(v, p)
   r.defaulted('name', string, () => 'Untitled Layout')
@@ -264,11 +367,22 @@ const project: Check = (v, p) => {
   r.defaulted('floorPlanRotationDegrees', number, () => 0)
   r.defaulted('cameras', arrayOf(camera), () => [])
   r.defaulted('recorders', arrayOf(recorder), () => [])
+  r.defaulted('devices', arrayOf(officeDevice), () => [])
   r.defaulted('cableRuns', arrayOf(cableRun), () => [])
   r.defaulted('walls', arrayOf(wall), () => [])
   r.defaulted('floors', arrayOf(floor), () => [newFloor(0)])
   r.defaulted('photos', arrayOf(photo), () => [])
   r.defaulted('doors', arrayOf(door), () => [])
+  r.optional('windows', arrayOf(wallWindow))
+  // The Apple app writes no key when there are no windows.
+  if (Array.isArray(r.o.windows) && r.o.windows.length === 0) delete r.o.windows
+  r.optional('measurements', arrayOf(reading))
+  r.optional('constraints', arrayOf(geometryConstraint))
+  r.optional('surveys', arrayOf(survey))
+  // Like the Apple app, no key when there is nothing in it.
+  for (const key of ['measurements', 'constraints', 'surveys']) {
+    if (Array.isArray(r.o[key]) && (r.o[key] as unknown[]).length === 0) delete r.o[key]
+  }
   return r.o
 }
 
@@ -314,7 +428,19 @@ export function stableStringify(value: unknown): string {
 }
 
 export function encodeCamPlan(doc: CamPlanDocument, savedAt: Date = new Date()): string {
-  return stableStringify({ ...doc.envelope, formatVersion: CURRENT_FORMAT_VERSION, savedAt: isoDate(savedAt), project: doc.project })
+  // Like the Apple app, no `windows` key when there are none.
+  const { windows, measurements, constraints, surveys, ...rest } = doc.project
+  const project: Record<string, unknown> = { ...rest }
+  if (windows && windows.length > 0) project.windows = windows
+  if (measurements && measurements.length > 0) project.measurements = measurements
+  if (constraints && constraints.length > 0) project.constraints = constraints
+  if (surveys && surveys.length > 0) {
+    // No `order` or `customItems` key when there is nothing in it, as on the Apple side.
+    project.surveys = surveys.map(({ order, customItems, ...s }) => ({
+      ...s, ...(order && order.length > 0 ? { order } : {}), ...(customItems && customItems.length > 0 ? { customItems } : {}),
+    }))
+  }
+  return stableStringify({ ...doc.envelope, formatVersion: formatVersionFor(doc.project), savedAt: isoDate(savedAt), project })
 }
 
 export const newDocument = (initial: Project): CamPlanDocument => ({ envelope: {}, project: initial })

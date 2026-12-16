@@ -23,7 +23,8 @@ export interface DesktopAPI {
   searchAddress(query: string): Promise<PlaceResult>
   pickFloorPlan(): Promise<PickResult>
   pickPhotos(): Promise<PhotoPick>
-  exportCSV(csv: string, title: string): Promise<SaveResult>
+  /** `schedule` picks the file name: "<title> Camera Schedule.csv" or "<title> Office Device Schedule.csv". */
+  exportCSV(csv: string, title: string, schedule?: 'camera' | 'device' | 'rooms' | 'openings' | 'measurements'): Promise<SaveResult>
   exportPDF(html: string, title: string): Promise<SaveResult>
   exportPortMapCSV(csv: string, recorderName: string): Promise<SaveResult>
   /** `data` is the CSV embedded in the PDF so either app can import it again. */

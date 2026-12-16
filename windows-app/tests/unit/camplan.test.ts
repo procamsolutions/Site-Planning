@@ -41,7 +41,7 @@ describe('.camplan codec', () => {
   })
 
   it('rejects a newer format version clearly', () => {
-    const text = fixtureText('apple-basic.camplan').replace('"formatVersion":1', '"formatVersion":2')
+    const text = fixtureText('apple-basic.camplan').replace('"formatVersion":1', '"formatVersion":3')
     expect(() => decodeCamPlan(text)).toThrow('This project was saved by a newer version of the app.')
   })
 

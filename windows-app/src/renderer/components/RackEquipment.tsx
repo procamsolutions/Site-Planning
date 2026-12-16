@@ -4,7 +4,7 @@ import type { ProjectStore } from '../../shared/editor/store'
 import type { RackDevice, RackDeviceKind, RackPort, RecorderNode } from '../../shared/model/types'
 import { newRackDevice, PORT_COUNT_RANGE } from '../../shared/model/defaults'
 import { patch, patchLabel, setPortCount, switchPortPatchedTo, unpatch, usedPortCount } from '../../shared/model/rack'
-import { cameraByID } from '../../shared/model/project'
+import { cameraByID, deviceByID } from '../../shared/model/project'
 import {
   csvFromPDFSubject, devicesFromCSV, IMPORT_ERRORS, mergeDevices, portMapCSV, portMapHTML,
 } from '../../shared/export/portmap'
@@ -44,16 +44,17 @@ export function RackEquipment({ store, recorder }: { store: ProjectStore; record
     else if (result.status === 'error') setMessage({ text: result.message, error: true })
   }
   const exportCSV = async () =>
-    report(await window.api.exportPortMapCSV(portMapCSV(devices, store.project.cameras, true), name))
+    report(await window.api.exportPortMapCSV(portMapCSV(devices, store.project.cameras, true, store.project.devices), name))
   const exportPDF = async () => report(await window.api.exportPortMapPDF(
-    portMapHTML(devices, name, store.project.name, store.project.cameras), name, portMapCSV(devices, store.project.cameras)))
+    portMapHTML(devices, name, store.project.name, store.project.cameras, store.project.devices), name,
+    portMapCSV(devices, store.project.cameras, false, store.project.devices)))
 
   const importMap = async () => {
     const picked = await window.api.pickPortMap()
     if (!picked) return
     if ('error' in picked) return setMessage({ text: picked.error, error: true })
     try {
-      const imported = devicesFromCSV(await portMapText(picked.data), store.project.cameras)
+      const imported = devicesFromCSV(await portMapText(picked.data), store.project.cameras, store.project.devices)
       edit((list) => {
         // The draft can't be cloned, so merge against the saved copy and replace in place.
         const current = store.project.recorders.find((r) => r.id === recorder.id)!.rackDevices
@@ -178,7 +179,12 @@ function SwitchPort({ number, port, device, rack, edit, change }: PortProps) {
 /** A patch panel port: the switch port feeding it, and the device it's wired to. */
 function PanelPort({ store, number, port, device, rack, edit, change }: PortProps & { store: ProjectStore }) {
   const switches = rack.filter((d) => d.kind === 'Network Switch')
+  // The camera or office device this port is linked to; a port links to one at a time.
   const camera = cameraByID(store.project, port.cameraID)
+  const office = camera ? undefined : deviceByID(store.project, port.deviceID)
+  const linked = camera
+    ? { name: camera.name, ip: camera.ipAddress, mac: camera.macAddress, location: camera.coverageAreaLabel }
+    : office && { name: office.name, ip: office.ipAddress, mac: office.macAddress, location: office.locationLabel }
   const feed = switchPortPatchedTo(rack, device.id, number)
   const title = (item: RackDevice, switchPort: number) => {
     const target = item.ports[switchPort - 1]
@@ -205,26 +211,44 @@ function PanelPort({ store, number, port, device, rack, edit, change }: PortProp
           </optgroup>
         ))}
       </select>
-      <select aria-label={`Camera for panel port ${number}`} value={camera?.id ?? ''}
+      <select aria-label={`Camera for panel port ${number}`} title="Link this port to a camera or office device and fill in its details"
+        value={camera ? `camera:${camera.id}` : office ? `device:${office.id}` : ''}
         onChange={(e) => {
-          const chosen = cameraByID(store.project, e.target.value)
+          const [kind, id] = e.target.value.split(':')
+          const chosen = kind === 'camera' ? cameraByID(store.project, id) : undefined
+          const chosenDevice = kind === 'device' ? deviceByID(store.project, id) : undefined
           change((p) => {
-            if (!chosen) { delete p.cameraID; return }
-            p.cameraID = chosen.id
-            // Fills in what's blank from the camera.
-            p.connection ||= chosen.name
-            p.deviceAddress ||= chosen.ipAddress
-            p.macAddress ||= chosen.macAddress
-            p.location ||= chosen.coverageAreaLabel
+            delete p.cameraID
+            delete p.deviceID
+            const details = chosen
+              ? { name: chosen.name, ip: chosen.ipAddress, mac: chosen.macAddress, location: chosen.coverageAreaLabel }
+              : chosenDevice && { name: chosenDevice.name, ip: chosenDevice.ipAddress, mac: chosenDevice.macAddress, location: chosenDevice.locationLabel }
+            if (chosen) p.cameraID = chosen.id
+            if (chosenDevice) p.deviceID = chosenDevice.id
+            if (!details) return
+            // Fills in what's blank from the camera or device.
+            p.connection ||= details.name
+            p.deviceAddress ||= details.ip
+            p.macAddress ||= details.mac
+            p.location ||= details.location
           })
         }}>
-        <option value="">No camera</option>
-        {store.project.cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        <option value="">Not linked</option>
+        {!!store.project.cameras.length && (
+          <optgroup label="Cameras">
+            {store.project.cameras.map((c) => <option key={c.id} value={`camera:${c.id}`}>{c.name}</option>)}
+          </optgroup>
+        )}
+        {!!store.project.devices.length && (
+          <optgroup label="Office Devices">
+            {store.project.devices.map((d) => <option key={d.id} value={`device:${d.id}`}>{d.name}</option>)}
+          </optgroup>
+        )}
       </select>
-      {field('Device', 'connection', camera?.name || 'e.g. Lobby Dome')}
-      {field('IP Address', 'deviceAddress', camera?.ipAddress || 'e.g. 192.168.1.20')}
-      {field('MAC Address', 'macAddress', camera?.macAddress || 'e.g. 00:11:22:33:44:55')}
-      {field('Location', 'location', camera?.coverageAreaLabel || 'e.g. Warehouse, NE corner')}
+      {field('Device', 'connection', linked?.name || 'e.g. Lobby Dome')}
+      {field('IP Address', 'deviceAddress', linked?.ip || 'e.g. 192.168.1.20')}
+      {field('MAC Address', 'macAddress', linked?.mac || 'e.g. 00:11:22:33:44:55')}
+      {field('Location', 'location', linked?.location || 'e.g. Warehouse, NE corner')}
     </div>
   )
 }

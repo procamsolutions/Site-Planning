@@ -335,10 +335,17 @@ function registerIPC(): void {
     return written
   }
 
-  ipcMain.handle('export:csv', (event, csv, title) => {
+  ipcMain.handle('export:csv', (event, csv, title, schedule) => {
     const editor = senderOf(event)
     const content = check.text(csv, check.MAX_REPORT_CHARS)
-    return exportFile(editor, check.fileName(check.text(title, 10_000), ' Camera Schedule.csv'), 'csv', async () => content)
+    // Only the known schedules; anything else is refused rather than used in a file name.
+    const suffixes: Record<string, string> = {
+      camera: ' Camera Schedule.csv', device: ' Office Device Schedule.csv', rooms: ' Room Schedule.csv',
+      openings: ' Door and Window Schedule.csv', measurements: ' Measurement Report.csv',
+    }
+    if (schedule !== undefined && !Object.hasOwn(suffixes, schedule)) throw new Error('Invalid schedule')
+    const suffix = suffixes[schedule ?? 'camera']
+    return exportFile(editor, check.fileName(check.text(title, 10_000), suffix), 'csv', async () => content)
   })
 
   ipcMain.handle('export:pdf', (event, html, title) => {

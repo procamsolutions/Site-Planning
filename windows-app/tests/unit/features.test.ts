@@ -57,7 +57,7 @@ describe('site photos', () => {
 describe('rack port maps', () => {
   const devices = () => {
     const project = full()
-    return { cameras: project.cameras, rack: project.recorders[0].rackDevices }
+    return { cameras: project.cameras, rack: project.recorders[0].rackDevices, office: project.devices }
   }
 
   it('guards spreadsheet formulas in the CSV file and restores the text on import', () => {
@@ -70,11 +70,14 @@ describe('rack port maps', () => {
   })
 
   it('reads the data an Apple-exported PDF carries', async () => {
-    const { cameras, rack } = devices()
+    const { cameras, rack, office } = devices()
     const pdf = await PDFDocument.load(readFileSync(fixturePath('apple-portmap.pdf')), { updateMetadata: false })
     const csv = csvFromPDFSubject(pdf.getSubject())
-    expect(csv).toBe(portMapCSV(rack, cameras).slice(1)) // decoding drops the byte-order mark
-    expect(devicesFromCSV(csv, cameras).map((d) => d.name)).toEqual(rack.map((d) => d.name))
+    expect(csv).toBe(portMapCSV(rack, cameras, false, office).slice(1)) // decoding drops the byte-order mark
+    const imported = devicesFromCSV(csv, cameras, office)
+    expect(imported.map((d) => d.name)).toEqual(rack.map((d) => d.name))
+    // The office device link comes back by name.
+    expect(imported[1].ports[4].deviceID).toBe(office.find((d) => d.name === 'Front Desk Printer')!.id)
   })
 
   it('refuses other PDFs', () => {

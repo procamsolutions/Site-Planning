@@ -6,7 +6,7 @@ import {
   MeshBasicMaterial, MeshPhongMaterial, Object3D, PlaneGeometry, Quaternion, Scene, Shape, SphereGeometry, Sprite,
   SpriteMaterial, SRGBColorSpace, Texture, TorusGeometry, Vector3,
 } from 'three'
-import type { CameraNode, Door, Point, Project, RecorderNode, UUID, WallSegment, CableRun } from '../../shared/model/types'
+import type { CameraNode, Door, Point, Project, RecorderNode, UUID, WallSegment, WallWindow, CableRun } from '../../shared/model/types'
 import type { Selection } from '../../shared/editor/store'
 import {
   cablePath, cameraBasis, frustumCorners, lensPosition, scenePoint, wallAnchor, wiringCeiling, RACK_HEIGHT,
@@ -14,13 +14,16 @@ import {
 } from '../../shared/geometry/blueprint'
 import { planBounds, type Rect } from '../../shared/geometry/bounds'
 import { bands, pointFrom, visibility } from '../../shared/geometry/coverage'
-import { doorGeometry, doorHeight, doorLeaves, wallLength, wallPieces, wallsForCoverage, type DoorGeometry } from '../../shared/geometry/door'
+import { doorGeometry, doorHeight, doorLeaves, wallLength, wallPieces, wallsForCoverage, windowGeometry, windowHead, type DoorGeometry, type WindowGeometry } from '../../shared/geometry/door'
 import { floorOutlines } from '../../shared/geometry/floorOutline'
 import { defaultFloorID, elevationMeters, scopedToFloor } from '../../shared/model/floors'
 import { activeCameraCount } from '../../shared/model/project'
 import { CEILING_DROP_ROD_METERS } from '../../shared/editor/store'
 import { formatNumber } from '../../shared/export/format'
 import { cableColor } from '../colors'
+import { buildDeviceModel } from './devices'
+import { deviceKindTitle } from '../../shared/model/devices'
+import type { OfficeDevice } from '../../shared/model/types'
 
 export const PALETTE = {
   background: 0x0e1722, floor: 0x1e2e42, gridMinor: 0x2e4462, gridMajor: 0x47668f, wallSide: 0x223042, wallCap: 0xe6f2ff,
@@ -51,7 +54,7 @@ export interface SceneInput {
   underlay: Underlay | null
 }
 
-export interface Pick { kind: 'camera' | 'recorder' | 'wall' | 'cable' | 'door'; id: UUID }
+export interface Pick { kind: 'camera' | 'recorder' | 'device' | 'wall' | 'cable' | 'door' | 'window'; id: UUID }
 
 /** Textures kept between rebuilds: labels by their text, and the underlay. */
 export class TextureCache {
@@ -225,7 +228,7 @@ function slab(walls: WallSegment[], fallback: Rect | null): Object3D | null {
 
 // MARK: Walls and doors
 
-function wallNode(wall: WallSegment, doors: Door[]): Group {
+function wallNode(wall: WallSegment, doors: Door[], windows: WallWindow[] = []): Group {
   const node = new Group()
   node.userData.pick = { kind: 'wall', id: wall.id } satisfies Pick
   const length = wallLength(wall)
@@ -243,6 +246,11 @@ function wallNode(wall: WallSegment, doors: Door[]): Group {
       strip.rotation.y = angle
       node.add(strip)
     }
+    // Doors placed on a doorway still stand in it, at their own height.
+    for (const door of doors) {
+      const geometry = doorGeometry(door, wall)
+      if (geometry) node.add(doorNode(door, geometry, Math.min(doorHeight(door), wall.heightMeters)))
+    }
     return node
   }
 
@@ -259,15 +267,43 @@ function wallNode(wall: WallSegment, doors: Door[]): Group {
     planBox(a, b, bottom, top, thickness, [side, side, cap, side, side, side]),
     planBox(a, b, top - 0.0125, top + 0.0125, thickness + 0.02, trim, 0.01))
 
-  // Wall left standing around the doors, plus a header over each opening.
-  for (const piece of wallPieces(wall, doors)) block(piece.start, piece.end, 0, height)
+  // Wall left standing around the doors and windows, plus a header over each opening.
+  for (const piece of wallPieces(wall, doors, windows)) block(piece.start, piece.end, 0, height)
+  for (const win of windows) {
+    const geometry = windowGeometry(win, wall)
+    if (!geometry) continue
+    // Wall under the sill and over the head, with the glass between.
+    const sill = Math.min(Math.max(win.sillHeightMeters, 0), height)
+    const head = Math.min(Math.max(windowHead(win), sill), height)
+    if (sill > 0.02) block(geometry.jambStart, geometry.jambEnd, 0, sill)
+    if (height > head + 0.02) block(geometry.jambStart, geometry.jambEnd, head, height)
+    if (head > sill + 0.02) node.add(windowNode(win, geometry, sill, head))
+  }
   for (const door of doors) {
     const geometry = doorGeometry(door, wall)
     if (!geometry) continue
-    const top = Math.min(doorHeight(door), height)
+    // The door's own height (its inspector slider), up to the wall's set height. A low fence is
+    // drawn shorter than that, so a gate in it can stand taller than the fence.
+    const top = Math.min(doorHeight(door), wall.heightMeters)
     if (height > top + 0.02) block(geometry.jambStart, geometry.jambEnd, top, height)
     node.add(doorNode(door, geometry, top))
   }
+  return node
+}
+
+/** A window's glass pane, between its sill and head, with a frame bar at each. */
+function windowNode(win: WallWindow, geometry: WindowGeometry, sill: number, head: number): Group {
+  const node = new Group()
+  node.userData.pick = { kind: 'window', id: win.id } satisfies Pick
+  const glass = lit(new Color().setRGB(0.55, 0.75, 0.9, SRGBColorSpace))
+  glass.transparent = true
+  glass.opacity = 0.35
+  glass.depthWrite = false
+  glass.side = DoubleSide
+  const pane = planBox(geometry.jambStart, geometry.jambEnd, sill, head, 0.02, glass)
+  if (pane) { pane.renderOrder = 10; node.add(pane) }
+  const frame = constant(PALETTE.cyanTrim, { opacity: 0.9 })
+  for (const y of [sill, head]) add(node, planBox(geometry.jambStart, geometry.jambEnd, y - 0.0125, y + 0.0125, 0.05, frame))
   return node
 }
 
@@ -622,7 +658,7 @@ function buildFloor(
   floor: Project, project: Project, parent: Group, current: boolean, options: BlueprintOptions,
   selection: Selection | null, textures: TextureCache,
 ): void {
-  for (const wall of floor.walls) parent.add(wallNode(wall, floor.doors.filter((d) => d.wallID === wall.id)))
+  for (const wall of floor.walls) parent.add(wallNode(wall, floor.doors.filter((d) => d.wallID === wall.id), (floor.windows ?? []).filter((w) => w.wallID === wall.id)))
   if (current) {
     // Cameras see through doorways and openings.
     const walls = wallsForCoverage(floor)
@@ -631,17 +667,28 @@ function buildFloor(
   if (options.showWiring) {
     const ceiling = wiringCeiling(floor.walls)
     for (const run of floor.cableRuns) {
-      const cameraHeight = project.cameras.find((c) => c.id === run.cameraID)?.mountingHeightMeters ?? ceiling
+      const cameraHeight = project.cameras.find((c) => c.id === run.cameraID)?.mountingHeightMeters
+        ?? project.devices.find((d) => d.id === run.deviceID)?.mountingHeightMeters ?? ceiling
       const rackHeight = project.recorders.find((r) => r.id === run.recorderID)?.rackHeightMeters ?? RACK_HEIGHT
       parent.add(cableNode(run, cameraHeight, rackHeight, ceiling, options.elevatedCableRouting))
     }
   }
   const showLabels = options.showLabels && current
-  const is = (kind: 'camera' | 'recorder', id: UUID) => current && selection?.kind === kind && selection.id === id
+  const is = (kind: 'camera' | 'recorder' | 'device', id: UUID) => current && selection?.kind === kind && selection.id === id
   for (const recorder of floor.recorders) {
     parent.add(recorderNode(recorder, activeCameraCount(project, recorder), is('recorder', recorder.id), showLabels, textures))
   }
   for (const camera of floor.cameras) parent.add(cameraNode(camera, floor.walls, is('camera', camera.id), showLabels, textures))
+  for (const device of floor.devices) parent.add(deviceNode(device, floor.walls, is('device', device.id), showLabels, textures))
+}
+
+/** An office device: its own model for each kind, with a label. */
+function deviceNode(device: OfficeDevice, walls: WallSegment[], selected: boolean, showLabel: boolean, textures: TextureCache): Group {
+  const model = buildDeviceModel(device, walls, selected)
+  model.node.userData.pick = { kind: 'device', id: device.id } satisfies Pick
+  overlayOnly(model.ring)
+  if (showLabel) model.node.add(label([device.name, deviceKindTitle(device), device.ipAddress || 'No IP'], model.labelAnchor, textures))
+  return model.node
 }
 
 /** Frees the GPU memory of a built scene (cached textures stay). */

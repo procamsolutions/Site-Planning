@@ -14,11 +14,13 @@ import { MapControls } from './MapControls'
 import { isMouseWheel } from '../wheel'
 import { planBounds } from '../../shared/geometry/bounds'
 import { DORI_LEVELS, DORI_PPM } from '../../shared/geometry/optics'
-import { metersAndFeet, formatNumber } from '../../shared/export/format'
+import { formatNumber } from '../../shared/export/format'
+import { formatLength } from '../../shared/model/units'
 import { totalLengthMeters } from '../../shared/model/project'
 import { CABLE_STYLE, DORI_COLORS, automaticWallColor, cableColor, css } from '../colors'
 import type { FloorPlanImage } from '../floorplan'
-import { PlanOverlay, Tag } from './PlanOverlay'
+import { DeviceMarker, PlanOverlay, Tag } from './PlanOverlay'
+import { SmartMeasureLayer } from './SmartMeasure'
 
 const WALL_JOIN = 12
 const CAMERA_SNAP = 20
@@ -298,10 +300,12 @@ export function Canvas({ store, image, loadFailed, onImport, onDropFile, command
               <PlanOverlay
                 plan={store.floorProject} project={project} toView={toView} size={size}
                 showCoverage={store.showCoverage} showCallouts={store.showCameraCallouts} showBadges={store.showRecorderBadges}
+                showDeviceCallouts={store.showDeviceCallouts}
                 selection={store.selection} selectedWalls={store.selectedWallIDs} tool={store.tool} routing={store.isRoutingCable}
                 otherWalls={store.otherFloorsWalls}
               />
               <OtherFloorEndpoints store={store} toView={toView} />
+              <SmartMeasureLayer store={store} toView={toView} />
               <HoverTag store={store} toView={toView} />
               <Draft store={store} toView={toView} shift={shift} metersFor={metersFor} />
             </>
@@ -364,7 +368,7 @@ function FloorImage({ store, image }: { store: ProjectStore; image: FloorPlanIma
 /** While routing, devices on other floors appear faded and can be the cable's other end. */
 function OtherFloorEndpoints({ store, toView }: { store: ProjectStore; toView: (p: Point) => Point }) {
   if (store.tool !== 'cable') return null
-  const { cameras, recorders } = store.otherFloorsDevices
+  const { cameras, recorders, devices } = store.otherFloorsDevices
   const marker = (kind: 'camera' | 'recorder', device: { id: string; name: string; floorID?: string; position: Point }) => {
     const [x, y] = toView(device.position)
     return (
@@ -375,7 +379,21 @@ function OtherFloorEndpoints({ store, toView }: { store: ProjectStore; toView: (
       </g>
     )
   }
-  return <>{recorders.map((r) => marker('recorder', r))}{cameras.map((c) => marker('camera', c))}</>
+  return (
+    <>
+      {recorders.map((r) => marker('recorder', r))}
+      {cameras.map((c) => marker('camera', c))}
+      {devices.map((d) => {
+        const [x, y] = toView(d.position)
+        return (
+          <g key={d.id}>
+            <DeviceMarker device={d} x={x} y={y} selected={false} callout={false} faded />
+            <Tag at={[x, y + 40]} text={store.floorLabel(d.floorID) ?? ''} />
+          </g>
+        )
+      })}
+    </>
+  )
 }
 
 function HoverTag({ store, toView }: { store: ProjectStore; toView: (p: Point) => Point }) {
@@ -385,7 +403,7 @@ function HoverTag({ store, toView }: { store: ProjectStore; toView: (p: Point) =
     r.waypoints.slice(1).some((b, i) => segmentDistance(cursor, toView(r.waypoints[i]), toView(b)) <= 8))
   const middle = run && !store.isSelected('cable', run.id) && routeMidpoint(run.waypoints)
   if (!run || !middle) return null
-  return <Tag at={toView(middle)} text={`${run.cableType} · ${metersAndFeet(totalLengthMeters(run))}`} dot={cableColor(run)} />
+  return <Tag at={toView(middle)} text={`${run.cableType} · ${formatLength(totalLengthMeters(run))}`} dot={cableColor(run)} />
 }
 
 /** Previews of the wall, cable or reference line being drawn. */
@@ -406,7 +424,7 @@ function Draft({ store, toView, shift, metersFor }: {
           <polyline points={points([store.pendingWallStart, cursor])} strokeWidth={4} strokeLinecap="round" opacity={0.85}
             stroke={css(store.newWallColor ?? automaticWallColor(store.project.canvasMode, store.newWallKind))}
             strokeDasharray={store.newWallKind === 'Doorway' ? '10 6' : store.newWallKind === 'Low Fence' ? '0.5 7' : undefined} />
-          <Tag at={tagAt(cursor)} text={metersAndFeet(routeLength([store.pendingWallStart, cursor]))} />
+          <Tag at={tagAt(cursor)} text={formatLength(routeLength([store.pendingWallStart, cursor]))} />
         </>
       )}
       {store.isRoutingCable && (
@@ -417,7 +435,7 @@ function Draft({ store, toView, shift, metersFor }: {
             <circle cx={toView(store.pendingCablePoints[0])[0]} cy={toView(store.pendingCablePoints[0])[1]} r={22} fill="none"
               stroke={draftColor} strokeWidth={3} />
           )}
-          {cursor && <Tag at={tagAt(cursor)} text={metersAndFeet(routeLength(cableDraft))} />}
+          {cursor && <Tag at={tagAt(cursor)} text={formatLength(routeLength(cableDraft))} />}
         </>
       )}
       {start && end && (
@@ -425,7 +443,7 @@ function Draft({ store, toView, shift, metersFor }: {
           <polyline points={points([start, end])} stroke="#ff3b30" strokeWidth={2} strokeDasharray="8 4" />
           {[start, end].map((p, i) => <circle key={i} cx={toView(p)[0]} cy={toView(p)[1]} r={4} fill="#ff3b30" />)}
           <Tag solid at={[(toView(start)[0] + toView(end)[0]) / 2, (toView(start)[1] + toView(end)[1]) / 2 - 6]}
-            text={`${distance(start, end).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m`} />
+            text={formatLength(distance(start, end), 2)} />
         </>
       )}
     </g>

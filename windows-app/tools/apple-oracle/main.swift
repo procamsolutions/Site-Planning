@@ -113,6 +113,10 @@ func fullProject() -> ProjectModel {
         Door(id: uid(52), wallID: uid(31), kind: .garage, widthMeters: 2.7, centerOffsetMeters: 3, heightMeters: 2.6),
         Door(id: uid(53), wallID: uid(32), kind: .opening, widthMeters: 1, centerOffsetMeters: 6),
     ]
+    p.windows = [
+        WallWindow(id: uid(54), wallID: uid(30), widthMeters: 1.5, centerOffsetMeters: 13),
+        WallWindow(id: uid(55), wallID: uid(31), widthMeters: 1, centerOffsetMeters: 4, sillHeightMeters: 1.1, heightMeters: 0.8),
+    ]
     p.cameras[0].logins = [DeviceLogin(id: uid(60), role: "Admin", username: "fixture-user", password: "not-a-real-password")]
     p.cameras[0].macAddress = "00:00:5E:00:53:01"
     p.cameras[0].serialNumber = "FIXTURE-SN-1"
@@ -135,6 +139,7 @@ func fullProject() -> ProjectModel {
     panel.id = uid(71)
     panel.ports[2] = RackPort(connection: "Camera 1", cameraID: uid(20), deviceAddress: "192.0.2.21",
                               macAddress: "00:00:5E:00:53:01", location: "Bay, north corner")
+    panel.ports[4] = RackPort(connection: "Front Desk Printer", deviceID: uid(90), deviceAddress: "192.0.2.40")
     toggle.ports[0].patchPanelID = uid(71)
     toggle.ports[0].patchPanelPort = 3
     toggle.ports[7].connection = "Uplink to NVR"
@@ -145,11 +150,32 @@ func fullProject() -> ProjectModel {
         CableRun(id: uid(42), recorderID: uid(10), cameraID: uid(22),
                  waypoints: [CGPoint(x: 3, y: 3), CGPoint(x: 5, y: 5)], cableType: .fiber, verticalRunMeters: 6.5, floorID: uid(2)),
     ]
+    // Office devices: a printer wired to the NVR, a ceiling access point, and a custom "Other".
+    var printer = OfficeDevice(name: "Front Desk Printer", kind: .printer, position: CGPoint(x: 6, y: 8))
+    printer.id = uid(90)
+    printer.floorID = uid(1)
+    printer.locationLabel = "Reception"
+    printer.ipAddress = "192.0.2.40"
+    printer.macAddress = "00:00:5E:00:53:40"
+    printer.jackLabel = "D-104"
+    printer.notes = "Toner, \"high yield\""
+    var accessPoint = OfficeDevice(name: "Access Point 1", kind: .accessPoint, position: CGPoint(x: 9, y: 9))
+    accessPoint.id = uid(91)
+    accessPoint.floorID = uid(2)
+    var clock = OfficeDevice(name: "Time Clock", kind: .other, position: CGPoint(x: 12, y: 3))
+    clock.id = uid(92)
+    clock.floorID = uid(1)
+    clock.customKindName = "Time Clock"
+    clock.ipAddress = "=1+1"
+    p.devices = [clock, printer, accessPoint]
+    p.cableRuns.append(CableRun(id: uid(43), recorderID: uid(10), deviceID: uid(90),
+                                waypoints: [CGPoint(x: 3, y: 3), CGPoint(x: 6, y: 8)], verticalRunMeters: 0.75, floorID: uid(1)))
     let jpeg = SitePhoto.normalizedJPEG(from: imageData(.png, width: 320, height: 240))!
     p.photos = [
         SitePhoto(id: uid(80), imageData: jpeg, caption: "Front gate", addedAt: fixedDate,
                   position: CGPoint(x: 2.5, y: 7), floorID: uid(1), subject: .camera(uid(20))),
         SitePhoto(id: uid(81), imageData: jpeg, addedAt: fixedDate, subject: .recorder(uid(10))),
+        SitePhoto(id: uid(82), imageData: jpeg, caption: "Printer label", addedAt: fixedDate, subject: .device(uid(90))),
     ]
     return p
 }
@@ -258,6 +284,7 @@ func referenceValues() -> [String: Any] {
         let schedule = InstallationSchedule(project: project)
         return (name, [
             "cameraCSV": schedule.cameraCSV(),
+            "deviceCSV": schedule.deviceCSV(),
             "cables": schedule.cables.map { ["from": $0.from, "to": $0.to, "routed": $0.routedMeters, "total": $0.totalMeters] as [String: Any] },
             "totals": schedule.cableTotals.map { ["type": $0.type.rawValue, "meters": $0.totalMeters, "boxes": $0.boxes] as [String: Any] },
             "recorderCable": schedule.recorders.map(\.cableMeters),
@@ -314,7 +341,7 @@ func referenceValues() -> [String: Any] {
         "names": names,
         "sortedNames": sortedNames,
         "schedules": schedules,
-        "portMapCSV": PortMapDocument.csv(for: rack, cameras: full.cameras),
+        "portMapCSV": PortMapDocument.csv(for: rack, cameras: full.cameras, officeDevices: full.devices),
         "blueprint": ["bases": bases, "frustums": frustums, "paths": paths, "orbit": orbitSteps] as [String: Any],
         "bounds": { () -> [Double] in
             let r = BlueprintGeometry.planBounds(of: full, margin: 2)
@@ -360,19 +387,23 @@ do {
     case "camera-csv":
         let project = try CamPlanFile.decode(try Data(contentsOf: URL(fileURLWithPath: args[2])))
         FileHandle.standardOutput.write(Data(InstallationSchedule(project: project).cameraCSV().utf8))
+    case "device-csv":
+        let project = try CamPlanFile.decode(try Data(contentsOf: URL(fileURLWithPath: args[2])))
+        FileHandle.standardOutput.write(Data(InstallationSchedule(project: project).deviceCSV().utf8))
     case "portmap-import":
-        let cameras = try CamPlanFile.decode(try Data(contentsOf: URL(fileURLWithPath: args[3]))).cameras
-        let devices = try PortMapDocument.devices(fromFileAt: URL(fileURLWithPath: args[2]), cameras: cameras)
-        FileHandle.standardOutput.write(Data(PortMapDocument.csv(for: devices, cameras: cameras).utf8))
+        let project = try CamPlanFile.decode(try Data(contentsOf: URL(fileURLWithPath: args[3])))
+        let devices = try PortMapDocument.devices(fromFileAt: URL(fileURLWithPath: args[2]), cameras: project.cameras,
+                                                  officeDevices: project.devices)
+        FileHandle.standardOutput.write(Data(PortMapDocument.csv(for: devices, cameras: project.cameras, officeDevices: project.devices).utf8))
     case "portmap-pdf":
         let project = try CamPlanFile.decode(try Data(contentsOf: URL(fileURLWithPath: args[2])))
         let recorder = project.recorders.first { !$0.rackDevices.isEmpty }!
         try MainActor.assumeIsolated {
             PortMapDocument.pdf(for: recorder.rackDevices, recorderName: recorder.name,
-                                projectName: project.name, cameras: project.cameras)
+                                projectName: project.name, cameras: project.cameras, officeDevices: project.devices)
         }.write(to: URL(fileURLWithPath: args[3]))
     default:
-        FileHandle.standardError.write(Data("usage: oracle fixtures|reference|canon|image-size|camera-csv|portmap-import|portmap-pdf\n".utf8))
+        FileHandle.standardError.write(Data("usage: oracle fixtures|reference|canon|image-size|camera-csv|device-csv|portmap-import|portmap-pdf\n".utf8))
         exit(2)
     }
 } catch {

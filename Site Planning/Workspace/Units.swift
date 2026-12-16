@@ -35,8 +35,9 @@ final class UnitSettings {
 
 /// Converts and formats lengths (stored in meters) for display in the current unit system.
 enum LengthFormatting {
-    static let feetPerMeter = CableRun.metersToFeet
-    static let inchesPerMeter = CableRun.metersToFeet * 12
+    /// Exact (an international foot is 0.3048 m), so typed feet round-trip to the same meters.
+    static let feetPerMeter = 1 / 0.3048
+    static let inchesPerMeter = feetPerMeter * 12
 
     static var system: UnitSystem { UnitSettings.shared.system }
 

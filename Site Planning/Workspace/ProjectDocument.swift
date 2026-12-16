@@ -139,6 +139,7 @@ extension ProjectModel {
         case .wall(let id): walls.contains { $0.id == id }
         case .photo(let id): photos.contains { $0.id == id }
         case .door(let id): doors.contains { $0.id == id }
+        case .window(let id): windows.contains { $0.id == id }
         }
     }
 }

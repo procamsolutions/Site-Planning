@@ -84,6 +84,8 @@ struct WallInspector: View {
                 LabeledContent("Length", value: LengthFormatting.length(wall.lengthMeters, fractionDigits: 2))
             }
 
+            ExactLengthSection(wall: wall, store: store)
+
             Section {
                 SliderRow(title: "Thickness", value: $wall.thicknessMeters, range: ProjectStore.wallThicknessRange, step: 0.01, isSmall: true)
                 SliderRow(title: "Height", value: $wall.heightMeters, range: 0.5...10, step: 0.05)
@@ -166,6 +168,8 @@ struct DoorInspector: View {
                 }
             }
 
+            ExactOpeningSection(id: door.id, width: door.widthMeters, height: door.effectiveHeightMeters, offset: door.centerOffsetMeters, store: store)
+
             Section {
                 if let wall {
                     // Slides the door's center between the wall's start and end; the plan updates live.
@@ -206,6 +210,74 @@ struct DoorInspector: View {
 
             Section {
                 DeleteSelectionButton(title: "Delete Door", store: store)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct WindowInspector: View {
+    @Binding var window: WallWindow
+    var store: ProjectStore
+
+    var body: some View {
+        let wall = store.project.walls.first { $0.id == window.wallID }
+        let wallHeight = wall?.heightMeters ?? 2.8
+        Form {
+            ExactOpeningSection(id: window.id, width: window.widthMeters, height: window.heightMeters, sill: window.sillHeightMeters, offset: window.centerOffsetMeters, store: store)
+
+            Section {
+                if let wall {
+                    let half = min(window.widthMeters, wall.lengthMeters) / 2
+                    let range = half...max(half, wall.lengthMeters - half)
+                    SliderRow(title: "From Wall Start", value: $window.centerOffsetMeters, range: range, step: 0.05)
+                }
+                SliderRow(
+                    title: "Width",
+                    value: Binding(
+                        get: { window.widthMeters },
+                        set: { width in
+                            window.widthMeters = width
+                            // Keep the wider window fully on its wall.
+                            if let wall {
+                                let half = min(width, wall.lengthMeters) / 2
+                                window.centerOffsetMeters = min(max(window.centerOffsetMeters, half), max(half, wall.lengthMeters - half))
+                            }
+                        }
+                    ),
+                    range: 0.3...max(0.4, min(wall?.lengthMeters ?? 6, 6)),
+                    step: 0.05
+                )
+                SliderRow(
+                    title: "Sill Height",
+                    value: Binding(
+                        get: { window.sillHeightMeters },
+                        set: { sill in
+                            window.sillHeightMeters = sill
+                            // The window stays below the top of its wall.
+                            window.heightMeters = min(window.heightMeters, max(wallHeight - sill, 0.2))
+                        }
+                    ),
+                    range: 0...max(0.1, wallHeight - 0.3),
+                    step: 0.05
+                )
+                SliderRow(
+                    title: "Height",
+                    value: $window.heightMeters,
+                    range: 0.2...max(0.3, wallHeight - window.sillHeightMeters),
+                    step: 0.05
+                )
+                Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(window.wallID) }
+            } header: {
+                Text("Window")
+            } footer: {
+                Text("Windows block camera coverage, like the wall around them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                DeleteSelectionButton(title: "Delete Window", store: store)
             }
         }
         .formStyle(.grouped)

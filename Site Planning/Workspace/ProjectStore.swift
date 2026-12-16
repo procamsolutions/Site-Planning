@@ -80,11 +80,12 @@ enum CanvasSelection: Hashable {
     case wall(UUID)
     case photo(UUID)
     case door(UUID)
+    case window(UUID)
 
     /// Items that can be dragged to a new spot on the plan.
     var isMovable: Bool {
         switch self {
-        case .camera, .recorder, .device, .door: true
+        case .camera, .recorder, .device, .door, .window: true
         case .cable, .wall, .photo: false
         }
     }
@@ -119,6 +120,9 @@ final class ProjectStore {
     @ObservationIgnored var pendingUndoBaseline: ProjectModel?
     @ObservationIgnored var pendingUndoCommit: Task<Void, Never>?
     @ObservationIgnored var isRestoringUndoState = false
+
+    /// Smart Measure: exact dimensions, captured readings and guided surveys.
+    let smart = SmartMeasureModel()
 
     /// Presents the Export Installation Package sheet.
     var isExportSheetPresented = false
@@ -198,6 +202,8 @@ final class ProjectStore {
     var newCableColor: PlanColor?
     /// Kind of door the Add Door tool places.
     var newDoorKind: DoorKind = .single
+    /// The Add Door tool places a window instead of a door.
+    var placesWindow = false
     /// Mount for cameras placed with Add Camera.
     var newCameraMount: NewCameraMount = .auto
     /// Kind of device the Add Office Device tool places.
@@ -205,6 +211,10 @@ final class ProjectStore {
 
     // MARK: 3D blueprint
     var viewMode: WorkspaceViewMode = .plan
+    /// A floor-plan recognition run is in progress.
+    var isRecognizingPlan = false
+    /// What the last Build Walls and Doors found, or why it couldn't, for the summary alert.
+    var planBuildReport: PlanBuildReport?
     var blueprintOptions = BlueprintOptions()
     /// Shows the selected camera's simulated first-person feed in the inspector.
     var isCameraFeedPreviewActive = false
@@ -275,6 +285,7 @@ final class ProjectStore {
         project.assignMissingFloors()
         self.project = project
         currentFloorID = project.defaultFloorID
+        smart.store = self
         floorPlanViewport.rotation = CGFloat(project.floorPlanRotationDegrees * .pi / 180)
         reloadFloorPlanImage()
     }
@@ -385,6 +396,7 @@ final class ProjectStore {
                 return "Click to add bends (⇧ 45°) · click a camera, device or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
         case .door:
+            if placesWindow { return "Click on a wall to add a window · drag it along the wall · set its sill and height in the inspector" }
             return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
         case .reference:
             return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
@@ -548,6 +560,16 @@ final class ProjectStore {
         }
         if let door = doors.min(by: { $0.1 < $1.1 }) { return door.0 }
 
+        let windows: [(CanvasSelection, Double)] = plan.windows.compactMap { window in
+            guard let wall = plan.walls.first(where: { $0.id == window.wallID }),
+                  let geometry = WindowGeometry(window: window, wall: wall) else { return nil }
+            let center = CGPoint(x: (geometry.jambStart.x + geometry.jambEnd.x) / 2, y: (geometry.jambStart.y + geometry.jambEnd.y) / 2)
+            let reach = max(deviceRadius, window.widthMeters / 2)
+            let d = distance(center, point)
+            return d <= reach ? (.window(window.id), d) : nil
+        }
+        if let window = windows.min(by: { $0.1 < $1.1 }) { return window.0 }
+
         func segmentDistance(_ a: CGPoint, _ b: CGPoint) -> Double {
             let dx = b.x - a.x, dy = b.y - a.y
             let lengthSquared = dx * dx + dy * dy
@@ -568,6 +590,7 @@ final class ProjectStore {
     /// the wall was clicked. Returns `false` (and adds nothing) when no wall is that close.
     @discardableResult
     func addDoor(near point: CGPoint, radius: Double) -> Bool {
+        if placesWindow { return addWindow(near: point, radius: radius) }
         guard let (wall, offset) = nearestWall(to: point, radius: max(radius, 0.05)) else { return false }
         let width = min(newDoorKind.defaultWidthMeters, wall.lengthMeters)
         let door = Door(
@@ -576,6 +599,25 @@ final class ProjectStore {
         )
         project.doors.append(door)
         selection = .door(door.id)
+        return true
+    }
+
+    /// Puts a new window on the nearest wall within `radius` meters, centered where the wall was
+    /// clicked. Returns `false` (and adds nothing) when no wall is that close.
+    @discardableResult
+    func addWindow(near point: CGPoint, radius: Double) -> Bool {
+        guard let (wall, offset) = nearestWall(to: point, radius: max(radius, 0.05)) else { return false }
+        let width = min(WallWindow.defaultWidthMeters, wall.lengthMeters)
+        // Keep the window below the top of its wall.
+        let sill = min(WallWindow.defaultSillHeightMeters, max(wall.heightMeters - WallWindow.defaultHeightMeters - 0.1, 0))
+        let height = min(WallWindow.defaultHeightMeters, max(wall.heightMeters - sill - 0.1, 0.2))
+        let window = WallWindow(
+            wallID: wall.id, widthMeters: width,
+            centerOffsetMeters: min(max(offset, width / 2), wall.lengthMeters - width / 2),
+            sillHeightMeters: sill, heightMeters: height
+        )
+        project.windows.append(window)
+        selection = .window(window.id)
         return true
     }
 
@@ -824,6 +866,17 @@ final class ProjectStore {
             let half = project.doors[index].widthMeters / 2
             project.doors[index].centerOffsetMeters = min(max(t * wall.lengthMeters, half), wall.lengthMeters - half)
             return
+        case .window(let id):
+            // Windows slide along their own wall, like doors.
+            guard let index = project.windows.firstIndex(where: { $0.id == id }),
+                  let wall = project.walls.first(where: { $0.id == project.windows[index].wallID }) else { return }
+            let dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y
+            let lengthSquared = dx * dx + dy * dy
+            guard lengthSquared > 0 else { return }
+            let t = Double(((point.x - wall.start.x) * dx + (point.y - wall.start.y) * dy) / lengthSquared)
+            let half = project.windows[index].widthMeters / 2
+            project.windows[index].centerOffsetMeters = min(max(t * wall.lengthMeters, half), wall.lengthMeters - half)
+            return
         case .cable, .wall:
             return
         }
@@ -862,11 +915,14 @@ final class ProjectStore {
             let ids = selectedWallIDs
             project.walls.removeAll { ids.contains($0.id) }
             project.doors.removeAll { ids.contains($0.wallID) }
+            project.windows.removeAll { ids.contains($0.wallID) }
         case .photo(let id):
             project.photos.removeAll { $0.id == id }
             thumbnailCache[id] = nil
         case .door(let id):
             project.doors.removeAll { $0.id == id }
+        case .window(let id):
+            project.windows.removeAll { $0.id == id }
         }
         self.selection = nil
     }
@@ -964,7 +1020,20 @@ final class ProjectStore {
 
     // MARK: Calibration
 
+    /// Set when applying the scale would change dimensions the user locked or verified; the
+    /// sidebar asks first.
+    var calibrationWarningCount: Int?
+
+    /// The "Apply Scale" button: applies at once, or asks first when verified or locked
+    /// dimensions would be rescaled.
+    func requestCalibration() {
+        guard canApplyCalibration else { return }
+        let count = project.verifiedDimensionCount
+        if count > 0 { calibrationWarningCount = count } else { applyCalibration() }
+    }
+
     func applyCalibration() {
+        calibrationWarningCount = nil
         guard canApplyCalibration, let measured = referenceLengthMeters else { return }
         let pixelDistance = measured * project.pixelsPerMeter
         project.recalibrateKeepingPixelPositions(
@@ -1057,6 +1126,7 @@ final class ProjectStore {
         updated.floors.removeAll { $0.id == floorID }
         updated.walls.removeAll { wallIDs.contains($0.id) }
         updated.doors.removeAll { wallIDs.contains($0.wallID) }
+        updated.windows.removeAll { wallIDs.contains($0.wallID) }
         updated.cameras.removeAll { cameraIDs.contains($0.id) }
         updated.recorders.removeAll { recorderIDs.contains($0.id) }
         updated.devices.removeAll { deviceIDs.contains($0.id) }

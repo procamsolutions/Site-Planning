@@ -55,6 +55,11 @@ struct ContentView: View {
             }
             #endif
             ToolbarItem {
+                Toggle("Smart Measure", systemImage: "ruler", isOn: Bindable(store.smart).isActive)
+                    .toggleStyle(.button)
+                    .help("Open Smart Measure: exact dimensions, captured readings and guided room surveys")
+            }
+            ToolbarItem {
                 Menu("Display", systemImage: "eye") {
                     Toggle("Coverage Cones", systemImage: "camera.metering.center.weighted", isOn: $store.showCoverage)
                     Toggle("Camera Callouts", systemImage: "text.bubble", isOn: $store.showCameraCallouts)
@@ -100,6 +105,11 @@ struct ContentView: View {
         } message: {
             Text(store.importErrorMessage ?? "")
         }
+        .alert(store.planBuildReport?.title ?? "", isPresented: planBuildReportBinding, presenting: store.planBuildReport) { _ in
+            Button("OK") {}
+        } message: { report in
+            Text(report.message)
+        }
         .onChange(of: store.selection) { _, selection in
             if selection != nil { isInspectorPresented = true }
         }
@@ -130,6 +140,13 @@ struct ContentView: View {
                 Task { @MainActor in store.addPhotos([data], linkedTo: subject) }
             }
         }
+    }
+
+    private var planBuildReportBinding: Binding<Bool> {
+        Binding(
+            get: { store.planBuildReport != nil },
+            set: { if !$0 { store.planBuildReport = nil } }
+        )
     }
 
     private var importErrorBinding: Binding<Bool> {

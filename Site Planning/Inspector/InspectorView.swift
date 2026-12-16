@@ -5,6 +5,16 @@ struct InspectorView: View {
     var store: ProjectStore
 
     var body: some View {
+        VStack(spacing: 0) {
+            if store.smart.isActive {
+                SmartMeasurePanel(store: store)
+                Divider()
+            }
+            selectionEditor
+        }
+    }
+
+    @ViewBuilder private var selectionEditor: some View {
         Group {
             switch store.selection {
             case .camera(let id):
@@ -32,6 +42,10 @@ struct InspectorView: View {
             case .door(let id):
                 if let door = store.binding(for: id, in: \.doors) {
                     DoorInspector(door: door, store: store)
+                }
+            case .window(let id):
+                if let window = store.binding(for: id, in: \.windows) {
+                    WindowInspector(window: window, store: store)
                 }
             case .photo(let id):
                 if let photo = store.binding(for: id, in: \.photos) {
