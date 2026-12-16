@@ -16,6 +16,7 @@ import { analyzeRoom, type RoomCompleteness } from '../geometry/smart/advisor'
 import { nextPending, surveyItems, type SurveyItem } from '../geometry/smart/survey'
 import { newSession, processReading, type CaptureSession, type MeasurementEvent } from '../geometry/smart/pipeline'
 import { KeyboardMeasurementProvider, ReekonMeasurementProvider, SimulatedMeasurementProvider, type ProviderStatus } from '../geometry/smart/providers'
+import { HueparProvider, type HueparPanelState, type HueparPeripheral } from '../geometry/smart/hueparProvider'
 
 interface Host { project: Project; currentFloorID: UUID | undefined; commit(next: Project, ownStep?: boolean): void; changed(): void }
 
@@ -40,14 +41,20 @@ export class SmartMeasure {
   /** The last reading a refused edit kept, so "Replace existing" can retry it. */
   lastRefused?: Reading
   simulatedStatus: ProviderStatus = { state: 'disconnected' }
+  /** The Huepar laser meter: connection, found devices, model, last reading, recording. */
+  hueparState: HueparPanelState = { status: { state: 'disconnected' }, devices: [], recording: false, logCount: 0, verified: false }
 
   readonly keyboard = new KeyboardMeasurementProvider()
   readonly simulated = new SimulatedMeasurementProvider()
   readonly reekon = new ReekonMeasurementProvider()
+  readonly huepar = new HueparProvider()
 
   constructor(private host: Host, private now: () => number = () => Date.now() / 1000) {
     this.keyboard.now = now
     this.simulated.now = now
+    this.huepar.now = now
+    this.huepar.onEvent = (e) => this.receive(e)
+    this.huepar.onChange = (s) => { this.hueparState = s; this.host.changed() }
     this.keyboard.onEvent = (e) => this.receive(e)
     this.simulated.onEvent = (e) => this.receive(e)
     this.simulated.onStatus = (s) => { this.simulatedStatus = s; this.host.changed() }
@@ -323,6 +330,11 @@ export class SmartMeasure {
 
   connectSimulated() { this.simulated.connect() }
   disconnectSimulated() { this.simulated.disconnect() }
+  connectHuepar() { this.huepar.connect() }
+  disconnectHuepar() { this.huepar.disconnect() }
+  selectHuepar(device: HueparPeripheral) { this.huepar.select(device) }
+  /** Asks the meter for one reading, the same as pressing its button. */
+  measureWithHuepar() { this.huepar.measure() }
   play(scenario: string) { this.simulated.play(SimulatedMeasurementProvider.scenario(scenario)); this.notify() }
 
   /** Characters from the dedicated capture field (a Bluetooth keyboard-mode device types here). */

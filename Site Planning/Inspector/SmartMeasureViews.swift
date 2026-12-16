@@ -309,6 +309,7 @@ struct SmartMeasurePanel: View {
                 Label("REEKON T1R native Bluetooth — not available. \(why)", systemImage: "antenna.radiowaves.left.and.right.slash")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            HueparDeviceRow(smart: smart)
             #if DEBUG
             GroupBox("Developer: simulated device") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -375,5 +376,91 @@ struct SmartMeasurePanel: View {
 
     private func icon(_ s: SurveyItem.State) -> String {
         switch s { case .done: "checkmark.circle.fill"; case .skipped: "forward.circle"; case .pending: "circle" }
+    }
+}
+
+
+/// The Huepar laser meter: connect, take a reading from the app, and record raw frames so the
+/// decoder can be checked against a real unit.
+struct HueparDeviceRow: View {
+    let smart: SmartMeasureModel
+    @State private var screenNote = ""
+
+    private var state: HueparPanelState { smart.hueparState }
+    private var isConnected: Bool { state.status == .connected }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Huepar laser (S120-BT)", systemImage: "dot.radiowaves.left.and.right").font(.caption.weight(.semibold))
+            switch state.status {
+            case .connected:
+                connectedBody
+            case .connecting:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(state.devices.isEmpty ? "Looking for the meter… turn it on and keep it close." : "Choose your meter:").font(.caption)
+                }
+                ForEach(state.devices) { device in
+                    Button("Connect to \(device.name)") { smart.selectHuepar(device) }
+                        .font(.caption).smartTouchTarget()
+                        .accessibilityLabel("Connect to \(device.name)")
+                }
+                Button("Cancel") { smart.disconnectHuepar() }.font(.caption).smartTouchTarget()
+            case .unavailable(let why):
+                Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Try Again") { smart.connectHuepar() }.font(.caption).smartTouchTarget()
+            case .disconnected:
+                Button("Connect Laser Meter") { smart.connectHuepar() }.font(.caption).smartTouchTarget()
+                Text("Turn the meter on first. The first time, the system asks to allow Bluetooth.").font(.caption2).foregroundStyle(.secondary)
+            }
+            if let notice = state.notice {
+                Label(notice, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            recording
+        }
+    }
+
+    @ViewBuilder private var connectedBody: some View {
+        Text("Connected\(state.connectedName.map { " to \($0)" } ?? "")\(state.model.map { " · \($0)" } ?? "")\(state.firmware.map { " · firmware \($0)" } ?? "")")
+            .font(.caption).foregroundStyle(.secondary)
+        if !state.verified {
+            Label("Not yet verified for this model. Compare each reading with the meter's screen.", systemImage: "questionmark.circle")
+                .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+            Button { smart.measureWithHuepar() } label: { Label("Measure", systemImage: "scope") }
+                .buttonStyle(.borderedProminent).controlSize(PlatformInfo.isTouchDevice ? .large : .regular)
+                .smartTouchTarget()
+                .accessibilityLabel("Take a measurement with the laser meter")
+            Button("Disconnect") { smart.disconnectHuepar() }.font(.caption).smartTouchTarget()
+        }
+        Text("Or press the button on the meter. Pick what to measure first.").font(.caption2).foregroundStyle(.secondary)
+        if let last = state.lastText {
+            Text("Meter reading: \(last)").font(.caption.monospacedDigit())
+                .accessibilityLabel("Last meter reading \(last)")
+        }
+    }
+
+    @ViewBuilder private var recording: some View {
+        DisclosureGroup("Record raw frames (for support)") {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Record", isOn: Binding(get: { state.recording }, set: { smart.huepar.setRecording($0) }))
+                    .font(.caption)
+                Text("Saves what the meter sends so a decoder problem can be found. Take a few readings, note what the meter shows, then export.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if state.recording {
+                    HStack {
+                        TextField("Meter's screen showed…", text: $screenNote).textFieldStyle(.roundedBorder).font(.caption)
+                            .onSubmit { smart.huepar.annotateLastFrame("screen: \(screenNote)"); screenNote = "" }
+                        Button("Add") { smart.huepar.annotateLastFrame("screen: \(screenNote)"); screenNote = "" }
+                            .font(.caption).disabled(screenNote.isEmpty)
+                    }
+                    Text("\(state.logCount) frames recorded").font(.caption2).foregroundStyle(.secondary)
+                    ShareLink(item: smart.huepar.exportLog(), subject: Text("Huepar frame log")) { Label("Export Log", systemImage: "square.and.arrow.up") }
+                        .font(.caption).disabled(state.logCount == 0).smartTouchTarget()
+                }
+            }
+        }
+        .font(.caption)
     }
 }

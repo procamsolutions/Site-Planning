@@ -39,6 +39,7 @@ nonisolated enum MeasurementSource {
     static let keyboard: OpenTag = "keyboard"
     static let simulated: OpenTag = "simulated"
     static let reekon: OpenTag = "reekon"
+    static let huepar: OpenTag = "huepar"
 }
 
 /// Which physical surface or point a reading refers to.

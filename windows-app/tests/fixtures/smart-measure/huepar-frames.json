@@ -1,0 +1,299 @@
+{
+ "_note": "Huepar S120 BLE frames. 'commands' and the MAC frame come from the reverse-engineering notes at s120.supported.systems (red S120R-BT). Measurement frames are SYNTHETIC, built from the documented 23-byte layout; no frame has been captured from an S120G-BT. Replace/extend with real captures after hardware verification.",
+ "commands": [
+  {
+   "name": "measure",
+   "bytes": "F1 04 01 01 06"
+  },
+  {
+   "name": "startContinuous",
+   "bytes": "F1 01 01 02 04"
+  },
+  {
+   "name": "stopContinuous",
+   "bytes": "F1 04 03 00 07"
+  },
+  {
+   "name": "getMAC",
+   "bytes": "F1 03 02 05"
+  },
+  {
+   "name": "getVersion",
+   "bytes": "F1 03 03 06"
+  }
+ ],
+ "checksums": [
+  {
+   "hex": "F1 04 01 01 06",
+   "ok": true
+  },
+  {
+   "hex": "F1 04 01 01 07",
+   "ok": false
+  },
+  {
+   "hex": "F1 03 02 05",
+   "ok": true
+  },
+  {
+   "hex": "F1 03 03 06",
+   "ok": true
+  },
+  {
+   "hex": "F1",
+   "ok": false
+  }
+ ],
+ "decode": [
+  {
+   "name": "metric single 3771 mm",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD",
+   "expect": {
+    "kind": "reading",
+    "text": "3771 mm",
+    "millimeters": 3771,
+    "mode": "single"
+   }
+  },
+  {
+   "name": "metric continuous 12000 mm",
+   "hex": "F1 02 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 2E E0 00 00 00 00 02 00 00 16",
+   "expect": {
+    "kind": "reading",
+    "text": "12000 mm",
+    "millimeters": 12000,
+    "mode": "continuous"
+   }
+  },
+  {
+   "name": "metric tiny 80 mm",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 50 00 00 00 00 01 00 00 54",
+   "expect": {
+    "kind": "reading",
+    "text": "80 mm",
+    "millimeters": 80,
+    "mode": "single"
+   }
+  },
+  {
+   "name": "imperial 12 ft 4 in 16/32",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 10 04 00 0C 00 00 00 00 01 00 A0 C4",
+   "expect": {
+    "kind": "reading",
+    "text": "12' 4 1/2\"",
+    "millimeters": 3772,
+    "mode": "single"
+   }
+  },
+  {
+   "name": "imperial 9 ft 0 in",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 09 00 00 00 00 01 00 A0 AD",
+   "expect": {
+    "kind": "reading",
+    "text": "9' 0\"",
+    "millimeters": 2743,
+    "mode": "single"
+   }
+  },
+  {
+   "name": "imperial 500 ft rejected (beyond 125 m)",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 F4 00 00 00 00 01 00 A0 99",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "metric 130 m rejected",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 01 FB D0 00 00 00 00 01 00 00 D0",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "metric 0 rejected",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 04",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "negative sign rejected",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0B B8 00 00 00 00 01 00 10 D7",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "area mode is not a length",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 89 54 40 00 00 00 00 03 00 00 23",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "unknown unit code rejected",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0B B8 00 00 00 00 01 00 60 27",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "bad checksum",
+   "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 98",
+   "expect": {
+    "kind": "invalid"
+   }
+  },
+  {
+   "name": "error too far",
+   "hex": "F1 05 01 01 07",
+   "expect": {
+    "kind": "error",
+    "code": 1,
+    "message": "Too far"
+   }
+  },
+  {
+   "name": "error too close",
+   "hex": "F1 05 01 02 08",
+   "expect": {
+    "kind": "error",
+    "code": 2,
+    "message": "Too close"
+   }
+  },
+  {
+   "name": "error ambient light",
+   "hex": "F1 05 01 03 09",
+   "expect": {
+    "kind": "error",
+    "code": 3,
+    "message": "Too much ambient light"
+   }
+  },
+  {
+   "name": "error out of range",
+   "hex": "F1 05 01 04 0A",
+   "expect": {
+    "kind": "error",
+    "code": 4,
+    "message": "Out of range"
+   }
+  },
+  {
+   "name": "error unknown code",
+   "hex": "F1 05 01 09 0F",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "MAC (live example from the notes)",
+   "hex": "F1 03 00 0C 35 62 61 36 38 36 33 38 66 61 63 61 03 A1",
+   "expect": {
+    "kind": "mac",
+    "value": "5b:a6:86:38:fa:ca"
+   }
+  },
+  {
+   "name": "version json",
+   "hex": "F1 03 02 28 7B 22 62 76 22 3A 22 56 31 2E 32 2E 32 22 2C 22 66 76 22 3A 22 31 2E 30 2E 30 37 22 2C 22 6D 22 3A 22 73 31 32 30 22 7D 55",
+   "expect": {
+    "kind": "version",
+    "model": "s120",
+    "firmware": "1.0.07"
+   }
+  },
+  {
+   "name": "ack",
+   "hex": "F1 01 01 00 02",
+   "expect": {
+    "kind": "unrecognized"
+   }
+  },
+  {
+   "name": "not an F1 frame",
+   "hex": "00 01 02",
+   "expect": {
+    "kind": "invalid"
+   }
+  }
+ ],
+ "streams": [
+  {
+   "name": "one measurement split across two notifications (20 + 7 bytes)",
+   "chunks": [
+    {
+     "t": 0.0,
+     "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00"
+    },
+    {
+     "t": 0.01,
+     "hex": "00 00 00 01 00 00 CD"
+    }
+   ],
+   "frames": [
+    "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD"
+   ]
+  },
+  {
+   "name": "two measurements in separate notifications",
+   "chunks": [
+    {
+     "t": 0.0,
+     "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD"
+    },
+    {
+     "t": 1.0,
+     "hex": "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 13 88 00 00 00 00 01 00 00 9F"
+    }
+   ],
+   "frames": [
+    "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD",
+    "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 13 88 00 00 00 00 01 00 00 9F"
+   ]
+  },
+  {
+   "name": "leading noise before the header is dropped",
+   "chunks": [
+    {
+     "t": 0.0,
+     "hex": "00 11 F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD"
+    }
+   ],
+   "frames": [
+    "F1 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0E BB 00 00 00 00 01 00 00 CD"
+   ]
+  },
+  {
+   "name": "short frame is flushed after the idle gap",
+   "chunks": [
+    {
+     "t": 0.0,
+     "hex": "F1 05 01 01 07"
+    },
+    {
+     "t": 0.2,
+     "hex": ""
+    }
+   ],
+   "frames": [
+    "F1 05 01 01 07"
+   ]
+  },
+  {
+   "name": "no header at all produces nothing",
+   "chunks": [
+    {
+     "t": 0.0,
+     "hex": "01 02 03 04"
+    },
+    {
+     "t": 0.5,
+     "hex": ""
+    }
+   ],
+   "frames": []
+  }
+ ]
+}

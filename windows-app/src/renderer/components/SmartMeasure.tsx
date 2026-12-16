@@ -133,6 +133,64 @@ export function customItemChoices(store: ProjectStore): { label: string; target:
 
 // MARK: Workspace panel
 
+/** The Huepar laser meter: connect, take a reading from the app, and record raw frames so the
+ *  decoder can be checked against a real unit. */
+function HueparRow({ store }: { store: ProjectStore }) {
+  const smart = store.smart
+  const s = smart.hueparState
+  const [note, setNote] = useState('')
+  const addNote = () => { smart.huepar.annotateLastFrame(`screen: ${note}`); setNote('') }
+  return (
+    <div className="smart-huepar" aria-label="Huepar laser meter">
+      <p><strong><Icon name="device" /> Huepar laser (S120-BT)</strong></p>
+      {s.status.state === 'connected' && (
+        <>
+          <p className="hint">Connected{s.connectedName ? ` to ${s.connectedName}` : ''}{s.model ? ` · ${s.model}` : ''}{s.firmware ? ` · firmware ${s.firmware}` : ''}</p>
+          {!s.verified && <p className="hint warn-text">Not yet verified for this model. Compare each reading with the meter’s screen.</p>}
+          <button className="primary" aria-label="Take a measurement with the laser meter" onClick={() => smart.measureWithHuepar()}><Icon name="ruler" /> Measure</button>{' '}
+          <button onClick={() => smart.disconnectHuepar()}>Disconnect</button>
+          <p className="hint">Or press the button on the meter. Pick what to measure first.</p>
+          {s.lastText && <p className="mono" aria-label={`Last meter reading ${s.lastText}`}>Meter reading: {s.lastText}</p>}
+        </>
+      )}
+      {s.status.state === 'connecting' && (
+        <>
+          <p className="hint">{s.devices.length === 0 ? 'Looking for the meter… turn it on and keep it close.' : 'Choose your meter:'}</p>
+          {s.devices.map((d) => <div key={d.id}><button onClick={() => smart.selectHuepar(d)}>Connect to {d.name}</button></div>)}
+          <button onClick={() => smart.disconnectHuepar()}>Cancel</button>
+        </>
+      )}
+      {s.status.state === 'unavailable' && (
+        <>
+          <p className="hint">{s.status.reason}</p>
+          <button onClick={() => smart.connectHuepar()}>Try Again</button>
+        </>
+      )}
+      {s.status.state === 'disconnected' && (
+        <>
+          <button onClick={() => smart.connectHuepar()}>Connect Laser Meter</button>
+          <p className="hint">Turn the meter on first.</p>
+        </>
+      )}
+      {s.notice && <p className="hint warn-text" role="status">{s.notice}</p>}
+      <details>
+        <summary>Record raw frames (for support)</summary>
+        <label><input type="checkbox" checked={s.recording} onChange={(e) => smart.huepar.setRecording(e.target.checked)} /> Record</label>
+        <p className="hint">Saves what the meter sends so a decoder problem can be found. Take a few readings, note what the meter shows, then copy the log.</p>
+        {s.recording && (
+          <>
+            <input aria-label="What the meter's screen showed" placeholder="Meter’s screen showed…" value={note} onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && note) addNote() }} />{' '}
+            <button disabled={!note} onClick={addNote}>Add</button>
+            <p className="hint">{s.logCount} frames recorded</p>
+            <button disabled={s.logCount === 0} onClick={() => window.api.copyText(smart.huepar.exportLog())}>Copy Log</button>
+          </>
+        )}
+      </details>
+    </div>
+  )
+}
+
 function PanelGroup({ title, children }: { title: string; children: ReactNode }) {
   return <div className="smart-group"><h4>{title}</h4>{children}</div>
 }
@@ -250,6 +308,7 @@ export function SmartMeasurePanel({ store }: { store: ProjectStore }) {
 
       <PanelGroup title="Devices">
         <p className="hint"><Icon name="device" /> Keyboard / typed — ready</p>
+        <HueparRow store={store} />
         {reekon.state === 'unavailable' && <p className="hint">REEKON T1R native Bluetooth — not available. {reekon.reason}</p>}
         {import.meta.env.DEV && (
           <div className="smart-dev">

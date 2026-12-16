@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { sharedHueparTransport } from './measure/webBluetooth'
 import { ProjectStore } from '../shared/editor/store'
 import { decodeCamPlan, encodeCamPlan, newDocument, type CamPlanDocument } from '../shared/format/camplan'
 import type { DocumentContent, MenuAction } from '../shared/ipc'
@@ -25,6 +26,7 @@ let sessions = 0
 function newSession(content: DocumentContent | null): Session {
   const document = content ? decodeCamPlan(content.text) : newDocument(new ProjectStore().project)
   const store = new ProjectStore(document.project)
+  store.smart.huepar.useTransport(sharedHueparTransport())
   if (content?.unsaved) store.markUnsaved()
   return { document, store, key: ++sessions }
 }

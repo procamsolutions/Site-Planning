@@ -64,4 +64,4 @@ export interface Survey {
 export const Status = {
   estimated: 'estimated', manual: 'manual', captured: 'captured', verified: 'verified', pending: 'pending', conflicting: 'conflicting',
 } as const
-export const Source = { manual: 'manual', keyboard: 'keyboard', simulated: 'simulated', reekon: 'reekon' } as const
+export const Source = { manual: 'manual', keyboard: 'keyboard', simulated: 'simulated', reekon: 'reekon', huepar: 'huepar' } as const

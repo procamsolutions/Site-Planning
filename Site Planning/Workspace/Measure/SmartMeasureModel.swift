@@ -39,12 +39,20 @@ final class SmartMeasureModel {
     /// Provider connection state, shown in the panel.
     var simulatedStatus: ProviderStatus = .disconnected
     var keyboardStatus: ProviderStatus = .connected
+    /// The Huepar laser meter: connection, found devices, model, last reading, recording.
+    var hueparState = HueparPanelState()
 
     @ObservationIgnored let keyboard = KeyboardMeasurementProvider()
     @ObservationIgnored let simulated = SimulatedMeasurementProvider()
     @ObservationIgnored let reekon = ReekonMeasurementProvider()
+    @ObservationIgnored let huepar: HueparBLEProvider
 
-    init() {
+    /// `hueparTransport` is replaced by a fake in tests. The real one creates no Bluetooth
+    /// session until the user presses Connect.
+    init(hueparTransport: HueparTransport = CoreBluetoothHueparTransport()) {
+        huepar = HueparBLEProvider(transport: hueparTransport)
+        huepar.onEvent = { [weak self] e in self?.receive(e) }
+        huepar.onChange = { [weak self] s in self?.hueparState = s }
         keyboard.onEvent = { [weak self] e in self?.receive(e) }
         simulated.onEvent = { [weak self] e in self?.receive(e) }
         simulated.onStatus = { [weak self] s in self?.simulatedStatus = s }
@@ -332,6 +340,12 @@ final class SmartMeasureModel {
 
     func connectSimulated() { simulated.connect() }
     func disconnectSimulated() { simulated.disconnect() }
+
+    func connectHuepar() { huepar.connect() }
+    func disconnectHuepar() { huepar.disconnect() }
+    func selectHuepar(_ device: HueparPeripheral) { huepar.select(device) }
+    /// Asks the meter for one reading, the same as pressing its button.
+    func measureWithHuepar() { huepar.measure() }
 
     /// Characters from the dedicated capture field (a Bluetooth keyboard-mode device types here).
     func submitCaptureField() {

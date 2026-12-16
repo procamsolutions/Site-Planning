@@ -204,6 +204,9 @@ dialog.export input[type=password] { width: 100%; }
 .smart-reading > div { flex: 1; min-width: 0; }
 .smart-dev { border: 1px dashed var(--line); border-radius: 6px; padding: 6px; margin-top: 6px; }
 .smart-dev button { margin: 2px 2px 0 0; }
+.smart-huepar { margin: 6px 0; }
+.smart-huepar details { margin-top: 6px; }
+.smart-huepar summary { cursor: pointer; font-size: 12px; }
 .warn-text { color: var(--caution); }
 .wide { width: 100%; box-sizing: border-box; }
 .check { display: flex; gap: 6px; align-items: center; margin: 4px 0; }

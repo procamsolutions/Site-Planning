@@ -14,6 +14,9 @@ export type MenuAction =
   | 'save' | 'saveAs' | 'undo' | 'redo' | 'delete' | 'export' | 'importFloorPlan'
   | 'toggleInspector' | 'zoomIn' | 'zoomOut' | 'zoomFit'
 
+/** A laser meter the window may offer: the main process only passes on devices named like a Huepar meter. */
+export interface BluetoothMeter { id: string; name: string }
+
 export interface DesktopAPI {
   initialDocument(): Promise<DocumentContent | null>
   setDirty(dirty: boolean): void
@@ -36,6 +39,10 @@ export interface DesktopAPI {
   setMapKey(key: string): Promise<MapStatus>
   /** Used for "Copy Password"; the window itself has no clipboard permission. */
   copyText(text: string): void
+  /** The meters in range while a `requestDevice` is waiting for a choice. */
+  onBluetoothDevices(listener: (devices: BluetoothMeter[]) => void): () => void
+  /** Answers the waiting `requestDevice`. An empty string cancels it. */
+  selectBluetooth(deviceID: string): void
   onMenu(listener: (action: MenuAction) => void): () => void
   onLoad(listener: (document: DocumentContent) => void): () => void
 }

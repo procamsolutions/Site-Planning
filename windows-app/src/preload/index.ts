@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopAPI, DocumentContent, MenuAction } from '../shared/ipc'
+import type { BluetoothMeter, DesktopAPI, DocumentContent, MenuAction } from '../shared/ipc'
 
 function listen<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: unknown, value: T) => listener(value)
@@ -24,6 +24,8 @@ const api: DesktopAPI = {
   mapStatus: () => ipcRenderer.invoke('map:status'),
   setMapKey: (key) => ipcRenderer.invoke('map:key', key),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
+  onBluetoothDevices: (listener) => listen<BluetoothMeter[]>('bluetooth:devices', listener),
+  selectBluetooth: (deviceID) => ipcRenderer.send('bluetooth:select', deviceID),
   onMenu: (listener) => listen<MenuAction>('menu', listener),
   onLoad: (listener) => listen<DocumentContent>('doc:load', listener),
 }

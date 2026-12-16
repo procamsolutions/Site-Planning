@@ -13,6 +13,7 @@ import { GEOCODER, searchAddress } from './search'
 import { registerScheme, serve } from './protocol'
 import { renderPDF } from './report'
 import * as check from './validate'
+import { createBluetoothChooser } from './bluetooth'
 
 /** One window per project, as the Mac app does. */
 interface Editor {
@@ -33,6 +34,8 @@ interface Editor {
   saveFailed?: boolean
   /** Writes happen one at a time. */
   writing: Promise<unknown>
+  /** Answers this window's Web Bluetooth request for a laser meter. */
+  bluetooth: ReturnType<typeof createBluetoothChooser>
 }
 
 const editors = new Map<number, Editor>()
@@ -69,7 +72,9 @@ function createEditor(path?: string, pending?: DocumentContent, recoveryID: stri
       contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false,
     },
   })
-  const editor: Editor = { window, path, pending, dirty: !!pending?.unsaved, ready: false, recoveryID, writing: Promise.resolve() }
+  const bluetooth = createBluetoothChooser((devices) => { if (!window.isDestroyed()) window.webContents.send('bluetooth:devices', devices) })
+  const editor: Editor = { window, path, pending, dirty: !!pending?.unsaved, ready: false, recoveryID, writing: Promise.resolve(), bluetooth }
+  window.webContents.on('select-bluetooth-device', (event, devices, callback) => { event.preventDefault(); bluetooth.offer(devices, callback) })
   const id = window.webContents.id
   editors.set(id, editor)
   updateTitle(editor)
@@ -181,6 +186,7 @@ function registerIPC(): void {
     return content
   })
 
+  ipcMain.on('bluetooth:select', (event, deviceID) => { editors.get(event.sender.id)?.bluetooth.choose(deviceID) })
   ipcMain.on('doc:dirty', (event, dirty) => {
     const editor = senderOf(event)
     editor.dirty = check.flag(dirty)
