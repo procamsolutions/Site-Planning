@@ -258,3 +258,15 @@ struct FloorPlanCanvasView: View {
     FloorPlanCanvasView(store: ProjectStore())
         .frame(width: 600, height: 400)
 }
+
+#Preview("Blank Grid") {
+    var project = ProjectModel(canvasMode: .blank)
+    project.walls = [
+        WallSegment(start: CGPoint(x: -6, y: -4), end: CGPoint(x: 6, y: -4)),
+        WallSegment(start: CGPoint(x: 6, y: -4), end: CGPoint(x: 6, y: 4)),
+        WallSegment(start: CGPoint(x: 6, y: 4), end: CGPoint(x: -6, y: 4)),
+        WallSegment(start: CGPoint(x: -6, y: 4), end: CGPoint(x: -6, y: -4)),
+    ]
+    return FloorPlanCanvasView(store: ProjectStore(project: project))
+        .frame(width: 800, height: 600)
+}
