@@ -522,6 +522,18 @@ final class BlueprintSceneController {
                 node.addChildNode(bar)
             }
         }
+        if window.isDouble {
+            // Center mullion splitting the two units.
+            let mid = CGPoint(x: (geometry.jambStart.x + geometry.jambEnd.x) / 2, y: (geometry.jambStart.y + geometry.jambEnd.y) / 2)
+            let dx = geometry.jambEnd.x - geometry.jambStart.x, dy = geometry.jambEnd.y - geometry.jambStart.y
+            let length = max(hypot(dx, dy), 0.001)
+            let half = 0.025 / length
+            let a = CGPoint(x: mid.x - dx * half, y: mid.y - dy * half)
+            let b = CGPoint(x: mid.x + dx * half, y: mid.y + dy * half)
+            if let mullion = box(from: a, to: b, bottom: sill, top: head, thickness: 0.05, materials: [frame]) {
+                node.addChildNode(mullion)
+            }
+        }
         return node
     }
 

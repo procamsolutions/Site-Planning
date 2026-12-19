@@ -17,6 +17,12 @@ nonisolated struct WallWindow: Identifiable, Codable, Hashable, Sendable {
     var sillHeightMeters: Double = WallWindow.defaultSillHeightMeters
     /// Height of the opening itself, from the sill to the head.
     var heightMeters: Double = WallWindow.defaultHeightMeters
+    /// Two units side by side with a center mullion.
+    var isDouble: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, wallID, widthMeters, centerOffsetMeters, sillHeightMeters, heightMeters, isDouble
+    }
 
     /// Height of the top of the opening above the floor.
     var headHeightMeters: Double { sillHeightMeters + heightMeters }
@@ -32,8 +38,51 @@ extension WallWindow {
             widthMeters: try c.decode(.widthMeters, default: WallWindow.defaultWidthMeters),
             centerOffsetMeters: try c.decode(.centerOffsetMeters, default: 0),
             sillHeightMeters: try c.decode(.sillHeightMeters, default: WallWindow.defaultSillHeightMeters),
-            heightMeters: try c.decode(.heightMeters, default: WallWindow.defaultHeightMeters)
+            heightMeters: try c.decode(.heightMeters, default: WallWindow.defaultHeightMeters),
+            isDouble: try c.decode(.isDouble, default: false)
         )
+    }
+
+    /// Encodes `isDouble` only when set, so single windows are written exactly as before (and
+    /// stay identical for the Windows app).
+    nonisolated func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(wallID, forKey: .wallID)
+        try c.encode(widthMeters, forKey: .widthMeters)
+        try c.encode(centerOffsetMeters, forKey: .centerOffsetMeters)
+        try c.encode(sillHeightMeters, forKey: .sillHeightMeters)
+        try c.encode(heightMeters, forKey: .heightMeters)
+        if isDouble { try c.encode(isDouble, forKey: .isDouble) }
+    }
+}
+
+/// One entry of a file's `doors` array. Builds from an earlier version stored windows as doors
+/// of kind "Window" / "Double Window"; those come back as real windows.
+nonisolated enum DoorOrLegacyWindow: Decodable {
+    case door(Door)
+    case window(WallWindow)
+
+    private enum Keys: String, CodingKey {
+        case id, wallID, kind, widthMeters, centerOffsetMeters, heightMeters, sillHeightMeters
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        guard kind == "Window" || kind == "Double Window" else {
+            self = .door(try Door(from: decoder))
+            return
+        }
+        self = .window(WallWindow(
+            id: try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
+            wallID: try c.decode(UUID.self, forKey: .wallID),
+            widthMeters: try c.decodeIfPresent(Double.self, forKey: .widthMeters) ?? (kind == "Double Window" ? 1.8 : 0.9),
+            centerOffsetMeters: try c.decodeIfPresent(Double.self, forKey: .centerOffsetMeters) ?? 0,
+            sillHeightMeters: try c.decodeIfPresent(Double.self, forKey: .sillHeightMeters) ?? WallWindow.defaultSillHeightMeters,
+            heightMeters: try c.decodeIfPresent(Double.self, forKey: .heightMeters) ?? WallWindow.defaultHeightMeters,
+            isDouble: kind == "Double Window"
+        ))
     }
 }
 

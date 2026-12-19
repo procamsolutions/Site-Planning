@@ -155,6 +155,17 @@ struct PlanOverlayView: View {
             return
         }
         // Cameras and doors find walls from a little farther away; ⌥ turns camera snapping off.
+        // Add Door / Window: tapping an existing one copies it (on iPad this tap wins over the
+        // opening's own tap, so find it here).
+        if store.tool == .door,
+           let item = store.item(at: meters, deviceRadius: projection.meters(forViewDistance: deviceTapDistance) ?? 0, lineRadius: 0) {
+            switch item {
+            case .door, .window:
+                store.handleItemClick(item)
+                return
+            default: break
+            }
+        }
         let snapDistance = store.tool == .camera || store.tool == .door ? cameraWallSnapDistance : wallJoinDistance
         store.handleCanvasClick(
             at: meters,
@@ -424,8 +435,8 @@ private struct WindowView: View {
                     },
                     isEnabled: store.tool == .select
                 )
-                .help("Window")
-                .accessibilityLabel("Window")
+                .help(window.isDouble ? "Double Window" : "Window")
+                .accessibilityLabel(window.isDouble ? "Double Window" : "Window")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
@@ -442,6 +453,11 @@ private struct WindowView: View {
         func offset(_ p: CGPoint, _ d: Double) -> CGPoint { CGPoint(x: p.x + normal.x * d, y: p.y + normal.y * d) }
         for jamb in [geometry.jambStart, geometry.jambEnd] { line(offset(jamb, -half), offset(jamb, half)) }
         for side in [-half / 2, half / 2] { line(offset(geometry.jambStart, side), offset(geometry.jambEnd, side)) }
+        if window.isDouble {
+            // Center mullion between the two units.
+            let mid = CGPoint(x: (geometry.jambStart.x + geometry.jambEnd.x) / 2, y: (geometry.jambStart.y + geometry.jambEnd.y) / 2)
+            line(offset(mid, -half), offset(mid, half))
+        }
         var hitArea = lines.strokedPath(StrokeStyle(lineWidth: 10))
         if let opening = projection.toView([geometry.jambStart, geometry.jambEnd]) {
             hitArea.addPath(Path { $0.addLines(opening) }.strokedPath(StrokeStyle(lineWidth: 14)))

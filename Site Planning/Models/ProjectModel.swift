@@ -254,6 +254,8 @@ extension ProjectModel {
     /// Tolerant decoding: keys added in later versions fall back to their defaults.
     nonisolated init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Older builds kept windows in `doors`; they're moved to `windows` here.
+        let openings: [DoorOrLegacyWindow] = try c.decode(.doors, default: [])
         self.init(
             name: try c.decode(.name, default: "Untitled Layout"),
             canvasMode: try c.decode(.canvasMode, default: .floorPlan),
@@ -269,8 +271,9 @@ extension ProjectModel {
             walls: try c.decode(.walls, default: []),
             floors: try c.decode(.floors, default: [.ground()]),
             photos: try c.decode(.photos, default: []),
-            doors: try c.decode(.doors, default: []),
-            windows: try c.decode(.windows, default: []),
+            doors: openings.compactMap { if case .door(let door) = $0 { door } else { nil } },
+            windows: try c.decode(.windows, default: [])
+                + openings.compactMap { if case .window(let window) = $0 { window } else { nil } },
             measurements: try c.decode(.measurements, default: []),
             constraints: try c.decode(.constraints, default: []),
             surveys: try c.decode(.surveys, default: [])

@@ -44,6 +44,12 @@ struct ToolPicker: View {
     }
 }
 
+/// What the Add Door / Window tool places next.
+enum OpeningChoice: Hashable {
+    case door(DoorKind)
+    case window(double: Bool)
+}
+
 /// Settings for the next wall, camera, office device, door or cable.
 struct ToolOptions: View {
     @Bindable var store: ProjectStore
@@ -77,20 +83,23 @@ struct ToolOptions: View {
                 .fixedSize()
                 .help("Kind of office device to place")
         case .door:
-            // Door kinds, then Window (`nil` stands for the window).
-            Picker("Door Type", selection: Binding<DoorKind?>(
-                get: { store.placesWindow ? nil : store.newDoorKind },
-                set: { kind in
-                    if let kind {
+            // Door kinds, then the two window styles.
+            Picker("Door or Window Type", selection: Binding<OpeningChoice>(
+                get: { store.placesWindow ? .window(double: store.newWindowIsDouble) : .door(store.newDoorKind) },
+                set: { choice in
+                    switch choice {
+                    case .door(let kind):
                         store.newDoorKind = kind
                         store.placesWindow = false
-                    } else {
+                    case .window(let double):
                         store.placesWindow = true
+                        store.newWindowIsDouble = double
                     }
                 }
             )) {
-                ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag(DoorKind?.some($0)) }
-                Text("Window").tag(DoorKind?.none)
+                ForEach(DoorKind.allCases, id: \.self) { Text($0.rawValue).tag(OpeningChoice.door($0)) }
+                Text("Window").tag(OpeningChoice.window(double: false))
+                Text("Double Window").tag(OpeningChoice.window(double: true))
             }
             .help("Kind of door, or a window, to put on a wall")
         case .cable:
@@ -181,10 +190,18 @@ struct TouchToolBar: View {
         ToolPicker(store: store)
     }
 
+    /// Takes back the last wall (right-click on a Mac or with a trackpad).
+    private var undoWallButton: some View {
+        Button("Undo Wall", systemImage: "arrow.uturn.backward") { store.removeLastPlacedWall() }
+            .buttonStyle(.bordered)
+            .fixedSize()
+    }
+
     @ViewBuilder private var drawingControls: some View {
         Button("Done", systemImage: "checkmark") { finishDrawing() }
             .buttonStyle(.borderedProminent)
             .fixedSize()
+        if store.canRemoveLastWall { undoWallButton }
         Button("Cancel", systemImage: "xmark", role: .cancel) { store.cancelInProgressDrawing() }
             .buttonStyle(.bordered)
             .fixedSize()

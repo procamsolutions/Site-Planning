@@ -200,6 +200,8 @@ struct DoorInspector: View {
                     step: 0.05
                 )
                 Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(door.wallID) }
+                Button("Place More Like This Door", systemImage: "plus.square.on.square") { store.copyDoor(door) }
+                    .help("Switch to Add Door / Window; every wall you click gets a copy with this type, size and swing")
             } header: {
                 Text("Position & Size")
             } footer: {
@@ -267,7 +269,11 @@ struct WindowInspector: View {
                     range: 0.2...max(0.3, wallHeight - window.sillHeightMeters),
                     step: 0.05
                 )
+                Toggle("Double Window", isOn: $window.isDouble)
+                    .help("Two units side by side with a center divider")
                 Button("Select Wall", systemImage: "square.split.diagonal") { store.selection = .wall(window.wallID) }
+                Button("Place More Like This Window", systemImage: "plus.square.on.square") { store.copyWindow(window) }
+                    .help("Switch to Add Door / Window; every wall you click gets a copy with this size and sill")
             } header: {
                 Text("Window")
             } footer: {

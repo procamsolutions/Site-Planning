@@ -147,10 +147,43 @@ final class ProjectStore {
     }
     var tool: CanvasTool = .select {
         didSet {
-            if oldValue != tool { previousTool = oldValue }
+            if oldValue != tool {
+                previousTool = oldValue
+                // Right-click undo only reaches back through this session with the wall tool.
+                placedWallIDs = []
+                if tool != .door { doorTemplate = nil; windowTemplate = nil }
+            }
             cancelInProgressDrawing()
         }
     }
+
+    /// Walls placed since Draw Wall was picked, newest last, for right-click "remove last wall".
+    private(set) var placedWallIDs: [UUID] = []
+
+    /// With Draw Wall: there's a wall from this session to take back.
+    var canRemoveLastWall: Bool {
+        tool == .wall && placedWallIDs.contains { id in project.walls.contains { $0.id == id } }
+    }
+
+    /// Removes the most recently placed wall (and the doors and windows on it) and picks drawing
+    /// up again from its start, so the chain continues from there.
+    func removeLastPlacedWall() {
+        while let id = placedWallIDs.popLast() {
+            guard let wall = project.walls.first(where: { $0.id == id }) else { continue }
+            project.walls.removeAll { $0.id == id }
+            project.doors.removeAll { $0.wallID == id }
+            project.windows.removeAll { $0.wallID == id }
+            if selectedWallIDs.contains(id) { selection = nil }
+            pendingWallStart = wall.start
+            if wallChainStart == nil { wallChainStart = wall.start }
+            return
+        }
+    }
+
+    /// A door picked with Add Door / Window: new doors of its kind copy its size and swing.
+    var doorTemplate: Door?
+    /// A window picked with Add Door / Window: new windows copy its size, sill and style.
+    var windowTemplate: WallWindow?
 
     /// The tool used before the current one, for Apple Pencil's "switch to last used tool".
     private(set) var previousTool: CanvasTool = .select
@@ -204,6 +237,8 @@ final class ProjectStore {
     var newDoorKind: DoorKind = .single
     /// The Add Door tool places a window instead of a door.
     var placesWindow = false
+    /// With `placesWindow`: new windows are double (two units with a center mullion).
+    var newWindowIsDouble = false
     /// Mount for cameras placed with Add Camera.
     var newCameraMount: NewCameraMount = .auto
     /// Kind of device the Add Office Device tool places.
@@ -360,6 +395,7 @@ final class ProjectStore {
             .replacingOccurrences(of: " · Esc cancels", with: " · Cancel stops")
             .replacingOccurrences(of: " · Esc to cancel", with: "")
             .replacingOccurrences(of: " · hold ⇧ to snap to 45°", with: "")
+            .replacingOccurrences(of: " · right-click removes the last wall", with: "")
             .replacingOccurrences(of: " (⇧ 45°)", with: "")
             .replacingOccurrences(of: " (⌥ to place freely)", with: "")
             .replacingOccurrences(of: "Click to continue", with: "Slide to aim, lift to place")
@@ -383,7 +419,7 @@ final class ProjectStore {
         case .wall:
             return pendingWallStart == nil
                 ? "Click to start a \(newWallKind.rawValue.lowercased())"
-                : "Click to continue · hold ⇧ to snap to 45° · Return or Esc to finish"
+                : "Click to continue · hold ⇧ to snap to 45° · right-click removes the last wall · Return or Esc to finish"
         case .cable:
             switch pendingCableStart {
             case nil:
@@ -396,8 +432,16 @@ final class ProjectStore {
                 return "Click to add bends (⇧ 45°) · click a camera, device or recorder to attach · Return or click the last point to end here · Esc cancels"
             }
         case .door:
-            if placesWindow { return "Click on a wall to add a window · drag it along the wall · set its sill and height in the inspector" }
-            return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · drag it along the wall · flip its swing in the inspector"
+            if placesWindow {
+                if windowTemplate?.isDouble == newWindowIsDouble, windowTemplate != nil {
+                    return "Click walls to add copies of the picked window · click another window or door to copy it instead"
+                }
+                return "Click on a wall to add a \(newWindowIsDouble ? "double window" : "window") · click an existing window or door to copy its size"
+            }
+            if doorTemplate?.kind == newDoorKind {
+                return "Click walls to add copies of the picked \(newDoorKind.rawValue.lowercased()) · click another door or window to copy it instead"
+            }
+            return "Click on a wall to add a \(newDoorKind.rawValue.lowercased()) · click an existing door or window to copy its size"
         case .reference:
             return referenceStart == nil || referenceEnd != nil ? "Click the first reference point" : "Click the second reference point"
         }
@@ -479,10 +523,12 @@ final class ProjectStore {
         case .wall:
             if let start = pendingWallStart {
                 guard start != point else { return }
-                project.walls.append(WallSegment(
+                let wall = WallSegment(
                     start: start, end: point, kind: newWallKind,
                     thicknessMeters: newWallThickness, color: newWallColor, floorID: currentFloorID
-                ))
+                )
+                project.walls.append(wall)
+                placedWallIDs.append(wall.id)
                 // Chain walls so rooms can be traced with consecutive clicks; closing the shape
                 // back on its first corner ends the chain.
                 if point == wallChainStart {
@@ -592,14 +638,37 @@ final class ProjectStore {
     func addDoor(near point: CGPoint, radius: Double) -> Bool {
         if placesWindow { return addWindow(near: point, radius: radius) }
         guard let (wall, offset) = nearestWall(to: point, radius: max(radius, 0.05)) else { return false }
-        let width = min(newDoorKind.defaultWidthMeters, wall.lengthMeters)
-        let door = Door(
+        // A picked door of this kind is copied: same width, height and swing.
+        let template = doorTemplate.flatMap { $0.kind == newDoorKind ? $0 : nil }
+        let width = min(template?.widthMeters ?? newDoorKind.defaultWidthMeters, wall.lengthMeters)
+        var door = Door(
             wallID: wall.id, kind: newDoorKind, widthMeters: width,
             centerOffsetMeters: min(max(offset, width / 2), wall.lengthMeters - width / 2)
         )
+        if let template {
+            door.heightMeters = template.heightMeters
+            door.hingeAtStart = template.hingeAtStart
+            door.opensLeft = template.opensLeft
+        }
         project.doors.append(door)
         selection = .door(door.id)
         return true
+    }
+
+    /// Switches to Add Door / Window with `door` as the pattern: each wall clicked gets a copy.
+    func copyDoor(_ door: Door) {
+        if tool != .door { tool = .door }
+        placesWindow = false
+        newDoorKind = door.kind
+        doorTemplate = door
+    }
+
+    /// Switches to Add Door / Window with `window` as the pattern: each wall clicked gets a copy.
+    func copyWindow(_ window: WallWindow) {
+        if tool != .door { tool = .door }
+        placesWindow = true
+        newWindowIsDouble = window.isDouble
+        windowTemplate = window
     }
 
     /// Puts a new window on the nearest wall within `radius` meters, centered where the wall was
@@ -607,14 +676,19 @@ final class ProjectStore {
     @discardableResult
     func addWindow(near point: CGPoint, radius: Double) -> Bool {
         guard let (wall, offset) = nearestWall(to: point, radius: max(radius, 0.05)) else { return false }
-        let width = min(WallWindow.defaultWidthMeters, wall.lengthMeters)
+        // A picked window of the same style is copied: same width, sill and height.
+        let template = windowTemplate.flatMap { $0.isDouble == newWindowIsDouble ? $0 : nil }
+        let standardWidth = newWindowIsDouble ? WallWindow.defaultWidthMeters * 1.5 : WallWindow.defaultWidthMeters
+        let width = min(template?.widthMeters ?? standardWidth, wall.lengthMeters)
         // Keep the window below the top of its wall.
-        let sill = min(WallWindow.defaultSillHeightMeters, max(wall.heightMeters - WallWindow.defaultHeightMeters - 0.1, 0))
-        let height = min(WallWindow.defaultHeightMeters, max(wall.heightMeters - sill - 0.1, 0.2))
+        let wantedSill = template?.sillHeightMeters ?? WallWindow.defaultSillHeightMeters
+        let wantedHeight = template?.heightMeters ?? WallWindow.defaultHeightMeters
+        let sill = min(wantedSill, max(wall.heightMeters - wantedHeight - 0.1, 0))
+        let height = min(wantedHeight, max(wall.heightMeters - sill - 0.1, 0.2))
         let window = WallWindow(
             wallID: wall.id, widthMeters: width,
             centerOffsetMeters: min(max(offset, width / 2), wall.lengthMeters - width / 2),
-            sillHeightMeters: sill, heightMeters: height
+            sillHeightMeters: sill, heightMeters: height, isDouble: newWindowIsDouble
         )
         project.windows.append(window)
         selection = .window(window.id)
@@ -628,6 +702,19 @@ final class ProjectStore {
         if tool == .cable {
             handleCableEndpointClick(item)
             return
+        }
+        // Add Door / Window: clicking an existing one picks it up as the pattern for new ones.
+        if tool == .door {
+            if case .door(let id) = item, let door = project.doors.first(where: { $0.id == id }) {
+                copyDoor(door)
+                selection = item
+                return
+            }
+            if case .window(let id) = item, let window = project.windows.first(where: { $0.id == id }) {
+                copyWindow(window)
+                selection = item
+                return
+            }
         }
         if extending, case .wall(let id) = item, case .wall(let primary) = selection {
             if id == primary {
