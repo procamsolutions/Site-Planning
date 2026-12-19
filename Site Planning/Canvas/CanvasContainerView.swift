@@ -98,7 +98,7 @@ struct CanvasContainerView: View {
         Group {
             switch store.project.canvasMode {
             case .map: MapCanvasView(store: store)
-            case .floorPlan: FloorPlanCanvasView(store: store)
+            case .floorPlan, .blank: FloorPlanCanvasView(store: store)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -16,11 +16,11 @@ extension PlanColor {
 }
 
 extension WallSegment {
-    /// Automatic color: full walls are dark on floor plans (usually white paper) and white on
+    /// Automatic color: full walls are dark on floor plans and the blank grid (light backgrounds) and white on
     /// satellite imagery; doorways and fences keep their own accent so the kinds stay distinct.
     static func automaticColor(for mode: CanvasMode, kind: WallKind) -> PlanColor {
         switch kind {
-        case .fullWall: mode == .floorPlan ? .charcoal : .white
+        case .fullWall: mode == .map ? .white : .charcoal
         case .doorway: PlanColor(hex: 0x0FA3C8)
         case .lowFence: .green
         }

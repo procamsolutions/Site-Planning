@@ -359,11 +359,12 @@ final class ProjectStore {
         return project.walls.filter { ($0.floorID ?? fallback) != currentFloorID }
     }
 
-    /// Placement needs a meter grid: a loaded floor plan, or a satellite map (locked or not —
+    /// Placement needs a meter grid: a loaded floor plan, the blank grid, or a satellite map (locked or not —
     /// the grid is anchored to the map's geography, so items stay put as the map moves).
     var canPlaceItems: Bool {
         switch project.canvasMode {
         case .floorPlan: floorPlanImage != nil
+        case .blank: true
         case .map: project.mapOrigin != nil || mapVisibleRegion != nil
         }
     }

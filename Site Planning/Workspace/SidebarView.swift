@@ -82,6 +82,7 @@ private struct ProjectSetupControls: View {
             Picker("Background", selection: $store.project.canvasMode) {
                 Label("Satellite", systemImage: "globe.americas").tag(CanvasMode.map)
                 Label("Floor Plan", systemImage: "map").tag(CanvasMode.floorPlan)
+                Label("Blank", systemImage: "square.grid.3x3").tag(CanvasMode.blank)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -92,6 +93,11 @@ private struct ProjectSetupControls: View {
                     store.isImporterPresented = true
                 }
                 BuildFromPlanButton(store: store)
+            case .blank:
+                Text("Draw walls and place equipment on an empty grid. No image, map or calibration needed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             case .map:
                 Toggle("Lock Map & Calibrate", isOn: Binding(
                     get: { store.isMapLocked },

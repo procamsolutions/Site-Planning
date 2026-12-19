@@ -4,6 +4,17 @@ import CoreGraphics
 nonisolated enum CanvasMode: String, Codable, CaseIterable, Sendable {
     case map
     case floorPlan
+    /// An empty grid: walls and equipment are drawn from scratch, with no image or map.
+    case blank
+
+    /// How the background is named in reports and exports.
+    var displayName: String {
+        switch self {
+        case .map: "Satellite"
+        case .floorPlan: "Floor plan"
+        case .blank: "Blank grid"
+        }
+    }
 }
 
 /// A Codable map region (MKCoordinateRegion is not Codable).

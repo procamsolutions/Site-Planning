@@ -40,7 +40,7 @@ struct ExportPackageSheet: View {
                 }
 
                 Section("Contents") {
-                    LabeledContent("Site layout", value: store.project.canvasMode == .map ? "Satellite basemap" : "Floor plan")
+                    LabeledContent("Site layout", value: store.project.canvasMode == .map ? "Satellite basemap" : store.project.canvasMode.displayName)
                     LabeledContent("Recorder schedule", value: "\(schedule.recorders.count) recorders")
                     LabeledContent("Camera & network schedule", value: "\(schedule.cameras.count) cameras")
                     LabeledContent("Office device schedule", value: "\(schedule.devices.count) devices")
@@ -143,6 +143,8 @@ struct ExportPackageSheet: View {
                 image: image,
                 planRect: CGRect(x: 0, y: 0, width: store.floorPlanPixelSize.width / ppm, height: store.floorPlanPixelSize.height / ppm)
             )
+        case .blank:
+            return nil
         case .map:
             guard let origin = store.project.mapOrigin else { return nil }
             let bounds = BlueprintGeometry.planBounds(of: store.project, margin: 4)

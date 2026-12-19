@@ -94,6 +94,13 @@ nonisolated struct CanvasViewport: Hashable, Sendable {
         pin(CGPoint(x: contentSize.width / 2, y: contentSize.height / 2), at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2))
     }
 
+    /// Fits a content rectangle that needn't start at the origin (the blank grid has no edges).
+    mutating func fit(contentRect: CGRect, in viewSize: CGSize, fillFraction: CGFloat = 0.95) {
+        guard !contentRect.isNull, contentRect.width > 0, contentRect.height > 0 else { return }
+        fit(contentSize: contentRect.size, in: viewSize, fillFraction: fillFraction)
+        pin(CGPoint(x: contentRect.midX, y: contentRect.midY), at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2))
+    }
+
     /// Keeps at least `margin` points of the content visible so it can't be panned out of reach.
     mutating func constrain(contentSize: CGSize, viewSize: CGSize, margin: CGFloat = 64) {
         let bounds = viewBounds(forContentSize: contentSize)

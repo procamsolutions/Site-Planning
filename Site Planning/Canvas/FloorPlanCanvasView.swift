@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Floor-plan background: the imported image drawn through a zoom/pan viewport, with the plan
-/// overlay on top. Navigation input comes from `CanvasNavigationEventView`.
+/// Floor-plan background: the imported image (or, for a blank project, a grid) drawn through a
+/// zoom/pan viewport, with the plan overlay on top. Navigation input comes from `CanvasNavigationEventView`.
 struct FloorPlanCanvasView: View {
     var store: ProjectStore
 
@@ -12,8 +12,8 @@ struct FloorPlanCanvasView: View {
 
     var body: some View {
         Group {
-            if let image = store.floorPlanImage {
-                canvas(image: image)
+            if isBlank || store.floorPlanImage != nil {
+                canvas(image: isBlank ? nil : store.floorPlanImage)
                     .overlay(alignment: .bottomTrailing) { zoomControls }
                     .overlay(alignment: .topTrailing) { compass }
             } else {
@@ -27,6 +27,11 @@ struct FloorPlanCanvasView: View {
         .onChange(of: store.floorPlanNeedsFit) { _, needsFit in
             if needsFit { fit() }
         }
+        .onChange(of: store.project.canvasMode, initial: true) { _, _ in
+            // Switching between the image and the blank grid frames the new content.
+            store.floorPlanNeedsFit = true
+            fit()
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
             store.importFloorPlan(from: url)
@@ -34,8 +39,11 @@ struct FloorPlanCanvasView: View {
         }
     }
 
-    private func canvas(image: PlatformImage) -> some View {
+    private var isBlank: Bool { store.project.canvasMode == .blank }
+
+    private func canvas(image: PlatformImage?) -> some View {
         let viewport = store.floorPlanViewport
+        let usesFeet = LengthFormatting.system == .feet
         let pixelSize = store.floorPlanPixelSize
         let projection = CanvasProjection.floorPlan(pixelsPerMeter: store.project.pixelsPerMeter, viewport: viewport)
 
@@ -44,12 +52,17 @@ struct FloorPlanCanvasView: View {
 
             // Canvas draws only the visible region at view resolution, so deep zoom stays cheap
             // and PDF plans stay sharp (they're drawn as vectors).
-            Canvas { context, _ in
+            Canvas { context, size in
                 // Drawn in image pixels through the viewport's zoom, pan and rotation.
                 context.concatenate(viewport.transform)
-                context.draw(Image(platformImage: image).interpolation(.high), in: CGRect(origin: .zero, size: pixelSize))
+                if let image {
+                    context.draw(Image(platformImage: image).interpolation(.high), in: CGRect(origin: .zero, size: pixelSize))
+                } else {
+                    Self.drawGrid(in: &context, viewSize: size, viewport: viewport,
+                                  pixelsPerMeter: CGFloat(store.project.pixelsPerMeter), usesFeet: usesFeet)
+                }
             }
-            .accessibilityLabel("Floor plan")
+            .accessibilityLabel(image == nil ? "Blank grid" : "Floor plan")
 
             PlanOverlayView(store: store, projection: projection, acceptsCanvasClicks: true)
         }
@@ -170,14 +183,60 @@ struct FloorPlanCanvasView: View {
     }
 
     private func constrain() {
+        // The blank grid goes on forever; Zoom to Fit brings the drawing back.
+        guard !isBlank else { return }
         store.floorPlanViewport.constrain(contentSize: store.floorPlanPixelSize, viewSize: containerSize)
     }
 
     /// Fits the plan once the container has a real size (the first layout pass can be tiny).
     private func fit() {
-        guard store.floorPlanImage != nil, containerSize.width > 100, containerSize.height > 100 else { return }
-        store.floorPlanViewport.fit(contentSize: store.floorPlanPixelSize, in: containerSize)
+        guard isBlank || store.floorPlanImage != nil, containerSize.width > 100, containerSize.height > 100 else { return }
+        if isBlank {
+            // Frame the drawing (or a 30 m square around the origin when there's nothing yet).
+            let ppm = CGFloat(store.project.pixelsPerMeter)
+            let meters = BlueprintGeometry.planBounds(of: store.project, margin: 3)
+            let pixels = CGRect(x: meters.minX * ppm, y: meters.minY * ppm, width: meters.width * ppm, height: meters.height * ppm)
+            store.floorPlanViewport.fit(contentRect: pixels, in: containerSize)
+        } else {
+            store.floorPlanViewport.fit(contentSize: store.floorPlanPixelSize, in: containerSize)
+        }
         store.floorPlanNeedsFit = false
+    }
+
+    // MARK: Blank grid
+
+    /// Grid lines every foot (or meter), with heavier lines every 10 ft (or 5 m). When lines would
+    /// crowd closer than a few points, coarser steps are used so zooming out stays readable.
+    private static func drawGrid(in context: inout GraphicsContext, viewSize: CGSize, viewport: CanvasViewport, pixelsPerMeter: CGFloat, usesFeet feet: Bool) {
+        guard pixelsPerMeter > 0, viewport.zoom > 0 else { return }
+        let factor: CGFloat = feet ? 10 : 5
+        var minor: CGFloat = (feet ? 0.3048 : 1) * pixelsPerMeter   // In content pixels.
+        while minor * viewport.zoom < 10 { minor *= factor }
+        let major = minor * factor
+
+        // The visible area in content pixels (a bounding box, so it also covers rotated views).
+        let visible = CGRect(origin: .zero, size: viewSize).applying(viewport.transform.inverted())
+        func lines(step: CGFloat, skipping skip: CGFloat?) -> Path {
+            var path = Path()
+            var x = (visible.minX / step).rounded(.down) * step
+            while x <= visible.maxX {
+                if skip.map({ abs(remainder(x, $0)) > step / 2 }) ?? true {
+                    path.move(to: CGPoint(x: x, y: visible.minY)); path.addLine(to: CGPoint(x: x, y: visible.maxY))
+                }
+                x += step
+            }
+            var y = (visible.minY / step).rounded(.down) * step
+            while y <= visible.maxY {
+                if skip.map({ abs(remainder(y, $0)) > step / 2 }) ?? true {
+                    path.move(to: CGPoint(x: visible.minX, y: y)); path.addLine(to: CGPoint(x: visible.maxX, y: y))
+                }
+                y += step
+            }
+            return path
+        }
+        let hairline = 1 / viewport.zoom   // One screen point at any zoom.
+        context.stroke(lines(step: minor, skipping: major), with: .color(.gray.opacity(0.18)), lineWidth: hairline)
+        context.stroke(lines(step: major, skipping: nil), with: .color(.gray.opacity(0.4)), lineWidth: hairline)
     }
 }
 

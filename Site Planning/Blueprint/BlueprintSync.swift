@@ -62,6 +62,8 @@ struct BlueprintSync: ViewModifier {
                 planRect: CGRect(x: 0, y: 0, width: store.floorPlanPixelSize.width / ppm, height: store.floorPlanPixelSize.height / ppm),
                 invertsForBlueprint: true
             )
+        case .blank:
+            return nil
         case .map:
             return store.mapUnderlay
         }

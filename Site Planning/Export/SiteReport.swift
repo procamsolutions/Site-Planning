@@ -279,7 +279,7 @@ private struct LayoutPageContent: View {
                     summary("Devices", "\(schedule.devices.count)")
                 }
                 summary("Cable", "\((schedule.totalCableMeters * CableRun.metersToFeet).formatted(.number.precision(.fractionLength(0)))) ft")
-                summary("Basis", project.canvasMode == .map ? "Satellite" : "Floor plan")
+                summary("Basis", project.canvasMode.displayName)
             }
 
             SiteLayoutDrawing(project: project, underlay: underlay, includeCoverage: options.includeCoverage)
